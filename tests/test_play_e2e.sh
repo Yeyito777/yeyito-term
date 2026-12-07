@@ -27,6 +27,10 @@ if [ -z "$scratch" ] || ! clip short 20 960x540 30 2>/dev/null; then
 fi
 trap 'rm -rf "$scratch"' EXIT INT TERM
 clip tiny 2 320x180 25 || exit 1
+# A screen recording: big frames, low frame rate, about 1.5 Mbit/s.
+ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x720:rate=8" -t 8 \
+    -c:v libx264 -preset ultrafast -pix_fmt yuv420p -b:v 1500k -g 250 \
+    "$scratch/screen.mp4" || exit 1
 # A phone held upright: coded 320x180, shown turned (display matrix).
 ffmpeg -v error -y -display_rotation 90 -i "$scratch/tiny.mp4" -c copy \
     "$scratch/portrait.mp4" || exit 1
@@ -101,13 +105,22 @@ run pipe --pipe --bw 3000 --rtt 150 --key 3:space --key 4:space \
 # again starts over.
 run pipeend --pipe --command 4:toggle --command 7:quit \
     -- $PLAY --pipe --id 77 --link local "$scratch/tiny.mp4" &
+# Passthrough from the start when the link (as last measured) carries the
+# source, even for a placement smaller than it; and back to transcoding
+# when the measurement was stale and the link can't.
+run pipecopy --pipe --bw 6000 --rtt 100 --command 9:quit \
+    -- $PLAY --pipe --id 9 --size 640x360 --link remote --copy \
+    --link-rate 5000 "$scratch/screen.mp4" &
+run pipestale --pipe --bw 900 --rtt 100 --command 14:quit \
+    -- $PLAY --pipe --id 10 --size 640x360 --link remote --copy \
+    --link-rate 5000 "$scratch/screen.mp4" &
 run pipenovideo --pipe --no-video -- $PLAY --pipe --id 5 "$scratch/tiny.mp4" &
 # A rotated file plays upright.
 run portrait -- $PLAY "$scratch/portrait.mp4" &
 wait
 
 echo "st-play end-to-end"
-for n in local slow drop eof term inline pipe pipeend portrait; do
+for n in local slow drop eof term inline pipe pipeend pipecopy pipestale portrait; do
 	check "$n: stream decodes cleanly" "v == 0" "$(value $n decode_errors)"
 	check "$n: keyframe with SPS/PPS after open/flush" "v == 0" \
 	    "$(value $n key_violations)"
@@ -176,6 +189,13 @@ check "pipeend: waits at the end, then plays again" "v >= 1" \
     "$(value pipeend opens | sed 's/.*flushes=\([0-9]*\).*/\1/')"
 check "pipeend: exits on quit, not at the end (s)" "v > 7 && v < 8" "$(value pipeend child_exit)"
 pipe_exit pipenovideo 1
+pipe_exit pipecopy
+check "pipecopy: the original from the first frame" "v == 1" \
+    "$(value pipecopy sizes | tr , '\n' | awk -F'[:x]' 'NR == 1 { print ($2 == 1280) ? 1 : 0 }')"
+check "pipecopy: no rebuffering" "v == 0" "$(value pipecopy rebuffers)"
+pipe_exit pipestale
+check "pipestale: falls back to transcoding" "v == 1" \
+    "$(value pipestale sizes | tr , '\n' | awk -F'[:x]' 'NR == 1 { first = $2 } { last = $2 } END { print (first == 1280 && last <= 640) ? 1 : 0 }')"
 
 clean_exit portrait
 check "portrait: sent upright (portrait frames)" "v == 1" \
@@ -183,7 +203,7 @@ check "portrait: sent upright (portrait frames)" "v == 1" \
 
 echo "$pass passed, $fail failed"
 if [ "$fail" -ne 0 ]; then
-	for n in local slow drop eof term inline novideo nographics pipe pipeend pipenovideo portrait; do
+	for n in local slow drop eof term inline novideo nographics pipe pipeend pipecopy pipestale pipenovideo portrait; do
 		echo "--- $n (exit $(cat "$scratch/$n.code"))"
 		grep -v '_per_s=' "$scratch/$n.out" | head -n 40
 	done

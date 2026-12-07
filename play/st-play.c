@@ -56,6 +56,7 @@ typedef struct {
 	/* Pipe mode: no terminal of our own, stdin/stdout instead. */
 	int pipe;
 	int link;		/* --link: 1 local, 0 remote, -1 by the round trip */
+	double link_kbps;	/* --link-rate: the link's expected rate, 0 unknown */
 	int box_w, box_h;	/* --size: the placement's pixels (resolution cap) */
 	int has_id;
 	double next_report;
@@ -917,7 +918,9 @@ draw_status(App *a, double now)
 }
 
 /* Pipe mode: what the owner shows instead of our status line, one line on
- * stderr: "status kbps=.. size=WxH copy=0|1 rate=.. rtt=..". */
+ * stderr: "status kbps=.. size=WxH copy=0|1 rate=.. rtt=..".  rate is the
+ * link as acks measured it (0 until they have), what an owner can hand the
+ * next playback as --link-rate. */
 static void
 report_status(App *a)
 {
@@ -927,7 +930,7 @@ report_status(App *a)
 		media_encoder_size(a->media, &w, &h);
 	fprintf(stderr, "status kbps=%.0f size=%dx%d copy=%d rate=%.0f rtt=%.3f\n",
 	    a->copying ? (a->info.bitrate > 0 ? a->info.bitrate / 1000.0 : 0) :
-	    a->adapt.kbps, w, h, a->copying, a->flow.rate * 8 / 1000,
+	    a->adapt.kbps, w, h, a->copying, a->flow.measured * 8 / 1000,
 	    a->flow.srtt);
 	fflush(stderr);
 }
@@ -1321,8 +1324,14 @@ adapt_tick(App *a, double now)
 		double src = a->info.bitrate > 0 ? a->info.bitrate / 1000.0 : 8000;
 		double usable = a->adapt.usable_kbps;
 		if (a->copying) {
-			if (usable < 1.1 * src || (ahead < 1.0 && a->state != ST_PAUSED &&
-			    now - a->start_time > 3)) {
+			/* Too slow shows as the terminal's buffer running down;
+			 * an early estimate alone (a queue on the path at the
+			 * start) is no reason to leave the original. */
+			int running = a->state != ST_PAUSED &&
+			    now - a->start_time > 3;
+			if ((running && ahead < 1.0) || (running &&
+			    a->flow.valid_samples >= 3 && usable < 1.1 * src &&
+			    ahead < 0.5 * a->ahead_cap)) {
 				if (!a->copy_bad_since)
 					a->copy_bad_since = now;
 				if (now - a->copy_bad_since > 1.5) {
@@ -1336,7 +1345,7 @@ adapt_tick(App *a, double now)
 		} else if (usable > 1.5 * src) {
 			if (!a->copy_good_since)
 				a->copy_good_since = now;
-			if (now - a->copy_good_since > 10) {
+			if (now - a->copy_good_since > 3) {
 				media_set_copy(a->media, 1);
 				a->copying = 1;
 				a->copy_good_since = 0;
@@ -1413,7 +1422,8 @@ usage(FILE *f)
 	    "  --pipe            packets to stdout; replies and commands on stdin\n"
 	    "  --id N            the video's image id (required with --pipe)\n"
 	    "  --size WxH        the placement in pixels (caps the resolution)\n"
-	    "  --link local|remote  the terminal's link (default: by round trip)\n");
+	    "  --link local|remote  the terminal's link (default: by round trip)\n"
+	    "  --link-rate KBPS  the link's rate as last measured (seeds adaptation)\n");
 }
 
 static int
@@ -1498,6 +1508,11 @@ parse_args(App *a, int argc, char **argv)
 				fprintf(stderr, "st-play: --size needs WIDTHxHEIGHT\n");
 				return -1;
 			}
+		} else if (!strcmp(arg, "--link-rate")) {
+			NEEDS();
+			a->link_kbps = atof(val);
+			if (a->link_kbps < 0)
+				a->link_kbps = 0;
 		} else if (!strcmp(arg, "--link")) {
 			NEEDS();
 			if (!strcmp(val, "local"))
@@ -1622,7 +1637,8 @@ tty_start(App *a)
 		a->local = getenv("SSH_CONNECTION") || getenv("SSH_TTY") ?
 		    rtt < 0.01 : rtt < 0.25;
 		now = now_s();
-		flow_init(&a->flow, now, rtt, a->local ? 40e6 : 250e3);
+		flow_init(&a->flow, now, rtt, a->local ? 40e6 :
+		    a->link_kbps > 0 ? a->link_kbps * 1000 / 8 : 250e3);
 	}
 	if (!a->cw || !a->ch) {
 		a->cw = 8;
@@ -1680,7 +1696,8 @@ pipe_start(App *a)
 	}
 	rtt = probe.caps_time - t0;
 	a->local = a->link >= 0 ? a->link : rtt < 0.01;
-	flow_init(&a->flow, now_s(), rtt, a->local ? 40e6 : 250e3);
+	flow_init(&a->flow, now_s(), rtt, a->local ? 40e6 :
+	    a->link_kbps > 0 ? a->link_kbps * 1000 / 8 : 250e3);
 	return 0;
 }
 
@@ -1738,8 +1755,14 @@ main(int argc, char **argv)
 	else
 		layout(a);
 	setup_adapt(a, now);
-	if (a->copy && a->info.copyable && (a->local || a->adapt.usable_kbps >
-	    1.3 * (a->info.bitrate > 0 ? a->info.bitrate / 1000.0 : 8000))) {
+	/* Pass the source through whenever the link should carry it: it costs
+	 * no encoding delay, looks like the original, and a short clip's
+	 * transcode at a guessed rate would send its whole length at that
+	 * quality before the link is measured.  A link that turns out too slow
+	 * drops to transcoding (adapt_tick). */
+	if (a->copy && a->info.copyable && (a->local ||
+	    adapt_video_kbps(&a->adapt, a->flow.rate, a->ahead_cap) >
+	    1.1 * (a->info.bitrate > 0 ? a->info.bitrate / 1000.0 : 8000))) {
 		media_set_copy(a->media, 1);
 		a->copying = 1;
 	}

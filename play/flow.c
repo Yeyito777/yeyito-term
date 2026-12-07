@@ -224,7 +224,7 @@ estimate(Flow *flow, double now, double window, int window_full)
 			if (!flow->low_count)
 				flow->low_since = now;
 			if (++flow->low_count >= 3 && now - flow->low_since >= hold) {
-				flow->rate = flow->low_max;
+				flow->rate = flow->measured = flow->low_max;
 				flow->average_since = now - 0.5;
 				flow->low_count = 0;
 				flow->low_max = 0;
@@ -239,7 +239,7 @@ estimate(Flow *flow, double now, double window, int window_full)
 	 * jump.) */
 	longer = span_rate(flow, 1.5, &longer_valid);
 	if (longer > 1.3 * flow->rate && longer_valid) {
-		flow->rate = longer;
+		flow->rate = flow->measured = longer;
 		flow->average_since = now - 1.5;
 		return;
 	}
@@ -248,7 +248,7 @@ estimate(Flow *flow, double now, double window, int window_full)
 		/* A small window (the start, after a pause) holds the rate
 		 * down by itself; that is no reason to lower the estimate. */
 		if (average >= flow->rate || window_holds(flow, window, average))
-			flow->rate = average;
+			flow->rate = flow->measured = average;
 		return;
 	}
 	/* App-limited for long: a long span faster than the estimate still

@@ -52,6 +52,8 @@ typedef struct {
 	unsigned ack_next, ack_count;
 
 	double rate;		/* delivery rate estimate, wire bytes per second */
+	double measured;	/* the rate as acks last showed it, 0 until then
+				 * (rate may be a guess or presumed higher) */
 	double min_rtt, srtt, last_rtt;
 	double window_gain;	/* > 1 while probing */
 	/* Bytes written up to the last time the sender had nothing to send

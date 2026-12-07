@@ -227,7 +227,7 @@ make every pause or seek wait behind it. `st-play` therefore:
 st-play [--inline ROWS] [--start S] [--copy] [--bitrate KBPS]
         [--max-bitrate KBPS] [--preset NAME] [--volume V] [--mute]
         [--no-audio] [--prebuffer MS] [--ahead S] [--stats FILE]
-        [--log FILE] FILE|URL|-
+        [--log FILE] [--link-rate KBPS] FILE|URL|-
 ```
 
 Fullscreen on the alternate screen with a status line, or `--inline ROWS`
@@ -236,8 +236,17 @@ PgDn/PgUp 10 min, `m` mute, `9`/`0` volume, `q`/Esc/Ctrl-C quit. Seeks are
 exact (decode to the target, `k=f` with `start=`, a new IDR). A file whose
 display matrix turns it (a phone video held upright) is sent upright, and never
 passed through. `--copy` passes
-8-bit H.264 through when the link has room for it (about 1.5 times its
-bitrate) and switches to transcoding at once when it falls short. `--stats` logs the flow and
+8-bit H.264 through when the link has room for it: from the first frame when
+the expected link carries about 1.1 times its bitrate (whatever the placement
+size: the terminal scales it, and the original is both sharper and fewer bytes
+than a transcode to the same size), later after 3 s of room at a source
+keyframe. It switches to transcoding when the terminal's buffer runs down (or
+a measured link falls short with the buffer half empty), not on an early
+estimate alone. `--link-rate KBPS` is the link as last measured (wire
+kbit/s, e.g. the previous playback's `rate`): the flow control starts from it
+instead of a cautious 2 Mbit/s guess, so a short clip isn't sent whole at
+the quality that guess affords before the link is measured. The window never
+trusts it beyond what actually gets through. `--stats` logs the flow and
 adaptation state every 250 ms. Video is always H.264 (libx264, Annex B,
 SPS/PPS on every IDR), audio AAC-LC 48 kHz stereo.
 
@@ -279,7 +288,9 @@ control and adaptation, and the owner relays bytes and places the video.
   st-play and the terminal, seeds the flow control; `--link` says whether
   that path is local (the default is a round trip under 10 ms).
 - stderr gets a line a second for the owner's status display:
-  `status kbps=.. size=WxH copy=0|1 rate=.. rtt=..` (`rate` in kbit/s),
+  `status kbps=.. size=WxH copy=0|1 rate=.. rtt=..` (`rate`: the link
+  in kbit/s as acknowledgements measured it, 0 until they have; hand it to
+  the next playback as `--link-rate`),
   and the reason when it exits with an error.
 - EOF on stdin or a closed stdout ends it.
 
