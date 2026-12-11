@@ -116,6 +116,15 @@ region, of the whole region or more, a resize and a screen switch drop the
 copies; so does coming to rest (offset 0, no easing left). Automatic region
 glides are off while the mode is on.
 
+A rectangle declared mid-glide with an edge inside the region that no old
+rectangle had (one stopping short of a row, such as a status row the
+application draws over its pane's last row) has no departing lines yet. st
+keeps the rows just past that edge that were inside a moving rectangle until
+then, as they are when `r` arrives, as if they had left through it, so the
+strip shows them until the next scroll pushes real ones. Declare such
+rectangles before drawing over those rows. Rows that were not moving (a
+panel's) are not kept: the strip shows the edge row's background.
+
 ## How an application animates
 
 1. Query with DECRQM at startup; on `1` or `2`, send `CSI ? 2032 h` (and

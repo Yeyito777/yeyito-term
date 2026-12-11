@@ -1582,6 +1582,79 @@ TEST(interior_rectangle_edges_keep_departing_lines_and_fill_with_own_bg)
 	ASSERT_EQ(' ', drawnid[3]);
 }
 
+/* A rectangle that stops short of a row mid-glide (the Exocortex TUI's
+ * "new message" row drawn over its pane's last row) keeps the rows just past
+ * its new edge that were moving until then, as if they had left through it:
+ * the strip the glide uncovers shows them, not a blank fill, until the next
+ * scroll. Rows that were not moving (a panel's) are never kept. */
+TEST(a_rectangle_shrinking_mid_glide_keeps_the_rows_it_let_go)
+{
+	alt_reset(1);
+	smoothscroll_app_mode(1);
+	osc("r", "1,5,8,12", NULL);
+	region_scroll(0, 7, 0, -1);	/* content down 1: row 7 now holds 106 */
+	osc("o", "-500", NULL);	/* mid-glide, drawn half a row higher */
+	osc("r", "1,5,7,12", NULL);	/* declared before the row is drawn over */
+	fillrow(7, 'N');
+	frame_at(1000);
+	ndrawn = 0;
+	smoothscroll_drawextra();
+	ASSERT_EQ(1, ndrawn);
+	ASSERT_EQ(106, drawnid[0]);	/* what moved there, not a blank */
+	ASSERT(NEAR(0.5, drawnshift[0]));
+
+	/* The next scroll pushes real departing lines in front of it. */
+	region_scroll(0, 7, 0, -1);	/* row 6 (105) leaves the new edge */
+	osc("o", "-1500", NULL);
+	frame_at(1000);
+	ndrawn = 0;
+	smoothscroll_drawextra();
+	ASSERT_EQ(2, ndrawn);
+	ASSERT_EQ(105, drawnid[0]);
+
+	/* The same at a top edge, content moving up. */
+	alt_reset(1);
+	smoothscroll_app_mode(1);
+	osc("r", "1,5,8,12", NULL);
+	region_scroll(0, 7, 0, 1);	/* content up 1: row 0 now holds 101 */
+	osc("o", "500", NULL);
+	osc("r", "2,5,8,12", NULL);
+	fillrow(0, 'N');
+	frame_at(1000);
+	ndrawn = 0;
+	smoothscroll_drawextra();
+	ASSERT_EQ(1, ndrawn);
+	ASSERT_EQ(101, drawnid[0]);
+
+	/* At rest nothing is kept (the next glide's scrolls will): an offset
+	 * with nothing kept below stays 0. */
+	alt_reset(1);
+	smoothscroll_app_mode(1);
+	osc("r", "1,5,8,12", NULL);
+	region_scroll(0, 7, 0, -1);
+	osc("o", "0", NULL);
+	frame_at(1000);
+	osc("r", "1,5,7,12", NULL);
+	osc("o", "-500", NULL);
+	frame_at(1000);
+	ndrawn = 0;
+	smoothscroll_drawextra();
+	ASSERT_EQ(0, ndrawn);
+
+	/* A panel's rows the rectangle grows next to were not moving: not kept. */
+	alt_reset(1);
+	smoothscroll_app_mode(1);
+	osc("r", "1,5,5,12", NULL);	/* a float on rows 5..7 */
+	region_scroll(0, 7, 0, -1);
+	osc("o", "-500", NULL);
+	osc("r", "1,5,6,12", NULL);	/* the float shrank by a row */
+	frame_at(1000);
+	ndrawn = 0;
+	smoothscroll_drawextra();
+	ASSERT_EQ(1, ndrawn);
+	ASSERT_EQ(' ', drawnid[0]);
+}
+
 TEST_SUITE(smoothscroll_app)
 {
 	RUN_TEST(full_screen_apps_glide_only_when_they_ask);
@@ -1601,6 +1674,7 @@ TEST_SUITE(smoothscroll_app)
 	RUN_TEST(images_clip_to_the_clip_regions_on_their_row);
 	RUN_TEST(clip_regions_are_replaced_and_cleared_like_the_rest);
 	RUN_TEST(interior_rectangle_edges_keep_departing_lines_and_fill_with_own_bg);
+	RUN_TEST(a_rectangle_shrinking_mid_glide_keeps_the_rows_it_let_go);
 }
 
 int

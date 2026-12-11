@@ -569,6 +569,55 @@ parserects(int narg, char **args, AppRect *out)
 	return n;
 }
 
+/* Whether row y was moving: inside one of `rects` covering columns of `r`. */
+static int
+appmoving(const AppRect *rects, int n, int y, const AppRect *r)
+{
+	for (int i = 0; i < n; i++)
+		if (y >= rects[i].top && y <= rects[i].bot &&
+		    rects[i].left <= r->left && rects[i].right >= r->right)
+			return 1;
+	return 0;
+}
+
+/* A rectangle declared mid-glide with an edge inside the scrolled region
+ * that the old rectangles did not have (one stopping short of a row, such as
+ * an application's status row drawn over its pane's last row) keeps the rows
+ * just past that edge that were moving until now, as if they had left
+ * through it: the strip the glide uncovers there shows them, not a blank
+ * fill, until the next scroll pushes real departing lines. The application
+ * declares the rectangles before it draws over those rows. Rows that were not
+ * moving (a panel's) are not kept. */
+static void
+appseedghosts(const AppRect *r, AppRectGhosts *g)
+{
+	int n, cols = tcol();
+
+	if (app.cap <= 0 || app.gcols != cols || (app.base == 0.0 && app.nterms == 0))
+		return;
+	if (!g->above && !(g->above = calloc(app.cap, sizeof(*g->above))))
+		return;
+	if (!g->below && !(g->below = calloc(app.cap, sizeof(*g->below))))
+		return;
+	g->cap = app.cap;
+	if (r->bot < app.gbot && r->bot >= app.gtop && g->nbelow == 0) {
+		for (n = 0; n < app.cap && r->bot + 1 + n <= app.gbot &&
+		    appmoving(app.rect, app.nrects, r->bot + 1 + n, r); n++)
+			;
+		if (n > 0)
+			ghostspushn(g->below, &g->nbelow, g->cap, cols, 0,
+			    r->bot + 1, 1, n);
+	}
+	if (r->top > app.gtop && r->top <= app.gbot && g->nabove == 0) {
+		for (n = 0; n < app.cap && r->top - 1 - n >= app.gtop &&
+		    appmoving(app.rect, app.nrects, r->top - 1 - n, r); n++)
+			;
+		if (n > 0)
+			ghostspushn(g->above, &g->nabove, g->cap, cols, 0,
+			    r->top - 1, -1, n);
+	}
+}
+
 /* OSC 2032 ; r ; T,L,B,R ; ...   rectangles (1-based, inclusive)
  * OSC 2032 ; k ; T,L,B,R ; ...   image clip regions (same form)
  * OSC 2032 ; o ; N               offset N thousandths of a row, no easing
@@ -591,7 +640,8 @@ smoothscroll_app_osc(int narg, char **args)
 		AppRectGhosts ng[APP_MAXRECTS] = { 0 };
 		int n = parserects(narg, args, next);
 		for (int i = 0; i < n; i++) {
-			for (int j = 0; j < app.nrects; j++) {
+			int j;
+			for (j = 0; j < app.nrects; j++) {
 				if (app.rect[j].top == next[i].top &&
 				    app.rect[j].bot == next[i].bot &&
 				    app.rect[j].left == next[i].left &&
@@ -601,6 +651,8 @@ smoothscroll_app_osc(int narg, char **args)
 					break;
 				}
 			}
+			if (j == app.nrects)
+				appseedghosts(&next[i], &ng[i]);
 		}
 		apprectghostsfree();
 		memcpy(app.rect, next, n * sizeof(next[0]));
