@@ -8,7 +8,11 @@
 
 #include "pty.h"
 
-#define PTY_PENDING_LIMIT (16U * 1024U * 1024U)
+/* A pasteboard5522.m reply can contain 32 MiB of raw data. Base64
+ * and one OSC header per 4096 bytes take just over 43 MiB on the wire.
+ * Keep room for the terminator and subsequent input even if the child
+ * hasn't drained anything yet. Chunks are allocated only as needed. */
+#define PTY_PENDING_LIMIT (48U * 1024U * 1024U)
 
 typedef struct PtyChunk PtyChunk;
 struct PtyChunk {

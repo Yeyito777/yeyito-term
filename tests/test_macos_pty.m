@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -80,8 +81,34 @@ TEST(nonblocking_write_survives_backpressure)
 	free(received);
 }
 
+/* Even when the child has not read a byte yet, a maximum-size OSC 5522
+ * image must fit with its base64 framing and the following keystroke. */
+TEST(large_clipboard_reply_fits)
+{
+	int sockets[2], size = 4096;
+	char packet[5520] = {0}; /* 4096 bytes as base64 plus OSC metadata */
+	size_t total = 0;
+	ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+	ASSERT_EQ(0, setsockopt(sockets[0], SOL_SOCKET, SO_SNDBUF,
+	    &size, sizeof(size)));
+	ASSERT_EQ(0, macos_pty_start(sockets[0]));
+	for (size_t i = 0; i < 32 * 1024 * 1024 / 4096; i++) {
+		macos_pty_write(packet, sizeof(packet));
+		total += sizeof(packet);
+	}
+	macos_pty_write("done!", 5);
+	size_t pending = macos_pty_pending();
+	int sent = 0;
+	ASSERT_EQ(0, ioctl(sockets[1], FIONREAD, &sent));
+	macos_pty_stop();
+	close(sockets[0]);
+	close(sockets[1]);
+	ASSERT(pending + (size_t)sent == total + 5);
+}
+
 TEST_SUITE(macos_pty)
 {
+	RUN_TEST(large_clipboard_reply_fits);
 	RUN_TEST(nonblocking_write_survives_backpressure);
 }
 
