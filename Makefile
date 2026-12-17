@@ -71,7 +71,7 @@ st.o x.o macos/backend.o: render/smoothscroll.h
 x.o macos/backend.o: render/image_occlusion.h
 clipboard5522.o: clipboard5522.c clipboard5522.h
 macos/backend.o: macos/backend.m macos/videoplayer.h macos/native.h macos/renderer.h macos/glyph_layout.h macos/pty.h macos/pasteboard5522.h macos/keysyms.h macos/reveal.h macos/spare.h macos/control.h macos/launchlog.h macos/text_input.h config.h st.h win.h graphics.h sync.h
-macos/pasteboard5522.o: macos/pasteboard5522.m macos/pasteboard5522.h clipboard5522.h
+macos/pasteboard5522.o: macos/pasteboard5522.m macos/pasteboard5522.h macos/pty.h clipboard5522.h
 macos/locale.o: macos/locale.c macos/locale.h
 	$(CC) $(STCFLAGS) -c macos/locale.c -o macos/locale.o
 macos/spare.o: macos/spare.c macos/spare.h
@@ -453,11 +453,11 @@ tests/macos_emoji.o: macos/emoji.c macos/emoji.h st.h
 test_macos_emoji: tests/test_macos_emoji.o tests/macos_emoji.o
 	$(CC) -o tests/test_macos_emoji tests/test_macos_emoji.o tests/macos_emoji.o
 
-tests/test_macos_pasteboard5522.o: tests/test_macos_pasteboard5522.m tests/test.h macos/pasteboard5522.h clipboard5522.h
+tests/test_macos_pasteboard5522.o: tests/test_macos_pasteboard5522.m tests/test.h macos/pasteboard5522.h macos/pty.h clipboard5522.h
 	$(CC) $(STOBJCFLAGS) -c tests/test_macos_pasteboard5522.m -o tests/test_macos_pasteboard5522.o
 
-test_macos_pasteboard5522: tests/test_macos_pasteboard5522.o macos/pasteboard5522.o clipboard5522.o
-	$(CC) -o tests/test_macos_pasteboard5522 tests/test_macos_pasteboard5522.o macos/pasteboard5522.o clipboard5522.o -framework AppKit -framework ImageIO
+test_macos_pasteboard5522: tests/test_macos_pasteboard5522.o macos/pasteboard5522.o macos/pty.o clipboard5522.o
+	$(CC) -o tests/test_macos_pasteboard5522 tests/test_macos_pasteboard5522.o macos/pasteboard5522.o macos/pty.o clipboard5522.o -framework AppKit -framework ImageIO
 endif
 
 test_gpu_regressions: st

@@ -990,6 +990,7 @@ xsettitle(char *title)
 void
 xcleanup(void)
 {
+	[pasteboard5522 invalidate];
 	macos_pty_stop();
 	stopControlSocket();
 }

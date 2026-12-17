@@ -13,6 +13,11 @@ not use XQuartz or link against X11.
   anything else (HEIC, TIFF, rotated photos) decoded upright with ImageIO and
   re-encoded as JPEG (PNG with alpha) within 2576 px and 3 MB. An image file
   that cannot be decoded, or several files, fail the read instead.
+  Image conversion runs on a worker after the authenticated read. A single
+  image reply includes its raw byte count in `status=OK:size=N`. Each 32 KiB
+  batch ends on a complete OSC frame and waits for the PTY queue to drain
+  so keystrokes can pass between batches. A new paste or disabling paste
+  events cancels any remaining batches.
 - `renderer.m` and `renderer.h` implement the Metal renderer, CoreText glyph
   atlas/font metrics, and cached RGBA textures for Kitty graphics placements.
 - `glyph_layout.h` keeps color-font glyphs sized and centered by their visible

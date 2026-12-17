@@ -33,6 +33,7 @@ static PtyChunk *tail;
 static size_t pendingBytes;
 static unsigned long writeCount;
 static char writerQueueKey;
+static dispatch_block_t resumePaste;
 
 static void
 clearPending(void)
@@ -91,6 +92,27 @@ flushPending(void)
 		break;
 	}
 	updateSource();
+	if (!pendingBytes && resumePaste) {
+		dispatch_async(dispatch_get_main_queue(), resumePaste);
+		resumePaste = nil;
+	}
+}
+
+void
+macos_pty_resume_paste(dispatch_block_t callback)
+{
+	/* A standalone pasteboard writer (e.g. a test) has no PTY. */
+	if (!writerQueue) {
+		if (callback)
+			dispatch_async(dispatch_get_main_queue(), callback);
+		return;
+	}
+	dispatch_async(writerQueue, ^{
+		if (pendingBytes)
+			resumePaste = callback;
+		else if (callback)
+			dispatch_async(dispatch_get_main_queue(), callback);
+	});
 }
 
 int
@@ -208,6 +230,7 @@ macos_pty_stop(void)
 	}
 	void (^stop)(void) = ^{
 		writerFD = -1;
+		resumePaste = nil;
 		clearPending();
 		if (writerSource) {
 			/* A suspended source must be resumed before cancellation. */

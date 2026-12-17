@@ -1,7 +1,9 @@
 /* Native macOS clipboard transport for Kitty's OSC 5522 protocol. */
 #import "pasteboard5522.h"
+#import "pty.h"
 #import <ImageIO/ImageIO.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -105,8 +107,21 @@ fileImageData(STFileImage plan)
 {
 	if (!plan.url)
 		return nil;
-	if (plan.passthrough)
-		return [NSData dataWithContentsOfURL:plan.url];
+	if (plan.passthrough) {
+		/* The path may have been replaced while waiting for the worker.
+		 * Check the actual bytes before forwarding them verbatim. */
+		NSData *data = [NSData dataWithContentsOfURL:plan.url];
+		if (!data || data.length > CLIP5522_IMAGE_PASSTHROUGH_BYTES)
+			return nil;
+		CGImageSourceRef source = CGImageSourceCreateWithData(
+		    (__bridge CFDataRef)data, NULL);
+		if (!source)
+			return nil;
+		NSString *mime = passthroughMIME((__bridge NSString *)CGImageSourceGetType(source));
+		BOOL valid = [plan.mime isEqualToString:mime] && CGImageSourceGetCount(source);
+		CFRelease(source);
+		return valid ? data : nil;
+	}
 	CGImageSourceRef source = CGImageSourceCreateWithURL(
 	    (__bridge CFURLRef)plan.url, NULL);
 	if (!source)
@@ -165,7 +180,11 @@ planFileImage(NSURL *url)
 	return plan;
 }
 
+typedef NSData *(^STPastePayload)(void);
+
 @implementation STPasteboard5522 {
+	NSOperationQueue *_conversion;
+	NSUInteger _generation;
 	NSPasteboard *_pasteboard;
 	Clip5522Write _writer;
 	void *_context;
@@ -179,6 +198,9 @@ planFileImage(NSURL *url)
 {
 	self = [super init];
 	if (self) {
+		_conversion = [NSOperationQueue new];
+		_conversion.maxConcurrentOperationCount = 1;
+		_conversion.qualityOfService = NSQualityOfServiceUserInitiated;
 		_pasteboard = pasteboard;
 		_writer = writer;
 		_context = context;
@@ -239,35 +261,45 @@ planFileImage(NSURL *url)
 	return mimes;
 }
 
-- (NSData *)dataForMIME:(NSString *)mime
+/* Snapshot native data on main while the password is valid. The worker
+ * never queries the pasteboard or uses the parser's borrowed request. */
+- (STPastePayload)payloadForMIME:(NSString *)mime file:(STFileImage)file
 {
-	STFileImage file = [self fileImage];
-	if (file.mime && [mime hasPrefix:@"image/"])
-		return [mime isEqualToString:file.mime] ? fileImageData(file) : nil;
-	if ([mime isEqualToString:@"image/png"]) {
-		NSData *data = [_pasteboard dataForType:NSPasteboardTypePNG];
-		if (data)
-			return data;
-		NSData *tiff = [_pasteboard dataForType:NSPasteboardTypeTIFF];
-		NSBitmapImageRep *bitmap = tiff ?
-		    [NSBitmapImageRep imageRepWithData:tiff] : nil;
-		return [bitmap representationUsingType:NSBitmapImageFileTypePNG
-		    properties:@{}];
+	if (file.mime && [mime hasPrefix:@"image/"]) {
+		if (![mime isEqualToString:file.mime])
+			return nil;
+		return ^{ return fileImageData(file); };
 	}
-	if ([mime isEqualToString:@"image/jpeg"])
-		return [_pasteboard dataForType:STPasteboardTypeJPEG];
-	if ([mime isEqualToString:@"image/gif"])
-		return [_pasteboard dataForType:STPasteboardTypeGIF];
-	if ([mime isEqualToString:@"image/webp"]) {
+	NSData *data = nil;
+	if ([mime isEqualToString:@"image/png"]) {
+		data = [_pasteboard dataForType:NSPasteboardTypePNG];
+		if (!data) {
+			NSData *tiff = [_pasteboard dataForType:NSPasteboardTypeTIFF];
+			if (!tiff)
+				return nil;
+			return ^{
+				NSBitmapImageRep *bitmap =
+				    [NSBitmapImageRep imageRepWithData:tiff];
+				return [bitmap representationUsingType:NSBitmapImageFileTypePNG
+				    properties:@{}];
+			};
+		}
+	} else if ([mime isEqualToString:@"image/jpeg"]) {
+		data = [_pasteboard dataForType:STPasteboardTypeJPEG];
+	} else if ([mime isEqualToString:@"image/gif"]) {
+		data = [_pasteboard dataForType:STPasteboardTypeGIF];
+	} else if ([mime isEqualToString:@"image/webp"]) {
 		NSPasteboardType type = [_pasteboard availableTypeFromArray:@[
 		    STPasteboardTypeWebP, STPasteboardTypePublicWebP]];
-		return type ? [_pasteboard dataForType:type] : nil;
-	}
-	if ([mime isEqualToString:@"text/plain"]) {
+		if (type)
+			data = [_pasteboard dataForType:type];
+	} else if ([mime isEqualToString:@"text/plain"]) {
 		NSString *string = [_pasteboard stringForType:NSPasteboardTypeString];
-		return [string dataUsingEncoding:NSUTF8StringEncoding];
+		data = [string dataUsingEncoding:NSUTF8StringEncoding];
 	}
-	return nil;
+	if (!data)
+		return nil;
+	return ^{ return data; };
 }
 
 - (void)sendMIMEList:(NSArray<NSString *> *)mimes password:(const char *)password
@@ -310,13 +342,38 @@ planFileImage(NSURL *url)
 
 - (void)beginPasteEvent
 {
-	_token = nil;
+	[self invalidate];
 	NSArray<NSString *> *mimes = [self availableMIMETypes];
 	if (![self makeToken]) {
 		[self emitStatus:"EIO" password:NULL];
 		return;
 	}
 	[self sendMIMEList:mimes password:_token.UTF8String];
+}
+
+/* Queue only a bounded number of whole frames ahead of keyboard input.
+ * ttywrite and generation checks must both run on the main thread. */
+- (void)sendBatch:(NSArray<NSData *> *)payloads mimes:(NSArray<NSString *> *)mimes
+	index:(NSUInteger)i offset:(NSUInteger)offset generation:(NSUInteger)generation
+{
+	if (generation != _generation)
+		return;
+	NSData *data = payloads[i];
+	NSUInteger length = MIN(8 * CLIP5522_RAW_CHUNK, data.length - offset);
+	clip5522_data(_writer, _context, mimes[i].UTF8String,
+	    (const unsigned char *)data.bytes + offset, length, NULL);
+	offset += length;
+	if (offset == data.length) {
+		offset = 0;
+		if (++i == payloads.count) {
+			[self emitStatus:"DONE" password:NULL];
+			return;
+		}
+	}
+	macos_pty_resume_paste(^{
+		[self sendBatch:payloads mimes:mimes index:i offset:offset
+		    generation:generation];
+	});
 }
 
 - (void)readRequest:(const Clip5522Request *)request
@@ -336,39 +393,90 @@ planFileImage(NSURL *url)
 
 	/* Paste-event passwords are single-use even when a conversion fails. */
 	_token = nil;
-	NSMutableArray<NSString *> *mimes = [NSMutableArray array];
-	NSMutableArray<NSData *> *payloads = [NSMutableArray array];
-	size_t total = 0;
+	NSMutableArray<STPastePayload> *sources = [NSMutableArray array];
+	NSMutableArray<NSString *> *requested = [NSMutableArray array];
+	STFileImage file = [self fileImage];
+	BOOL image = NO;
 	for (size_t i = 0; i < request->nmimes; i++) {
 		NSString *mime = [NSString stringWithUTF8String:request->mimes[i]];
-		NSData *data = mime ? [self dataForMIME:mime] : nil;
-		if (!data)
+		if (!mime)
 			continue;
-		if (data.length > CLIP5522_MAX_BYTES - total) {
+		STPastePayload source = [self payloadForMIME:mime file:file];
+		if (source) {
+			[sources addObject:source];
+			[requested addObject:mime];
+			image |= [mime hasPrefix:@"image/"];
+		}
+	}
+	if (_changeCount != _pasteboard.changeCount) {
+		[self emitStatus:"EPERM" password:NULL];
+		return;
+	}
+	if (!image) {
+		/* Keep ordinary text replies synchronous. */
+		NSData *text = requested.count ? sources.firstObject() : nil;
+		if (!text) {
+			[self emitStatus:"ENOSYS" password:NULL];
+			return;
+		}
+		if (text.length > CLIP5522_MAX_BYTES) {
 			[self emitStatus:"EIO" password:NULL];
 			return;
 		}
-		total += data.length;
-		[mimes addObject:mime];
-		[payloads addObject:data];
-	}
-	if (!payloads.count) {
-		[self emitStatus:"ENOSYS" password:NULL];
+		[self emitStatus:"OK" password:NULL];
+		clip5522_data(_writer, _context, "text/plain",
+		    text.bytes, text.length, NULL);
+		[self emitStatus:"DONE" password:NULL];
 		return;
 	}
 
-	[self emitStatus:"OK" password:NULL];
-	for (NSUInteger i = 0; i < payloads.count; i++) {
-		NSData *data = payloads[i];
-		clip5522_data(_writer, _context, mimes[i].UTF8String,
-		    data.bytes, data.length, NULL);
-	}
-	[self emitStatus:"DONE" password:NULL];
+	NSUInteger generation = _generation;
+	[_conversion addOperationWithBlock:^{
+		NSMutableArray<NSString *> *mimes = [NSMutableArray array];
+		NSMutableArray<NSData *> *payloads = [NSMutableArray array];
+		NSUInteger total = 0;
+		for (NSUInteger i = 0; i < requested.count; i++) {
+			NSData *data = sources[i]();
+			if (!data)
+				continue;
+			if (data.length > CLIP5522_MAX_BYTES - total) {
+				total = CLIP5522_MAX_BYTES + 1;
+				break;
+			}
+			total += data.length;
+			[mimes addObject:requested[i]];
+			[payloads addObject:data];
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (generation != self->_generation)
+				return;
+			if (self->_changeCount != self->_pasteboard.changeCount) {
+				[self emitStatus:"EPERM" password:NULL];
+				return;
+			}
+			if (total > CLIP5522_MAX_BYTES || !payloads.count) {
+				[self emitStatus:total > CLIP5522_MAX_BYTES ? "EIO" : "ENOSYS"
+				    password:NULL];
+				return;
+			}
+			if (payloads.count == 1 && [mimes.firstObject hasPrefix:@"image/"]) {
+				char status[48];
+				snprintf(status, sizeof(status), "OK:size=%zu", (size_t)total);
+				[self emitStatus:status password:NULL];
+			} else {
+				[self emitStatus:"OK" password:NULL];
+			}
+			[self sendBatch:payloads mimes:mimes index:0 offset:0 generation:generation];
+		});
+	}];
 }
 
 - (void)invalidate
 {
 	_token = nil;
+	_generation++;
+	[_conversion cancelAllOperations];
+	macos_pty_resume_paste(NULL);
 }
 
 @end

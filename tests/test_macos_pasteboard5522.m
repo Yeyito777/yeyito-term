@@ -2,7 +2,9 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 
+#include <sys/socket.h>
 #include "test.h"
+#include "../macos/pty.h"
 #include "../macos/pasteboard5522.h"
 
 static void
@@ -12,10 +14,30 @@ capture(const char *data, size_t length, void *context)
 }
 
 static NSString *
-capturedString(NSMutableData *captureData)
+capturedString(NSData *captureData)
 {
 	return [[NSString alloc] initWithData:captureData
 	    encoding:NSUTF8StringEncoding];
+}
+
+/* Async replies call the writer only from the main thread. */
+static BOOL
+waitForReply(NSMutableData *output)
+{
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+	while (deadline.timeIntervalSinceNow > 0) {
+		NSUInteger tail = MIN(output.length, 64);
+		NSString *end = capturedString([output subdataWithRange:
+		    NSMakeRange(output.length - tail, tail)]);
+		if ([end hasSuffix:@"status=DONE\033\\"] ||
+		    [end hasSuffix:@"status=ENOSYS\033\\"] ||
+		    [end hasSuffix:@"status=EIO\033\\"] ||
+		    [end hasSuffix:@"status=EPERM\033\\"])
+			return YES;
+		[NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+		    beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+	}
+	return NO;
 }
 
 static NSString *
@@ -208,6 +230,7 @@ pasteFirstMIME(NSPasteboard *pasteboard)
 	[outputData setLength:0];
 	[transport readRequest:&request];
 	clip5522_request_free(&request);
+	waitForReply(outputData);
 	result.reply = capturedString(outputData);
 	result.data = transferredData(result.reply, first);
 	return result;
@@ -252,8 +275,11 @@ TEST(image_paste_event_transfers_png_once)
 	ASSERT(makeImageRequest(password, &request));
 	[outputData setLength:0];
 	[transport readRequest:&request];
+	ASSERT_EQ(0, outputData.length);
+	ASSERT(waitForReply(outputData));
 	NSString *transfer = capturedString(outputData);
-	ASSERT([transfer containsString:@"status=OK"]);
+	ASSERT([transfer hasPrefix:@"\033]5522;type=read:status=OK:size=4\033\\"]);
+	ASSERT(![offer containsString:@":size="]);
 	ASSERT([transfer containsString:@"mime=aW1hZ2UvcG5n"]);
 	ASSERT([transfer containsString:@";iVBORw==\033\\"]);
 	ASSERT([transfer containsString:@"status=DONE"]);
@@ -358,6 +384,9 @@ TEST(oversized_photo_is_fitted)
 	ASSERT([result.mimes.firstObject isEqualToString:@"image/jpeg"]);
 	ASSERT_NOT_NULL(result.data);
 	ASSERT(result.data.length <= 3U * 1024U * 1024U);
+	NSString *header = [NSString stringWithFormat:
+	    @"\033]5522;type=read:status=OK:size=%zu\033\\", (size_t)result.data.length];
+	ASSERT([result.reply hasPrefix:header]);
 	CGSize size = decodedSize(result.data);
 	ASSERT(size.width == 2576 && size.height < 900);
 }
@@ -396,9 +425,150 @@ TEST(non_image_file_keeps_previous_offer)
 	ASSERT(size.width == 16 && size.height == 16);
 }
 
+TEST(text_keeps_synchronous_reply_without_size)
+{
+	NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+	[board clearContents];
+	ASSERT([board setString:@"hello" forType:NSPasteboardTypeString]);
+	NSMutableData *output = [NSMutableData data];
+	STPasteboard5522 *transport = [[STPasteboard5522 alloc]
+	    initWithPasteboard:board writer:capture context:(__bridge void *)output];
+	[transport beginPasteEvent];
+	BOOL ok;
+	Clip5522Request request = mimeRequest(passwordFromOutput(capturedString(output)),
+	    @"text/plain", &ok);
+	ASSERT(ok);
+	[output setLength:0];
+	[transport readRequest:&request];
+	clip5522_request_free(&request);
+	NSString *reply = capturedString(output);
+	ASSERT(![reply containsString:@":size="]);
+	ASSERT([reply containsString:@"status=DONE"]);
+	ASSERT([reply containsString:@";aGVsbG8=\033\\"]);
+	[board releaseGlobally];
+}
+
+TEST(replacing_or_invalidating_offer_discards_pending_conversion)
+{
+	NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+	NSMutableData *output = [NSMutableData data];
+	STPasteboard5522 *transport = [[STPasteboard5522 alloc]
+	    initWithPasteboard:board writer:capture context:(__bridge void *)output];
+	for (NSUInteger i = 0; i < 3; i++) {
+		[board clearContents];
+		ASSERT([board setData:[(i == 2 ? @"last" : @"stale")
+		    dataUsingEncoding:NSUTF8StringEncoding] forType:NSPasteboardTypePNG]);
+		[output setLength:0];
+		[transport beginPasteEvent];
+		Clip5522Request request;
+		ASSERT(makeImageRequest(passwordFromOutput(capturedString(output)), &request));
+		[output setLength:0];
+		[transport readRequest:&request];
+		clip5522_request_free(&request);
+		ASSERT_EQ(0, output.length);
+		if (i == 0)
+			[transport invalidate];
+	}
+	ASSERT(waitForReply(output));
+	NSString *reply = capturedString(output);
+	ASSERT([transferredData(reply, @"image/png") isEqualToData:
+	    [@"last" dataUsingEncoding:NSUTF8StringEncoding]]);
+	ASSERT(![reply containsString:@"EPERM"]);
+	[board releaseGlobally];
+}
+
+TEST(change_during_conversion_does_not_send_data)
+{
+	NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+	[board clearContents];
+	ASSERT([board setData:finderIconTIFF() forType:NSPasteboardTypeTIFF]);
+	NSMutableData *output = [NSMutableData data];
+	STPasteboard5522 *transport = [[STPasteboard5522 alloc]
+	    initWithPasteboard:board writer:capture context:(__bridge void *)output];
+	[transport beginPasteEvent];
+	Clip5522Request request;
+	ASSERT(makeImageRequest(passwordFromOutput(capturedString(output)), &request));
+	[output setLength:0];
+	[transport readRequest:&request];
+	clip5522_request_free(&request);
+	ASSERT_EQ(0, output.length);
+	[board clearContents];
+	ASSERT(waitForReply(output));
+	ASSERT([capturedString(output) containsString:@"status=EPERM"]);
+	ASSERT(![capturedString(output) containsString:@"status=DATA"]);
+	[board releaseGlobally];
+}
+
+/* Queue a key on the main-queue turn after the first batch. */
+static void
+writeWithKey(const char *data, size_t length, void *context)
+{
+	if (strstr(data, ":pw=")) {
+		capture(data, length, context);
+		return;
+	}
+	macos_pty_write(data, length);
+	if (strstr(data, "status=OK:size="))
+		dispatch_async(dispatch_get_main_queue(), ^{
+			macos_pty_write("!", 1);
+		});
+}
+
+TEST(large_image_yields_between_whole_frames)
+{
+	NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+	[board clearContents];
+	NSMutableData *payload = [NSMutableData dataWithLength:2 * 1024 * 1024 + 1];
+	arc4random_buf(payload.mutableBytes, payload.length);
+	ASSERT([board setData:payload forType:NSPasteboardTypePNG]);
+	NSMutableData *output = [NSMutableData data];
+	STPasteboard5522 *transport = [[STPasteboard5522 alloc]
+	    initWithPasteboard:board writer:writeWithKey context:(__bridge void *)output];
+	[transport beginPasteEvent];
+	Clip5522Request request;
+	ASSERT(makeImageRequest(passwordFromOutput(capturedString(output)), &request));
+	[output setLength:0];
+	int sockets[2], bufferSize = 4096;
+	ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+	ASSERT_EQ(0, setsockopt(sockets[0], SOL_SOCKET, SO_SNDBUF,
+	    &bufferSize, sizeof(bufferSize)));
+	ASSERT_EQ(0, macos_pty_start(sockets[0]));
+	[transport readRequest:&request];
+	clip5522_request_free(&request);
+	NSMutableData *wire = [NSMutableData data];
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
+	const char done[] = "status=DONE\033\\";
+	while (deadline.timeIntervalSinceNow > 0) {
+		[NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
+		    beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+		char buffer[65536];
+		ssize_t n;
+		while ((n = recv(sockets[1], buffer, sizeof(buffer), MSG_DONTWAIT)) > 0)
+			[wire appendBytes:buffer length:n];
+		if (wire.length >= sizeof(done) - 1 &&
+		    !memcmp((const char *)wire.bytes + wire.length - (sizeof(done) - 1),
+		    done, sizeof(done) - 1))
+			break;
+	}
+	[transport invalidate];
+	macos_pty_stop();
+	close(sockets[0]);
+	close(sockets[1]);
+	NSString *reply = capturedString(wire);
+	ASSERT([reply hasSuffix:@"status=DONE\033\\"]);
+	ASSERT([reply containsString:@"\033\\!\033]5522;type=read:status=DATA"]);
+	ASSERT([reply hasPrefix:@"\033]5522;type=read:status=OK:size=2097153\033\\"]);
+	ASSERT([transferredData(reply, @"image/png") isEqualToData:payload]);
+	[board releaseGlobally];
+}
+
 TEST_SUITE(macos_pasteboard5522)
 {
 	RUN_TEST(image_paste_event_transfers_png_once);
+	RUN_TEST(text_keeps_synchronous_reply_without_size);
+	RUN_TEST(replacing_or_invalidating_offer_discards_pending_conversion);
+	RUN_TEST(large_image_yields_between_whole_frames);
+	RUN_TEST(change_during_conversion_does_not_send_data);
 	RUN_TEST(changed_pasteboard_invalidates_event);
 	RUN_TEST(mime_list_can_be_queried_without_clipboard_data);
 	RUN_TEST(finder_copied_png_pastes_the_file_not_its_icon);
