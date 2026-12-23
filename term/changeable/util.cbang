@@ -101,6 +101,3 @@ int utf8encode(int u, byte[] dst, int at) {
     try dst[at] = (byte)(head | u);
     return n;
 }
-
-// The two systems st runs on look and behave a little differently.
-bool on_mac() { return gpu_backend() == GPU_METAL; }
