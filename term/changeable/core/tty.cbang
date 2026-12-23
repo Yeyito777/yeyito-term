@@ -219,6 +219,7 @@ void tdumpsel() {
 void tdumpline(int y) {
     int line = try term.line[y];
     int n = try imin(try tlinelen(y), term.col);
+    if (n == 1 && try glyphs[line].g[0].u == ' ') { n = 0; }
     for (int x = 0; x < n; x++) { try core_print(try glyphs[line].g[x].u); }
     try core_prnbyte(10);
 }

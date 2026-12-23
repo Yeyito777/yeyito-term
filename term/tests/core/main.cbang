@@ -1,0 +1,172 @@
+// The C! terminal behind the same test as ref.c: it does what data/script says
+// and writes a number for its whole state after each step to data/out. With
+// data/step, the state after that step is printed instead. See run.sh.
+
+byte t_script[16777216];
+int t_size; int t_at; int t_step;
+int t_want = -1;
+byte t_out[16777216];
+byte t_text[4194304];
+byte t_line[65536];
+int t_arg[4];
+bool t_verbose;
+int t_hash;
+int t_calls; int t_sent; int t_printed;
+
+int t_mixed(int h, int v) { int k = (h ^ v) * 16777619; return k ^ ((k >> 15) & 0x1ffff); }
+
+void t_call(int id, int a, int b, int c, int d) {
+    if (t_verbose) { print("  call", id, a, b, c, d); }
+    t_calls = try t_mixed(try t_mixed(try t_mixed(try t_mixed(try t_mixed(t_calls, id), a), b), c), d);
+}
+
+// A text up to its first zero byte, as the C has it.
+void t_calltext(int id, const byte[] s, int at, int n) {
+    int k = 0;
+    while (k < n && try s[at + k] != 0) { k++; }
+    try t_call(id, k, 0, 0, 0);
+    for (int i = 0; i < k; i++) { t_calls = try t_mixed(t_calls, try s[at + i]); }
+}
+
+int t_cell(Glyph g) { return try t_mixed(try t_mixed(try t_mixed(try t_mixed(7, g.u), g.mode), g.fg), g.bg); }
+
+void t_int(const byte[] name, int v) {
+    if (t_verbose) { print(name, v); }
+    t_hash = try t_mixed(t_hash, v);
+}
+
+int t_hex(int at, int v) {
+    int k = at;
+    int shift = 28;
+    while (shift > 0 && ((v >> shift) & 15) == 0) { shift -= 4; }
+    while (shift >= 0) { int d = (v >> shift) & 15; try t_line[k] = (byte)(d < 10 ? '0' + d : 'a' + d - 10); k++; shift -= 4; }
+    return k;
+}
+
+void t_row(const byte[] name, int y, int line, int cols) {
+    int h = 3;
+    int k = 0;
+    for (int x = 0; x < cols; x++) {
+        Glyph g = try glyphs[line].g[x];
+        h = try t_mixed(h, try t_cell(g));
+        if (t_verbose) {
+            k = try sputs(t_line, k, x > 0 ? " " : "");
+            k = try t_hex(k, g.u); k = try sputs(t_line, k, "/");
+            k = try t_hex(k, g.mode); k = try sputs(t_line, k, "/");
+            k = try t_hex(k, g.fg); k = try sputs(t_line, k, "/");
+            k = try t_hex(k, g.bg);
+        }
+    }
+    if (t_verbose) { try t_line[k] = 0; print(name, y, ":", t_line); }
+    t_hash = try t_mixed(t_hash, h);
+}
+
+void t_state(bool full) {
+    t_hash = -2128831035;
+    for (int i = 0; i < core_ntap; i++) { if (t_verbose) { print("  send", (int)try core_tap[i]); } t_sent = try t_mixed(t_sent, try core_tap[i]); }
+    for (int i = 0; i < core_ntapprn; i++) { if (t_verbose) { print("  print", (int)try core_tapprn[i]); } t_printed = try t_mixed(t_printed, try core_tapprn[i]); }
+    core_ntap = 0; core_ntapprn = 0;
+    try t_int("row", term.row); try t_int("col", term.col); try t_int("maxcol", term.maxcol);
+    try t_int("histi", term.histi); try t_int("histn", term.histn); try t_int("scr", term.scr);
+    try t_int("x", term.c.x); try t_int("y", term.c.y); try t_int("state", term.c.state);
+    try t_int("attr", term.c.attr.mode); try t_int("fg", term.c.attr.fg); try t_int("bg", term.c.attr.bg);
+    try t_int("top", term.top); try t_int("bot", term.bot); try t_int("mode", term.mode); try t_int("esc", term.esc);
+    for (int i = 0; i < 4; i++) { try t_int("trantbl", try term.trantbl[i]); }
+    try t_int("charset", term.charset); try t_int("icharset", term.icharset); try t_int("lastc", term.lastc);
+    try t_int("ocx", term.ocx); try t_int("ocy", term.ocy);
+    for (int i = 0; i < term.col; i++) { if (try term.tabs[i]) { try t_int("tab", i); } }
+    for (int i = 0; i < term.row; i++) { if (try term.dirty[i]) { try t_int("dirty", i); } }
+    try t_int("sel.x", sel.ob.x);
+    if (sel.ob.x != -1) {
+        try t_int("sel.mode", sel.mode); try t_int("sel.type", sel.type); try t_int("sel.snap", sel.snap); try t_int("sel.alt", sel.alt);
+        try t_int("sel.oby", sel.ob.y); try t_int("sel.oex", sel.oe.x); try t_int("sel.oey", sel.oe.y);
+        try t_int("sel.nbx", sel.nb.x); try t_int("sel.nby", sel.nb.y); try t_int("sel.nex", sel.ne.x); try t_int("sel.ney", sel.ne.y);
+    }
+    for (int i = 0; i < term.row; i++) { try t_row("line", i, try term.line[i], term.maxcol); }
+    for (int i = 0; i < term.row; i++) { try t_row("alt", i, try term.alt[i], term.maxcol); }
+    int shown = full ? term.histn : try imin(term.histn, 2);
+    for (int i = 0; i < shown; i++) { try t_row("hist", i, try term.hist[(term.histi - i + HISTSIZE) % HISTSIZE], term.maxcol); }
+    try t_int("calls", t_calls); try t_int("sent", t_sent); try t_int("printed", t_printed);
+    for (int i = 0; i < T_NPLACE; i++) {
+        TPlace p = try t_place[i];
+        if (!p.on) { continue; }
+        try t_int("place", p.id);
+        try t_int("  row", try tlineviewrowslow(p.anchor, p.alt));
+        try t_int("  col", p.col);
+        // The quick way has to find the same.
+        try tlineviewprepare();
+        if (try tlineviewrow(p.anchor, p.alt) != try tlineviewrowslow(p.anchor, p.alt)) { print("tlineviewrow differs at step", t_step); }
+    }
+    // No line may be lost, or be in two places.
+    if (full) {
+        int held = core_nfree + 2 * term.row;
+        for (int i = 0; i < HISTSIZE; i++) { if (try term.hist[i] != NOLINE) { held++; } }
+        if (held != SLOT_COPY) { print("lines lost at step", t_step, SLOT_COPY - held); }
+    }
+}
+
+void t_selstate() {
+    int h = 5;
+    for (int y = 0; y < term.row; y++) {
+        for (int x = 0; x < term.col; x++) { h = try t_mixed(h, try selected(x, y) ? 1 : 0); }
+    }
+    for (int y = -2; y < term.row; y++) { h = try t_mixed(h, try selectedregion(1, y, 3, 2) ? 1 : 0); }
+    try t_call(70, h, try selection_active() ? 1 : 0, 0, 0);
+    int n = try getsel();
+    try t_calltext(71, seltext, 0, try imax(n, 0));
+    if (t_verbose) { try t_text[try sput(t_text, 0, seltext, 0, n)] = 0; print("  selected:", t_text); }
+    try tdumpsel();
+    try tdump();
+}
+
+int t_get() { int v = try get_int(t_script, t_at); t_at += 4; return v; }
+
+void t_do() {
+    int op = try t_script[t_at];
+    t_at++;
+    int nargs = 0;
+    switch (op) {
+        case 'I', 'S': nargs = 3;
+        case 'W', 'U', 'D', 'T', 'N': nargs = 1;
+        case 'R': nargs = 2;
+        case 'E': nargs = 4;
+        default:
+    }
+    for (int i = 0; i < nargs; i++) { try t_arg[i] = try t_get(); }
+    int a = t_arg[0]; int b = t_arg[1];
+    if (op == 'W' || op == 'T') { try sput(t_text, 0, t_script, t_at, a); t_at += a; }
+    if (t_step == t_want) { t_verbose = true; }
+    switch (op) {
+        case 'I': core_platform = t_arg[2]; core_tapped = true; win.cw = 9; win.ch = 19; win.tw = 803; win.th = 611; win.cursor = 2; try tnew(a, b);
+        case 'W': try ttyparse(t_text, a);
+        case 'R': try tresize(a, b);
+        case 'S': try selstart(a, b, t_arg[2]);
+        case 'E': try selextend(a, b, t_arg[2], t_arg[3]);
+        case 'C': try selclear();
+        case 'U': try kscrollup(a);
+        case 'D': try kscrolldown(a);
+        case 'T': try ttywrite(t_text, a, 1); try core_echoflush();
+        case 'N': vimnav.mode = a & 3; vimnav.forced = a >> 2 & 1; vimnav.x = a >> 3; vimnav.y = a >> 5;
+        case 'F': try draw();
+        case 'H': try t_selstate();
+        default:
+    }
+    try t_state(op == 'P' || t_step == t_want);
+    if (t_step == t_want) { quit(); t_at = t_size; return; }
+    try put_int(t_out, t_step * 4, t_hash);
+    t_step++;
+}
+
+void init() {
+    t_size = try file_read("script", t_script);
+    byte s[16];
+    int k = file_read("step", s) catch 0;
+    if (k > 0) { t_want = try satoi(s, 0, k); }
+}
+
+void tick() {
+    while (t_at < t_size && budget_left() > 12000000) {
+        t_do() catch (e) { print("step", t_step, "failed:", e); quit(); t_at = t_size; fail e; }
+    }
+    if (t_at >= t_size && t_want < 0) { try file_write("out", t_out, t_step * 4); quit(); }
+}

@@ -1,0 +1,68 @@
+#!/bin/sh
+# The C! terminal against the C one: the same scripts to both, the same state
+# after every step. No window.
+#
+#   sh term/tests/core/run.sh             a minute of random scripts
+#   sh term/tests/core/run.sh FROM TO [OPS]    those seeds, on both platforms
+#   sh term/tests/core/run.sh show SEED PLATFORM [OPS]   the first difference of one
+#   sh term/tests/core/run.sh file FILE COLS ROWS        a recording
+set -eu
+here=$(cd "$(dirname "$0")" && pwd); st=$(cd "$here/../../.." && pwd)
+work=${ST_CORE_WORK:-$HOME/.cache/st-core/test}
+cbang=${CBANG:-$HOME/Workspace/active-development/cbang/cbang}
+mkdir -p "$work/p/changeable" "$work/p/data"
+cd "$work"
+if [ "$(uname)" != Linux ]; then echo "core tests: Linux only, for both platforms' behaviour"; exit 0; fi
+# Built again only when something they are made of is newer.
+old() { out=$1; shift; [ ! -e "$out" ] || [ -n "$(find "$@" -newer "$out")" ]; }
+if old gen "$here/gen.c"; then cc -O2 -w -o gen.new "$here/gen.c"; mv gen.new gen; fi
+for v in 1 2; do
+	old ref$v "$here/ref.c" "$st"/*.c "$st"/*.h "$st"/macos/emoji.c "$st"/render || continue
+	f=; [ $v = 2 ] && f=-DST_NATIVE_MACOS
+	cc -O2 -fwrapv -w -I"$st" $f "$here/ref.c" "$st/macos/emoji.c" -o ref$v.new; mv ref$v.new ref$v
+done
+rm -rf p/changeable; mkdir p/changeable
+cp -R "$st/term/changeable/core" p/changeable/
+cp "$st"/term/changeable/schema.cbang "$st"/term/changeable/config.cbang "$st"/term/changeable/util.cbang p/changeable/
+cp "$here/main.cbang" "$here/mocks.cbang" p/changeable/
+"$cbang" build p >build.log 2>&1 || { cat build.log; exit 1; }
+
+# Each lane has a copy of the built program, so that several run at once.
+lane() {        # number
+	mkdir -p l$1; rm -rf l$1/p; cp -R p l$1/p; cd l$1
+}
+both() {        # script, platform
+	../ref$2 "$1" ref.out "$here/widths$2.txt"
+	cp "$1" p/data/script; rm -f p/data/step p/data/out
+	"$cbang" p --headless --fps 0 >run.log 2>&1 || true
+	grep -E "failed|lost|differs" run.log && return 1
+	cmp -s ref.out p/data/out
+}
+first() {       # script, platform: print what differs after the first bad step
+	n=$(cmp ref.out p/data/out 2>/dev/null | sed 's/.*byte \([0-9]*\),.*/\1/'); [ -n "$n" ] || n=$(( $(wc -c <p/data/out) + 1 ))
+	k=$(( (n - 1) / 4 )); echo "step $k differs"
+	../ref$2 "$1" - "$here/widths$2.txt" $k | tr -d ':' | sed 's/  */ /g' >a.txt
+	echo $k >p/data/step
+	"$cbang" p --headless --fps 0 2>&1 | grep -v '^cbang' | tr -d ':' | sed 's/  */ /g' >b.txt
+	diff a.txt b.txt | cut -c1-1500 | head -${LINES_SHOWN:-40}
+}
+case "${1:-}" in
+show) lane show$2; ../gen "$2" "${4:-3000}" "$3" >s; if both s "$3"; then echo same; else first s "$3"; fi; exit ;;
+file) for v in 1 2; do (lane file$v; ../gen file "$2" "$3" "$4" $v >s; if both s $v; then echo "same ($2, platform $v)"; else first s $v; exit 1; fi); done; exit ;;
+esac
+from=${1:-1}; to=${2:-24}; ops=${3:-3000}; lanes=4
+work1() {
+	lane $1; bad=0; i=$((from + $1))
+	while [ "$i" -le "$to" ]; do
+		for v in 1 2; do
+			../gen $i $ops $v >s
+			both s $v || { echo "seed $i platform $v: differs (run.sh show $i $v $ops)"; bad=$((bad + 1)); }
+		done
+		i=$((i + lanes))
+	done
+	echo $bad >bad
+}
+n=0; while [ $n -lt $lanes ]; do (work1 $n) & n=$((n + 1)); done; wait
+bad=$(( $(cat l0/bad) + $(cat l1/bad) + $(cat l2/bad) + $(cat l3/bad) ))
+echo "core: $(( (to - from + 1) * 2 )) scripts of $ops steps, $bad differ"
+[ $bad = 0 ]

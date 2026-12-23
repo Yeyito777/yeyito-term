@@ -45,16 +45,34 @@ void core_rfadd(int line, int oldcol) {
     if (core_rfimages) { extent = try graphics_line_extent(line); }
     try core_rfsrc[k] = line;
     try core_rfwrap[k] = wraps;
-    try core_rflen[k] = extent;                 // for now: see core_rfmeasure
+    try core_rflen[k] = extent;                 // core_rfmeasure() adds the text
     try core_rfheld[k] = extent > 0;
     try core_rffirst[k] = -1L;
     if (extent > 0) { try graphics_reanchor_line(line, NSLOT + k); }
     core_rfn++;
 }
 
-int core_rfmeasure(int k, int oldcol) {
-    if (try core_rfwrap[k]) { return oldcol; }
-    return try imin(try imax(try core_linelen(try core_rfsrc[k], oldcol), try core_rflen[k]), oldcol);
+// Set how many cells of the logical line made of old lines a to b each gives,
+// and how many come before it. An image keeps a line as long as it needs, also
+// past the width. Returns the logical line's length.
+int core_rfmeasure(int a, int b, int oldcol) {
+    int total = 0;
+    for (int k = a; k <= b; k++) {
+        int n = try core_rfwrap[k] ? oldcol : try core_linelen(try core_rfsrc[k], oldcol);
+        n = try imax(n, try core_rflen[k]);
+        try core_rflen[k] = n;
+        try core_rfoffset[k] = total;
+        total += n;
+    }
+    return total;
+}
+
+// Which old line, looking from k on, up to b, has the logical line's cell `off`.
+int core_rffind(int k, int b, int off) {
+    int i = k;
+    while (off < try core_rfoffset[i]) { i--; }
+    while (i < b && off >= try core_rfoffset[i + 1]) { i++; }
+    return i;
 }
 
 // A line for output. With none free, the oldest old line cannot be needed any
@@ -67,12 +85,6 @@ int core_rfslot() {
     }
     core_nfree--;
     return try core_free[core_nfree];
-}
-
-// Of the logical line whose first old line is a, the mode of the cell at `off`.
-int core_rfmode(int a, int off, int oldcol) {
-    int line = try core_rfsrc[a + try (off / oldcol)];
-    return line == NOLINE ? 0 : try glyphs[line].g[try (off % oldcol)].mode;
 }
 
 // Copy n cells, which no longer say that the line goes on.
@@ -94,31 +106,35 @@ void core_rfcopy(int dst, int at, int src, int from, int n) {
     }
 }
 
-// Fold the old lines a to b, one logical line of `length` cells, as far as the
-// room of `cap` new lines goes. Returns how many lines it makes in all.
-int core_rffold(int a, int b, int length, int oldcol, int newcol, int cap) {
+// Fold the old lines a to b, one logical line, as far as the room of `cap` new
+// lines goes. It has `have` cells, and blanks up to `length`. Returns how many
+// lines it makes in all.
+int core_rffold(int a, int b, int have, int length, int newcol, int cap) {
     // One old line that stays one line: it is only cleaned up.
     if (a == b && length <= newcol) {
         int line = try core_rfsrc[a];
-        int kept = try core_rfmeasure(a, oldcol);
         try core_rfsrc[a] = NOLINE;
         if (core_rfnout >= cap) { try tfreeslot(line); return 1; }
-        try core_rfcopy(line, 0, line, 0, kept);
-        try core_fillcells(line, kept, newcol, try blankglyph());
+        try core_rfcopy(line, 0, line, 0, have);
+        try core_fillcells(line, have, newcol, try blankglyph());
         try core_rfout[core_rfnout] = line;
         core_rfnout++;
         return 1;
     }
 
-    int have = (b - a) * oldcol + try core_rfmeasure(b, oldcol);        // beyond it, blanks
     int m = 0;
     int off = 0;
+    int at = a;
     while (off < length) {
         int n = try imin(newcol, length - off);
         // Do not split a wide glyph across a newly wrapped row.
-        if (n > 1 && n == newcol && off + n < have
-            && (try core_rfmode(a, off + n - 1, oldcol) & ATTR_WIDE) != 0
-            && (try core_rfmode(a, off + n, oldcol) & ATTR_WDUMMY) != 0) { n--; }
+        if (n > 1 && n == newcol && off + n < have) {
+            at = try core_rffind(at, b, off + n - 1);
+            int next = try core_rffind(at, b, off + n);
+            int wide = try glyphs[core_rfsrc[at]].g[off + n - 1 - core_rfoffset[at]].mode;
+            int half = try glyphs[core_rfsrc[next]].g[off + n - core_rfoffset[next]].mode;
+            if ((wide & ATTR_WIDE) != 0 && (half & ATTR_WDUMMY) != 0) { n--; }
+        }
         try core_rfstart[m % RF_MAX] = off;
         m++;
         off += n;
@@ -131,9 +147,10 @@ int core_rffold(int a, int b, int length, int oldcol, int newcol, int cap) {
         int line = try core_rfslot();
         int copied = 0;
         while (start + copied < stop && start + copied < have) {
-            int k = a + try ((start + copied) / oldcol);
-            int from = try ((start + copied) % oldcol);
-            int n = try imin(try imin(oldcol - from, stop - start - copied), have - start - copied);
+            at = try core_rffind(try imin(at, last), b, start + copied);
+            int k = at;
+            int from = start + copied - try core_rfoffset[k];
+            int n = try imin(try core_rflen[k] - from, stop - start - copied);
             int src = try core_rfsrc[k];
             if (src == NOLINE) { try core_fillcells(line, copied, copied + n, try blankglyph()); }
             else { try core_rfcopy(line, copied, src, from, n); }
@@ -144,7 +161,7 @@ int core_rffold(int a, int b, int length, int oldcol, int newcol, int cap) {
         try core_rfout[core_rfnout] = line;
         core_rfnout++;
         stop = start;
-        while (last > a && (last - a) * oldcol >= start) {
+        while (last > a && try core_rfoffset[last] >= start) {
             try tfreeslot(try core_rfsrc[last]);
             try core_rfsrc[last] = NOLINE;
             last--;
@@ -213,24 +230,22 @@ bool tresize_reflow(int newcol, int newrow) {
     while (b >= core_rfdropped && (core_rfnout < cap || b >= cursorline)) {
         int a = b;
         while (a > core_rfdropped && try core_rfwrap[a - 1]) { a--; }
-        int length = (b - a) * oldcol + try core_rfmeasure(b, oldcol);
+        int have = try core_rfmeasure(a, b, oldcol);
+        int length = have;
         bool here = cursorline >= a && cursorline <= b;
         int cursoroff = 0;
         if (here) {
-            cursoroff = (cursorline - a) * oldcol + term.c.x;
+            cursoroff = try core_rfoffset[cursorline] + term.c.x;
             length = try imax(length, cursoroff + 1);
         }
         int before = made;
-        made += try core_rffold(a, b, length, oldcol, newcol, cap);
+        made += try core_rffold(a, b, have, length, newcol, cap);
         if (here) {
             cursorback = made - try (cursoroff / newcol);
             cursorx = try (cursoroff % newcol);
         }
         if (core_rfimages) {
-            for (int k = a; k <= b; k++) {
-                try core_rfoffset[k] = (k - a) * oldcol;
-                try core_rffirst[k] = (long)made;
-            }
+            for (int k = a; k <= b; k++) { try core_rffirst[k] = (long)made; }
         }
         b = a - 1;
     }
