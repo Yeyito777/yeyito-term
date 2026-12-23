@@ -1,0 +1,84 @@
+// The parts of the terminal that smooth scrolling asks, in place of core/, draw/
+// and gfx/: 100 lines of history, and a second screen in slots 200 on.
+
+const int F_HIST = 100;
+const int F_ROWS = 48;
+const int F_COLS = 64;
+int f_lines[148];
+int f_alt[48];
+int f_id; int f_dirts;
+
+int tcol() { return term.col; }
+int trow() { return term.row; }
+int tisaltscreen() { return (term.mode & MODE_ALTSCREEN) != 0 ? 1 : 0; }
+int tscrolled() { return term.scr; }
+int thistlen() { return term.histn; }
+void tfulldirt() { f_dirts++; }
+bool xismode(int flags) { return (win.mode & flags) != 0; }
+void kscrollup(int n) { term.scr += try imin(n, term.histn - term.scr); }
+void kscrolldown(int n) { term.scr -= try imin(n, term.scr); }
+int tviewline(int y) {
+    if (try tisaltscreen() != 0) { return y >= 0 && y < term.row ? try f_alt[y] : NOLINE; }
+    int i = term.histn - term.scr + y;
+    return i < 0 || i >= term.histn + term.row ? NOLINE : try f_lines[i];
+}
+void graphics_detach_line(int from, int to, int keep) {
+    if (t_nimages < 256) { try t_images[t_nimages] = to; t_nimages++; }
+    try o("detach"); try oi(try linehash(from, 0, term.col)); try oi(try linehash(to, 0, term.col)); try oi(keep); try o("\n");
+}
+void graphics_recycle_line(int l) {
+    t_nrecycled++;
+    t_recycledhash += try linehash(l, 0, 4);
+    int j = 0;
+    for (int i = 0; i < t_nimages; i++) { if (try t_images[i] != l) { try t_images[j] = t_images[i]; j++; } }
+    t_nimages = j;
+}
+void xdrawline(int line, int x1, int y, int x2) {
+    GridClip c = try smoothscroll_clip(x1, y);
+    if (!c.on) { GridClip none; c = none; }
+    try o("draw"); try oi(y); try oi(x1); try oi(x2); try oi(try linehash(line, x1, x2));
+    try o(" shift"); try oi(try micro(try smoothscroll_shift(x1, y)));
+    try o(" clip"); try oi(try b2i(c.on)); try oi(c.top); try oi(c.end); try oi(c.left); try oi(c.right);
+    try o(" plain"); try oi(try b2i(try smoothscroll_plain())); try o(" seg"); try oi(try smoothscroll_segment(y, x1, x2)); try o("\n");
+}
+
+void f_fresh(int l) {
+    for (int x = 0; x < F_COLS; x++) {
+        Glyph g; g.u = f_id + (x & 7) * 1000; g.bg = 257;
+        try glyphs[l].g[x] = g;
+    }
+    f_id++;
+}
+int f_row(int y) { return try tisaltscreen() != 0 ? try f_alt[y] : try f_lines[term.histn + y]; }
+void f_setrow(int y, int l) {
+    if (try tisaltscreen() != 0) { try f_alt[y] = l; } else { try f_lines[term.histn + y] = l; }
+}
+void f_reset(int rows, int cols, int alt, bool enabled, int ms, int regions) {
+    f_id = 100;
+    for (int i = 0; i < F_HIST + F_ROWS; i++) { try f_lines[i] = i; try f_fresh(i); }
+    for (int i = 0; i < F_ROWS; i++) { try f_alt[i] = 200 + i; try f_fresh(200 + i); }
+    term.histn = F_HIST; term.scr = 0; term.row = rows; term.col = cols;
+    term.mode = alt != 0 ? MODE_ALTSCREEN : 0;
+    win.mode = 0;
+    win.ch = 23;
+    try smoothscroll_configure(enabled, ms, regions);
+    f_dirts = 0; t_nrecycled = 0; t_recycledhash = 0; t_nimages = 0;
+}
+void f_scroll(int top, int bot, int orig, int n) {
+    try smoothscroll_region(top, bot, orig, n);
+    int d = try imin(abs(n), bot - orig + 1);
+    for (int k = 0; k < d; k++) {
+        int l = try f_row(n > 0 ? orig : bot);
+        if (n > 0) { for (int y = orig; y < bot; y++) { try f_setrow(y, try f_row(y + 1)); } try f_setrow(bot, l); }
+        else { for (int y = bot; y > orig; y--) { try f_setrow(y, try f_row(y - 1)); } try f_setrow(orig, l); }
+        try f_fresh(l);
+    }
+}
+void f_output() {
+    int first = f_lines[0];
+    int n = F_HIST + term.row;
+    for (int i = 0; i < n - 1; i++) { try f_lines[i] = f_lines[i + 1]; }
+    try f_lines[n - 1] = first;
+    try f_fresh(first);
+    if (term.scr > 0 && term.scr < term.histn) { term.scr++; }
+}

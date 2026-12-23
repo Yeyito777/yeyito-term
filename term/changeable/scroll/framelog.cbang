@@ -1,0 +1,49 @@
+// SCROLL. The frame log, to look at pacing on a terminal already in use: while
+// data/smoothscroll.log exists, each glide adds a line for every frame drawn
+// while something moved: which copy of st, the time in ms, how far the
+// scrollback, the region and the application's rectangles are off in rows, and
+// how many rows the application has scrolled so far. Create the file, scroll,
+// read it, delete it. With ST_SMOOTHSCROLL_LOG set it is begun at the start.
+
+byte ss_logged[262144];         // the lines of this glide, written once it is at rest
+int ss_nlogged;
+bool ss_logging;
+bool ss_logbegun;
+byte ss_logfile[4194304];
+
+int ss_putfixed(int at, double v, int decimals) {
+    long scale = decimals == 3 ? 1000L : 10000L;
+    long n = (long)floor(fabs(v) * scale + 0.5d);
+    if (v < 0.0d && n > 0L) { at = try sputs(ss_logged, at, "-"); }
+    at = try sputi(ss_logged, at, (int)(n / scale));
+    at = try sputs(ss_logged, at, ".");
+    for (long d = scale / 10L; d > 0L; d = d / 10L) { at = try sputi(ss_logged, at, (int)(n / d % 10L)); }
+    return try sputs(ss_logged, at, " ");
+}
+
+void ss_log(double now, bool moving) {
+    if (moving && !ss.moved && !ss_logging) {
+        byte env[8];
+        if (!ss_logbegun && env_read("ST_SMOOTHSCROLL_LOG", env) > 0) { try file_write("smoothscroll.log", env, 0); }
+        ss_logbegun = true;
+        int size = file_size("smoothscroll.log") catch -1;
+        ss_logging = size >= 0;
+        ss_nlogged = 0;
+    }
+    if (!ss_logging) { return; }
+    if (moving || ss.moved) {
+        int at = try sputi(ss_logged, ss_nlogged, copy_number());
+        at = try sputs(ss_logged, at, " ");
+        at = try ss_putfixed(at, now, 3);
+        at = try ss_putfixed(at, ss.glide.offset, 4);
+        at = try ss_putfixed(at, ss_reg.active ? ss_reg.glide.offset : 0.0d, 4);
+        at = try ss_putfixed(at, ss_app.offset, 4);
+        at = try sputi(ss_logged, at, (int)ss_app.scrolled);
+        ss_nlogged = try sputs(ss_logged, at, "\n");
+        return;
+    }
+    ss_logging = false;
+    int n = file_read("smoothscroll.log", ss_logfile) catch 0;
+    n = try sput(ss_logfile, n, ss_logged, 0, ss_nlogged);
+    try file_write("smoothscroll.log", ss_logfile, n);
+}

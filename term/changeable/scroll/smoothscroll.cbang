@@ -1,28 +1,1078 @@
-// SCROLL. Smooth scrolling: render/smoothscroll.c and smoothscroll_term.c, whose
-// comments in render/smoothscroll.h say what each of these means. STUB.
-// Lines it copies are slots from SLOT_COPY on.
+// SCROLL. Smooth scrolling: render/smoothscroll_term.c and the declarations of
+// render/smoothscroll.h.
+//
+// The terminal's own scroll position (term.scr, whole rows) and its grid change
+// at once, as if this were not here. All this does is say, for each cell that
+// is drawn, how far to shift it and what to clip it to, for three motions:
+//
+// - The scrollback follows term.scr: every row shifts, clipped to the grid.
+// - Regions: an application scrolled some rows of the screen. Those rows
+//   shift, clipped to their band; the lines that left it are kept as copies
+//   and slide out. Side panels the application painted again in place are
+//   found by comparing the band before and after, and stay (smoothscroll_classify).
+//   Full-screen applications glide this way only if they ask (DECSCLM).
+// - Driven by the application (CSI ? 2032 h, docs/app-smooth-scroll.md): it
+//   says which rectangles move and by how much. Exocortex's TUI does this.
+//
+// Shifts are in rows, positive ones lower.
 
-void smoothscroll_configure(bool enabled, double duration_ms, int regions) { }
-bool smoothscroll_enabled() { return false; }
-void smoothscroll_decsclm(int set) { }
-void smoothscroll_app_mode(int set) { }
-int smoothscroll_app_state() { return -1; }
-void smoothscroll_app_osc() { }                             // OSC 2032: strescseq's arguments
-int smoothscroll_copy_row(int line) { return NOROW; }
-void smoothscroll_image(int anchor) { }                     // NOLINE afterwards
-void smoothscroll_region(int top, int bot, int orig, int n) { }
-void smoothscroll_frame() { }
-Point smoothscroll_rows() { Point p; p.y = term.row; return p; }        // x: the first row, y: the end
-void smoothscroll_drawextra() { }                           // calls xdrawline
-double smoothscroll_shift(int x, int y) { return 0.0d; }
+// Once the fingers are up and nothing has come for this long, a touchpad's
+// scroll goes to a whole row; its momentum arrives sooner than that.
+const double SS_SETTLE_MS = 60.0d;
+
+struct SsView {
+    bool enabled; int regions; bool decsclm; double duration;
+    SsGlide glide;
+    // the view at the last frame
+    bool valid; bool alt; int rows; int cols; int scr;
+    int top;                    // the line that was on row 0
+    bool moved; bool full;      // the last frame was not at rest; this one must draw everything
+}
+SsView ss;
+
+// Copies of lines that have left through an edge, the nearest first.
+struct SsCopies { int n; int line[MAXROW]; }
+const int SS_REG_ABOVE = 0;     // over the top of the gliding region, and
+const int SS_REG_BELOW = 1;     // under its bottom
+const int SS_APP_ABOVE = 2;     // the same of the region the application scrolls
+const int SS_APP_BELOW = 3;
+const int SS_RECT = 4;          // the same two for each rectangle with an edge inside that region
+const int SS_NEXT = 20;         // and for the rectangles about to replace them
+const int SS_LISTS = 36;
+SsCopies ss_list[SS_LISTS];
+
+// The slots of `glyphs` for them. Not more than NCOPY - 1 can be in use: a
+// list holds at most MAXROW, only one of the first two pairs is ever in use, and
+// a replaced rectangle's lists are empty before a new one's are filled.
+int ss_free[NCOPY];
+int ss_nfree;
+int ss_high;                    // slots from here on have never been used
+const int SS_BLANK = 39168;     // SLOT_COPY + NCOPY - 1: a line of the background alone
+
+// The region that glides by itself: rows top..bot.
+struct SsRegion {
+    bool active; int top; int bot; int cols; bool alt;
+    bool fresh;                 // its clock starts with the next frame
+    SsGlide glide;
+    int batchn;                 // how far the scrolls since the last frame went in all
+    int left; int right;        // the columns [left, right) that move
+}
+SsRegion ss_reg;
+Line ss_snap[MAXROW];           // its rows before those scrolls
+byte ss_colinfo[MAXCOL];
+const int SS_COL_VOTED = 1;     // some cell of it told whether it moved
+const int SS_COL_BLANK = 2;     // nothing is in it, before or after
+int ss_stayed[MAXCOL];
+int ss_went[MAXCOL];
+int ss_neither[MAXCOL];
+int ss_allwent[MAXCOL];         // cells that moved, less those written anew, in all rows
+byte ss_told[MAXCOL];           // the row's cells: 0 nothing, 1 stayed, 2 moved, 3 neither
+
+const int SS_MAXRECTS = 8;
+const int SS_MAXTERMS = 32;
+struct SsRect { int top; int bot; int left; int right; }    // rows top..bot, columns [left, right)
+struct SsTerm { double rows; double start; double ms; }
+struct SsApp {
+    bool on;
+    int nrects;
+    SsRect rect[SS_MAXRECTS];
+    // Where images may draw (OSC 2032 ; k): one that hangs in such a rectangle
+    // never leaves those on its row, moving or not.
+    int nclip;
+    SsRect clip[SS_MAXRECTS];
+    // The offset is base and what the easing terms still have left; `offset`
+    // is what it is in this frame, as far as there are lines to show.
+    double base; double offset;
+    SsTerm term[SS_MAXTERMS];
+    int nterms;
+    // The region whose scrolls the copies are from, and its height (0: none).
+    int gtop; int gbot; int gcols; int cap;
+    // The screen all this belongs to: another size or screen clears it.
+    int rows; int cols; bool alt;
+    long scrolled;              // rows moved so far, for the frame log
+}
+SsApp ss_app;
+
+// A copy being drawn: it is on no row of the grid, and shows no selection.
+struct SsGhost {
+    bool on; double shift;
+    bool app;                   // one of the application's: clipped to its rectangle
+    int top; int end; int left; int right;
+}
+SsGhost ss_ghost;
+int ss_imageline = NOLINE;      // the line the image being drawn hangs on
+
+// What a cell is clipped to: rows [top, end), columns [left, right).
 struct GridClip { bool on; int top; int end; int left; int right; }
-GridClip smoothscroll_clip(int x, int y) { GridClip c; return c; }
-GridClip smoothscroll_image_clip(int x, int y) { GridClip c; return c; }
-int smoothscroll_segment(int y, int x, int x2) { return x2; }
-bool smoothscroll_plain() { return false; }
-double smoothscroll_view_shift() { return 0.0d; }
-bool smoothscroll_needs_full() { return false; }
-bool smoothscroll_pending() { return false; }
-double smoothscroll_timeout() { return -1.0d; }
-bool smoothscroll_pixels(double pixels, double cellh, bool held) { return false; }
-void smoothscroll_release() { }
+
+// The time of this frame: the display's refresh this tick belongs to, not the
+// moment the tick got here, so that how late it was never shows in the motion.
+double ss_last;
+double ss_now() {
+    if (clock_set) { return clock_test; }
+    double t = try now_ms() - tick_us() / 1000.0d;
+    // The refresh before the one that ended a sleep can be told of after it.
+    if (t < ss_last && ss_last - t < 100.0d) { return ss_last; }
+    ss_last = t;
+    return t;
+}
+
+bool ss_isalt() { return try tisaltscreen() != 0; }
+
+// ---- Copies of lines ----
+
+int ss_newslot() {
+    if (ss_nfree > 0) { ss_nfree--; return try ss_free[ss_nfree]; }
+    if (ss_high >= NCOPY - 1) { fail OutOfBounds; }
+    ss_high++;
+    return SLOT_COPY + ss_high - 1;
+}
+
+// Let copies `from` and on of a list go, with the images that went with them.
+void ss_drop(int l, int from) {
+    for (int i = from; i < try ss_list[l].n; i++) {
+        int slot = try ss_list[l].line[i];
+        try graphics_recycle_line(slot);
+        try ss_free[ss_nfree] = slot;
+        ss_nfree++;
+    }
+    if (try ss_list[l].n > from) { try ss_list[l].n = from; }
+}
+
+int ss_copyline(int y, int cols) {
+    int line = try tviewline(y);
+    int slot = try ss_newslot();
+    if (line == NOLINE) {
+        Glyph none;
+        for (int x = 0; x < cols; x++) { try glyphs[slot].g[x] = none; }
+        return slot;
+    }
+    for (int x = 0; x < cols; x++) { try glyphs[slot].g[x] = glyphs[line].g[x]; }
+    return slot;
+}
+
+// The background of grid row y, without what is written there.
+void ss_blankline(int slot, int y, int cols) {
+    int line = try tviewline(try iclamp(y, 0, try trow() - 1));
+    Glyph g;
+    g.u = ' ';
+    g.fg = defaultfg;
+    g.bg = defaultbg;
+    for (int x = 0; x < cols; x++) {
+        if (line != NOLINE) {
+            g.mode = try glyphs[line].g[x].mode & ATTR_REVERSE;
+            g.fg = try glyphs[line].g[x].fg;
+            g.bg = try glyphs[line].g[x].bg;
+        }
+        try glyphs[slot].g[x] = g;
+    }
+}
+
+// Drop the first `drop` copies, then put copies of the n rows y0, y0 + step, ...
+// before the rest, `cap` in all at most. A row outside [rtop, rbot] is another
+// part of the screen: the background of `fillrow` stands in for it.
+void ss_push(int l, int cap, int cols, int drop, int y0, int step, int n, int rtop, int rbot, int fillrow) {
+    int count = try ss_list[l].n;
+    drop = try imin(drop, count);
+    if (drop > 0) {
+        for (int i = 0; i < drop; i++) {
+            int slot = try ss_list[l].line[i];
+            try graphics_recycle_line(slot);
+            try ss_free[ss_nfree] = slot;
+            ss_nfree++;
+        }
+        count -= drop;
+        for (int i = 0; i < count; i++) { try ss_list[l].line[i] = ss_list[l].line[i + drop]; }
+        try ss_list[l].n = count;
+    }
+    if (n <= 0) { return; }
+    try ss_drop(l, try imax(0, try imin(count, cap - n)));
+    count = try ss_list[l].n;
+    for (int i = count - 1; i >= 0; i--) { try ss_list[l].line[i + n] = ss_list[l].line[i]; }
+    for (int i = 0; i < n; i++) {
+        int y = y0 + i * step;
+        if (y >= rtop && y <= rbot) { try ss_list[l].line[i] = ss_copyline(y, cols); }
+        else {
+            int slot = try ss_newslot();
+            try ss_blankline(slot, fillrow, cols);
+            try ss_list[l].line[i] = slot;
+        }
+    }
+    try ss_list[l].n = count + n;
+}
+
+// ---- Settings ----
+
+void ss_regreset() {
+    try ss_drop(SS_REG_ABOVE, 0);
+    try ss_drop(SS_REG_BELOW, 0);
+    SsRegion none;
+    ss_reg = none;
+}
+
+void ss_rectsdrop() { for (int l = SS_RECT; l < SS_NEXT; l++) { try ss_drop(l, 0); } }
+
+void ss_appdrop() {
+    try ss_drop(SS_APP_ABOVE, 0);
+    try ss_drop(SS_APP_BELOW, 0);
+    try ss_rectsdrop();
+    ss_app.gtop = -1;
+    ss_app.gbot = -1;
+    ss_app.gcols = 0;
+    ss_app.cap = 0;
+}
+
+// The offset, rectangles and copies go; the mode itself stays.
+void ss_appclear() {
+    try ss_appdrop();
+    ss_app.nrects = 0;
+    ss_app.nclip = 0;
+    ss_app.base = 0.0d;
+    ss_app.offset = 0.0d;
+    ss_app.nterms = 0;
+    ss_app.rows = try trow();
+    ss_app.cols = try tcol();
+    ss_app.alt = try ss_isalt();
+}
+
+// regions: 0 no region of an application glides by itself, 1 those on the
+// primary screen, 2 also those of full-screen applications. DECSCLM always asks.
+void smoothscroll_configure(bool enabled, double duration_ms, int regions) {
+    try ss_regreset();
+    try ss_appclear();
+    ss_app.on = false;
+    ss.enabled = enabled;
+    ss.regions = regions;
+    ss.decsclm = false;
+    ss.duration = duration_ms > 0.0d ? duration_ms : 0.0d;
+    ss.valid = false;
+    SsGlide none;
+    ss.glide = none;
+}
+
+bool smoothscroll_enabled() { return ss.enabled; }
+
+// CSI ? 4 h: an application asks for its regions to glide. Resetting it takes
+// back only that: terminal resets send CSI ? 4 l as a matter of course.
+void smoothscroll_decsclm(int set) { ss.decsclm = set != 0; }
+
+// ---- The scrollback ----
+
+void ss_remember(bool alt, int rows, int cols, int scr) {
+    ss.valid = true;
+    ss.alt = alt;
+    ss.rows = rows;
+    ss.cols = cols;
+    ss.scr = scr;
+    ss.top = try tviewline(0);
+}
+
+// On which row is the line now that was on row 0 at the last frame? NOROW if on none.
+int ss_findtop(int delta, int rows) {
+    if (ss.top == NOLINE) { return NOROW; }
+    if (try tviewline(delta) == ss.top) { return delta; }
+    for (int y = -rows; y <= rows; y++) { if (try tviewline(y) == ss.top) { return y; } }
+    return NOROW;
+}
+
+// Follow the view, whoever scrolled it. Output that arrives while it is
+// scrolled up leaves the line on row 0 where it was, and moves nothing.
+void ss_follow(double now) {
+    bool alt = try ss_isalt();
+    int rows = try trow(); int cols = try tcol(); int scr = try tscrolled();
+    if (ss_reg.active && (alt != ss_reg.alt || cols != ss_reg.cols || ss_reg.bot >= rows || scr != 0
+        || (ss.valid && rows != ss.rows))) { try ss_regreset(); }
+    if (!ss.valid || alt || alt != ss.alt || rows != ss.rows || cols != ss.cols) {
+        SsGlide none;
+        ss.glide = none;
+        try ss_remember(alt, rows, cols, scr);
+        return;
+    }
+    if (scr != ss.scr) {
+        // A jump further than a screen glides in from one screen away.
+        int row = try ss_findtop(scr - ss.scr, rows);
+        if (row == NOROW) { row = scr > ss.scr ? rows : -rows; }
+        row = try iclamp(row, -rows, rows);
+        if (row != 0) { ss.glide = try ss_shift(ss.glide, -row, now, ss.duration); }
+    }
+    ss.glide = try ss_limit(ss.glide, try thistlen() - scr, scr);
+    try ss_remember(alt, rows, cols, scr);
+}
+
+// Keep a touchpad's offset within half a row by scrolling the view itself.
+void ss_normalize(double now) {
+    int scr = try tscrolled();
+    ss.glide = try ss_limit(ss.glide, try thistlen() - scr, scr);
+    int rows = try ss_snap_rows(ss.glide.offset);
+    if (rows > 0) { try kscrollup(rows); }
+    else if (rows < 0) { try kscrolldown(-rows); }
+    try ss_follow(now);
+}
+
+// A touchpad scrolled by `pixels`, positive towards older lines, with rows
+// `cellh` high. False: scroll by rows as ever (the alternate screen).
+bool smoothscroll_pixels(double pixels, double cellh, bool held) {
+    if (!ss.enabled || try ss_isalt() || !(cellh > 0.0d)) { return false; }
+    double now = try ss_now();
+    try ss_regreset();
+    try ss_follow(now);
+    ss.glide = try ss_precise(ss.glide, pixels / cellh, now, held, SS_SETTLE_MS);
+    try ss_normalize(now);
+    return true;
+}
+
+// The fingers were lifted, or the momentum has ended.
+void smoothscroll_release() {
+    if (!ss.enabled || ss.glide.state != SS_PRECISE) { return; }
+    ss.glide.held = false;
+    ss.glide.settle_at = try ss_now() + SS_SETTLE_MS;
+}
+
+// ---- Regions, and what the application's scrolls push out ----
+
+// tscrollup() and tscrolldown() call this before rows [orig, bot] of the region
+// [top, bot] move by n (positive: up).
+void smoothscroll_region(int top, int bot, int orig, int n) {
+    if (!ss.enabled || n == 0) { return; }
+    if (ss_app.on) { try ss_appcapture(top, bot, orig, n); return; }
+    bool alt = try ss_isalt();
+    if (!ss.decsclm && ss.regions < (alt ? 2 : 1)) { return; }
+    int distance = abs(n);
+    if (!try ss_region_animates(alt, try trow(), top, bot, orig, n) || try tscrolled() != 0 || ss.glide.offset != 0.0d) {
+        // the gliding band drawn anew: it is there at once
+        if (ss_reg.active && orig <= ss_reg.bot && bot >= ss_reg.top && (orig == top || distance > bot - orig)) {
+            try ss_regreset();
+        }
+        return;
+    }
+    int cols = try tcol();
+    if (ss_reg.active && (ss_reg.top != top || ss_reg.bot != bot || ss_reg.cols != cols || ss_reg.alt != alt)) {
+        try ss_regreset();
+    }
+    int height = bot - top + 1;
+    if (!ss_reg.active) {
+        ss_reg.active = true;
+        ss_reg.top = top;
+        ss_reg.bot = bot;
+        ss_reg.cols = cols;
+        ss_reg.alt = alt;
+        ss_reg.left = 0;
+        ss_reg.right = cols;
+    }
+    // the first since a frame: remember the band as it was shown
+    if (!ss_reg.fresh) {
+        for (int y = 0; y < height; y++) {
+            int line = try tviewline(top + y);
+            Glyph none;
+            for (int x = 0; x < cols; x++) { try ss_snap[y].g[x] = line == NOLINE ? none : try glyphs[line].g[x]; }
+        }
+        ss_reg.batchn = 0;
+    }
+    ss_reg.batchn += n;
+    // Lines that come back in from the other side are the application's to
+    // draw, so their copies go.
+    int last = try trow() - 1;
+    if (n > 0) {
+        try ss_push(SS_REG_ABOVE, height, cols, 0, top + n - 1, -1, distance, 0, last, 0);
+        try ss_push(SS_REG_BELOW, height, cols, distance, 0, 0, 0, 0, last, 0);
+    } else {
+        try ss_push(SS_REG_BELOW, height, cols, 0, bot - distance + 1, 1, distance, 0, last, 0);
+        try ss_push(SS_REG_ABOVE, height, cols, distance, 0, 0, 0, 0, last, 0);
+    }
+    // Until a frame shows them, scrolls add up and the clock stands.
+    double now = try ss_now();
+    if (ss_reg.fresh) { ss_reg.glide.start = now; }
+    ss_reg.glide = try ss_shift(ss_reg.glide, n, now, ss.duration);
+    // Fast output, further than the region is high, does not glide.
+    if (ss_reg.glide.state != SS_ANIMATING || fabs(ss_reg.glide.from) > height) { try ss_regreset(); return; }
+    ss_reg.fresh = true;
+}
+
+// The same while the application drives: keep the lines its scroll pushes out,
+// for the strip a shifted rectangle uncovers at its edge.
+void ss_appcapture(int top, int bot, int orig, int n) {
+    if (orig != top) { return; }        // lines put in or taken out further down: an edit
+    int height = bot - top + 1; int distance = abs(n);
+    int cols = try tcol(); int last = try trow() - 1;
+    ss_app.scrolled += n;
+    if (ss_app.gtop != top || ss_app.gbot != bot || ss_app.gcols != cols) {
+        try ss_appdrop();
+        ss_app.gtop = top;
+        ss_app.gbot = bot;
+        ss_app.gcols = cols;
+        ss_app.cap = height;
+    }
+    if (distance >= height) {           // nothing that was next to them is left
+        try ss_drop(SS_APP_ABOVE, 0);
+        try ss_drop(SS_APP_BELOW, 0);
+        for (int i = 0; i < ss_app.nrects * 2; i++) { try ss_drop(SS_RECT + i, 0); }
+        return;
+    }
+    if (n > 0) {
+        try ss_push(SS_APP_ABOVE, height, cols, 0, top + n - 1, -1, distance, 0, last, 0);
+        try ss_push(SS_APP_BELOW, height, cols, distance, 0, 0, 0, 0, last, 0);
+    } else {
+        try ss_push(SS_APP_BELOW, height, cols, 0, bot - distance + 1, 1, distance, 0, last, 0);
+        try ss_push(SS_APP_ABOVE, height, cols, distance, 0, 0, 0, 0, last, 0);
+    }
+    // The same for a rectangle's edge inside the region, as under a panel that
+    // floats over the text: what slides beneath the panel is what left there.
+    for (int i = 0; i < ss_app.nrects; i++) {
+        SsRect r = try ss_app.rect[i];
+        int above = SS_RECT + 2 * i; int below = above + 1;
+        bool attop = r.top > top && r.top <= bot;
+        bool atbot = r.bot < bot && r.bot >= top;
+        if (n > 0) {
+            if (attop) { try ss_push(above, height, cols, 0, r.top + n - 1, -1, distance, r.top, r.bot, r.top); }
+            if (atbot) { try ss_push(below, height, cols, distance, 0, 0, 0, 0, last, 0); }
+        } else {
+            if (atbot) { try ss_push(below, height, cols, 0, r.bot - distance + 1, 1, distance, r.top, r.bot, r.bot); }
+            if (attop) { try ss_push(above, height, cols, distance, 0, 0, 0, 0, last, 0); }
+        }
+    }
+    // Images on the lines that leave go with them; the scroll would drop them.
+    // Over the top only the rows that left do: the rest of the image is still on
+    // the grid, where the application places it.
+    for (int i = 0; i < distance; i++) {
+        if (n > 0) { try graphics_detach_line(tviewline(top + n - 1 - i), ss_list[SS_APP_ABOVE].line[i], i + 1); }
+        else { try graphics_detach_line(tviewline(bot - distance + 1 + i), ss_list[SS_APP_BELOW].line[i], 0); }
+    }
+}
+
+// The row of the grid a copy is drawn as, its images too; NOROW for any other line.
+int smoothscroll_copy_row(int line) {
+    if (!ss_app.on || line < SLOT_COPY) { return NOROW; }
+    for (int k = 0; k < ss_list[SS_APP_ABOVE].n; k++) {
+        if (try ss_list[SS_APP_ABOVE].line[k] == line) { return ss_app.gtop - 1 - k; }
+    }
+    for (int k = 0; k < ss_list[SS_APP_BELOW].n; k++) {
+        if (try ss_list[SS_APP_BELOW].line[k] == line) { return ss_app.gbot + 1 + k; }
+    }
+    return NOROW;
+}
+
+// ---- Which columns of a region moved ----
+
+// The widest run of blank columns in [from, to): x its first, y past its last; x -1 for none.
+Point ss_widestgap(int from, int to) {
+    Point gap;
+    gap.x = -1;
+    int start = -1; int best = 0;
+    for (int x = from; x <= to; x++) {
+        if (x < to && (try ss_colinfo[x] & SS_COL_BLANK) != 0) {
+            if (start < 0) { start = x; }
+            continue;
+        }
+        if (start >= 0 && x - start > best) {
+            best = x - start;
+            gap.x = start;
+            gap.y = x;
+        }
+        start = -1;
+    }
+    return gap;
+}
+
+// st has no left and right margins, so an application with side panels scrolls
+// the whole width and paints the panels again in place. Each cell is compared
+// with the band before the scrolls: at the same row (it stayed) and at the row
+// it came from (it moved). Where both would look the same it says nothing. A
+// column moves if "moved" has the most votes, and the part that moves is from
+// the first such column to the last. Neighbours that told nothing (text that is
+// on every row, padding) belong to it up to the edge of the screen, or, between
+// it and columns that stay, up to their widest blank gap: the space between two
+// panes. Rows that were written anew rather than scrolled (a cursor line that
+// stays where it is) do not vote: they would hold in place every column where
+// they happen to look like before. False if the band was mostly written anew:
+// then it does not glide at all.
+bool smoothscroll_classify() {
+    int height = ss_reg.bot - ss_reg.top + 1; int cols = ss_reg.cols; int n = ss_reg.batchn;
+    if (!ss_reg.active || n == 0) { return true; }
+    for (int x = 0; x < cols; x++) {
+        try ss_stayed[x] = 0;
+        try ss_went[x] = 0;
+        try ss_neither[x] = 0;
+        try ss_allwent[x] = 0;
+        try ss_colinfo[x] = SS_COL_BLANK;
+    }
+    int rewritten = 0;
+    for (int y = 0; y < height; y++) {
+        int line = try tviewline(ss_reg.top + y);
+        int from = y + n;
+        // a new row comes from nowhere: there is nothing to expect of it
+        bool known = line != NOLINE && from >= 0 && from < height;
+        int went = 0; int other = 0;
+        for (int x = 0; x < cols; x++) {
+            Glyph same = try ss_snap[y].g[x];
+            Glyph g = line == NOLINE ? same : try glyphs[line].g[x];
+            if ((same.u != ' ' && same.u != 0) || (g.u != ' ' && g.u != 0)) { try ss_colinfo[x] = 0; }
+            if (!known) { continue; }
+            Glyph src = try ss_snap[from].g[x];
+            byte told = 0;
+            if (same.u != src.u || same.mode != src.mode || same.fg != src.fg || same.bg != src.bg) {
+                if (g.u == same.u && g.mode == same.mode && g.fg == same.fg && g.bg == same.bg) { told = 1; }
+                else if (g.u == src.u && g.mode == src.mode && g.fg == src.fg && g.bg == src.bg) { told = 2; went++; try ss_allwent[x]++; }
+                else { told = 3; other++; try ss_allwent[x]--; }
+            }
+            try ss_told[x] = told;
+        }
+        if (!known) { continue; }
+        if (went < other) { rewritten++; continue; }
+        for (int x = 0; x < cols; x++) {
+            int told = try ss_told[x];
+            if (told == 1) { try ss_stayed[x]++; }
+            else if (told == 2) { try ss_went[x]++; }
+            else if (told == 3) { try ss_neither[x]++; }
+        }
+    }
+    int left = -1; int right = -1; bool told = false;
+    for (int x = 0; x < cols; x++) {
+        int s = try ss_stayed[x]; int m = try ss_went[x]; int o = try ss_neither[x];
+        if (s + m + o > 0) { told = true; try ss_colinfo[x] = (byte)(ss_colinfo[x] | SS_COL_VOTED); }
+        if (m > s && m > o) {
+            if (left < 0) { left = x; }
+            right = x + 1;
+        }
+    }
+    if (!told && rewritten == 0) {      // the same all over: all of it moves
+        ss_reg.left = 0;
+        ss_reg.right = cols;
+        return true;
+    }
+    if (!told || left < 0) {
+        ss_reg.left = 0;
+        ss_reg.right = 0;
+        return false;
+    }
+    int x0 = left; int x1 = right;
+    while (x0 > 0 && (try ss_colinfo[x0 - 1] & SS_COL_VOTED) == 0) { x0--; }
+    if (x0 == 0) { left = 0; }
+    else {
+        Point gap = try ss_widestgap(x0, left);
+        if (gap.x >= 0) { left = gap.y; }
+    }
+    while (x1 < cols && (try ss_colinfo[x1] & SS_COL_VOTED) == 0) { x1++; }
+    if (x1 == cols) { right = cols; }
+    else {
+        Point gap = try ss_widestgap(right, x1);
+        if (gap.x >= 0) { right = gap.x; }
+    }
+    int moved = 0;
+    for (int x = left; x < right; x++) { moved += try ss_allwent[x]; }
+    ss_reg.left = left;
+    ss_reg.right = right;
+    return moved > 0;
+}
+
+// ---- Driven by the application ----
+
+// CSI ? 2032 h and l.
+void smoothscroll_app_mode(int set) {
+    try ss_regreset();
+    try ss_appclear();
+    ss_app.on = set != 0 && ss.enabled;
+    // No copy is left: start their slots anew, should an Error ever have lost one.
+    ss_nfree = 0;
+    ss_high = 0;
+}
+
+// For DECRQM: 1 set, 0 reset, -1 for good (smooth scrolling is off).
+int smoothscroll_app_state() { return !ss.enabled ? -1 : ss_app.on ? 1 : 0; }
+
+// A whole number at `at` of strbuf, before `end`, as strtol() reads it: ok if
+// there is one and a comma or the end follows.
+struct SsNumber { bool ok; int v; int at; }
+SsNumber ss_parseint(int at, int end) {
+    SsNumber r;
+    while (at < end && (try strbuf[at] == ' ' || (try strbuf[at] >= 9 && try strbuf[at] <= 13))) { at++; }
+    bool minus = false;
+    if (at < end && (try strbuf[at] == '-' || try strbuf[at] == '+')) { minus = try strbuf[at] == '-'; at++; }
+    long v = 0L; int digits = 0;
+    while (at < end && try strbuf[at] >= '0' && try strbuf[at] <= '9') {
+        if (v < 100000000000L) { v = v * 10L + (try strbuf[at] - '0'); }
+        at++;
+        digits++;
+    }
+    if (minus) { v = -v; }
+    r.v = (int)v;
+    r.at = at;
+    r.ok = digits > 0 && v >= -2147483648L && v <= 2147483647L
+        && (at >= end || try strbuf[at] == ',' || try strbuf[at] == 0);
+    return r;
+}
+
+// Argument i of the sequence as such a number.
+SsNumber ss_arg(int i) { return try ss_parseint(try strescseq.args[i], try strescseq.args[i] + strescseq.argn[i]); }
+
+// Argument i as "T,L,B,R", 1-based and inclusive, cut to the screen. right is 0 for none.
+SsRect ss_parserect(int i) {
+    SsRect none; SsRect r;
+    int at = try strescseq.args[i];
+    int end = at + try strescseq.argn[i];
+    int v[4];
+    for (int k = 0; k < 4; k++) {
+        SsNumber a = try ss_parseint(at, end);
+        if (!a.ok) { return none; }
+        if (k < 3 && (a.at >= end || try strbuf[a.at] != ',')) { return none; }
+        try v[k] = a.v;
+        at = a.at + 1;
+    }
+    int t = try imax(1, v[0]); int l = try imax(1, v[1]);
+    int b = try imin(trow(), v[2]); int rr = try imin(tcol(), v[3]);
+    if (t > b || l > rr) { return none; }
+    r.top = t - 1;
+    r.bot = b - 1;
+    r.left = l - 1;
+    r.right = rr;
+    return r;
+}
+
+// The offset at `now`, never past the lines kept for that side. At rest the
+// copies have done their work.
+void ss_appoffset(double now) {
+    double o = ss_app.base;
+    int j = 0;
+    for (int i = 0; i < ss_app.nterms; i++) {
+        SsTerm t = try ss_app.term[i];
+        double left = try ss_ease((now - t.start) / t.ms);
+        if (left == 0.0d) { continue; }
+        o += t.rows * left;
+        try ss_app.term[j] = t;
+        j++;
+    }
+    ss_app.nterms = j;
+    if (o > ss_list[SS_APP_ABOVE].n) { o = ss_list[SS_APP_ABOVE].n; }
+    if (o < -ss_list[SS_APP_BELOW].n) { o = -ss_list[SS_APP_BELOW].n; }
+    ss_app.offset = o;
+    if (o == 0.0d && ss_app.nterms == 0 && ss_app.base == 0.0d) {
+        try ss_drop(SS_APP_ABOVE, 0);
+        try ss_drop(SS_APP_BELOW, 0);
+        for (int i = 0; i < ss_app.nrects * 2; i++) { try ss_drop(SS_RECT + i, 0); }
+    }
+}
+
+// Whether row y moved until now, over the columns of r.
+bool ss_appmoving(int y, SsRect r) {
+    for (int i = 0; i < ss_app.nrects; i++) {
+        SsRect a = try ss_app.rect[i];
+        if (y >= a.top && y <= a.bot && a.left <= r.left && a.right >= r.right) { return true; }
+    }
+    return false;
+}
+
+// A rectangle that comes in the middle of a glide with an edge no other had, as
+// when the application is about to draw a status row over its pane's last row,
+// keeps the rows just past that edge that moved until now as if they had left
+// through it. The strip shows them instead of nothing until the next scroll.
+// l: its pair of lists.
+void ss_appseed(SsRect r, int l) {
+    int cols = try tcol(); int cap = ss_app.cap; int last = try trow() - 1;
+    if (cap <= 0 || ss_app.gcols != cols || (ss_app.base == 0.0d && ss_app.nterms == 0)) { return; }
+    if (r.bot < ss_app.gbot && r.bot >= ss_app.gtop) {
+        int n = 0;
+        while (n < cap && r.bot + 1 + n <= ss_app.gbot && try ss_appmoving(r.bot + 1 + n, r)) { n++; }
+        try ss_push(l + 1, cap, cols, 0, r.bot + 1, 1, n, 0, last, 0);
+    }
+    if (r.top > ss_app.gtop && r.top <= ss_app.gbot) {
+        int n = 0;
+        while (n < cap && r.top - 1 - n >= ss_app.gtop && try ss_appmoving(r.top - 1 - n, r)) { n++; }
+        try ss_push(l, cap, cols, 0, r.top - 1, -1, n, 0, last, 0);
+    }
+}
+
+void ss_apprects() {
+    SsRect next[SS_MAXRECTS];
+    bool isnew[SS_MAXRECTS];
+    int n = 0;
+    for (int i = 2; i < strescseq.narg && n < SS_MAXRECTS; i++) {
+        SsRect r = try ss_parserect(i);
+        if (r.right > 0) { try next[n] = r; n++; }
+    }
+    // one that was there before keeps its copies
+    for (int i = 0; i < n; i++) {
+        SsRect r = try next[i];
+        try isnew[i] = true;
+        for (int j = 0; j < ss_app.nrects; j++) {
+            SsRect a = try ss_app.rect[j];
+            if (a.top != r.top || a.bot != r.bot || a.left != r.left || a.right != r.right) { continue; }
+            for (int k = 0; k < 2; k++) {
+                try ss_list[SS_NEXT + 2 * i + k] = ss_list[SS_RECT + 2 * j + k];
+                try ss_list[SS_RECT + 2 * j + k].n = 0;
+            }
+            try isnew[i] = false;
+            break;
+        }
+    }
+    try ss_rectsdrop();
+    for (int i = 0; i < n; i++) { if (try isnew[i]) { try ss_appseed(try next[i], SS_NEXT + 2 * i); } }
+    for (int i = 0; i < n; i++) {
+        try ss_app.rect[i] = next[i];
+        for (int k = 0; k < 2; k++) {
+            try ss_list[SS_RECT + 2 * i + k] = ss_list[SS_NEXT + 2 * i + k];
+            try ss_list[SS_NEXT + 2 * i + k].n = 0;
+        }
+    }
+    ss_app.nrects = n;
+}
+
+// OSC 2032, whose arguments are strescseq's ("2032" is the first):
+//   r ; T,L,B,R ; ...   the rectangles that move (1-based, inclusive)
+//   k ; T,L,B,R ; ...   the rectangles images may draw in
+//   o ; N               the offset is N thousandths of a row, nothing eases
+//   m ; dA ; B ; D      the offset changes by dA, and by B easing to 0 over D ms from now
+//   c                   no offset, no rectangles, no copies
+void smoothscroll_app_osc() {
+    if (!ss.enabled || !ss_app.on || strescseq.narg < 2) { return; }
+    if (ss_app.rows != try trow() || ss_app.cols != try tcol() || ss_app.alt != try ss_isalt()) { try ss_appclear(); }
+    int narg = strescseq.narg;
+    if (strescseq.argn[1] < 1) { return; }
+    switch (try strbuf[strescseq.args[1]]) {
+        case 'r': try ss_apprects();
+        case 'k':
+            ss_app.nclip = 0;
+            for (int i = 2; i < narg && ss_app.nclip < SS_MAXRECTS; i++) {
+                SsRect r = try ss_parserect(i);
+                if (r.right > 0) { try ss_app.clip[ss_app.nclip] = r; ss_app.nclip++; }
+            }
+        case 'o':
+            if (narg < 3) { return; }
+            SsNumber v = try ss_arg(2);
+            if (!v.ok) { return; }
+            ss_app.base = v.v / 1000.0d;
+            ss_app.nterms = 0;
+            try ss_appoffset(try ss_now());
+        case 'm':
+            if (narg < 3) { return; }
+            SsNumber by = try ss_arg(2);
+            if (!by.ok) { return; }
+            int rows = 0; int ms = 0;
+            if (narg >= 5) {
+                SsNumber b = try ss_arg(3);
+                SsNumber d = try ss_arg(4);
+                if (!b.ok || !d.ok) { return; }
+                rows = b.v;
+                ms = d.v;
+            }
+            // Exactly as sent, however far: the base is the application's sum. Only
+            // what is drawn stops at the kept lines.
+            ss_app.base += by.v / 1000.0d;
+            double now = try ss_now();
+            if (rows != 0 && ms > 0) {
+                if (ss_app.nterms == SS_MAXTERMS) {         // the oldest jumps to its end
+                    for (int i = 1; i < SS_MAXTERMS; i++) { try ss_app.term[i - 1] = ss_app.term[i]; }
+                    ss_app.nterms--;
+                }
+                SsTerm t;
+                t.rows = rows / 1000.0d;
+                t.start = now;
+                t.ms = try imin(ms, 10000);
+                try ss_app.term[ss_app.nterms] = t;
+                ss_app.nterms++;
+            }
+            try ss_appoffset(now);
+        case 'c': try ss_appclear();
+        default:
+    }
+}
+
+// ---- Each frame ----
+
+// The first thing draw() does: follow the view, go on with what moves, and
+// have the whole grid drawn while anything does.
+void smoothscroll_frame() {
+    // Synchronized output (mode 2026) holds frames back: its scrolls add up,
+    // and the glide begins when it is shown.
+    if (!ss.enabled || try xismode(MODE_SYNC)) { return; }
+    double now = try ss_now();
+    try ss_follow(now);
+    if (try ss_settle_due(ss.glide, now)) {
+        try ss_normalize(now);
+        ss.glide.held = false;
+        ss.glide = try ss_animate(ss.glide, ss.glide.offset, now, ss.duration);
+    }
+    ss.glide = try ss_tick(ss.glide, now);
+    bool moving = ss.glide.offset != 0.0d;
+    if (ss_reg.active) {
+        // Later frames look again too: an application may paint its panels
+        // only after the scroll was shown.
+        bool scrolled = try smoothscroll_classify();
+        if (ss_reg.fresh) {
+            ss_reg.glide.start = now;
+            ss_reg.fresh = false;
+            if (!scrolled) { try ss_regreset(); }
+        }
+        if (ss_reg.active) {
+            ss_reg.glide = try ss_tick(ss_reg.glide, now);
+            if (ss_reg.glide.offset != 0.0d) { moving = true; } else { try ss_regreset(); }
+        }
+    }
+    if (ss_app.on) {
+        if (ss_app.rows != try trow() || ss_app.cols != try tcol() || ss_app.alt != try ss_isalt()) { try ss_appclear(); }
+        try ss_appoffset(now);
+        if ((ss_app.offset != 0.0d || ss_app.nterms > 0) && ss_app.nrects > 0) { moving = true; }
+    }
+    try ss_log(now, moving);
+    // The first frame at rest draws everything too, so that no row keeps the
+    // picture it had while it moved.
+    ss.full = moving || ss.moved;
+    ss.moved = moving;
+    if (ss.full) { try tfulldirt(); }
+}
+
+// The rows that can be seen: x the first, y past the last; 0 and trow() at rest.
+Point smoothscroll_rows() {
+    Point p;
+    p.y = try trow();
+    if (!ss.enabled || ss.glide.offset == 0.0d) { return p; }
+    p = try ss_visible_rows(ss.glide.offset, p.y);
+    p.y++;
+    return p;
+}
+
+void ss_drawghost(int line, int row, double shift) {
+    if (ss_reg.right <= ss_reg.left) { return; }
+    ss_ghost.on = true;
+    ss_ghost.shift = shift;
+    xdrawline(line, ss_reg.left, row, ss_reg.right) catch (e) { ss_ghost.on = false; fail e; }
+    ss_ghost.on = false;
+}
+
+void ss_drawappghost(int line, int cols, SsRect r, int row, double shift) {
+    int right = try imin(r.right, cols);
+    if (right <= r.left) { return; }
+    ss_ghost.on = true;
+    ss_ghost.app = true;
+    ss_ghost.shift = shift;
+    ss_ghost.top = r.top;
+    ss_ghost.end = r.bot + 1;
+    ss_ghost.left = r.left;
+    ss_ghost.right = r.right;
+    xdrawline(line, r.left, row, right) catch (e) { ss_ghost.on = false; ss_ghost.app = false; fail e; }
+    ss_ghost.on = false;
+    ss_ghost.app = false;
+}
+
+// The strip a shifted rectangle uncovers: the lines that left through that
+// edge, and past those the background of the row at the edge, never the
+// terminal's own or that of a panel beside it.
+void ss_appdrawextra() {
+    double o = ss_app.offset;
+    if (!ss_app.on || o == 0.0d) { return; }
+    bool up = o < 0.0d;
+    for (int i = 0; i < ss_app.nrects; i++) {
+        SsRect r = try ss_app.rect[i];
+        int row = up ? r.bot : r.top;
+        int l = SS_RECT + 2 * i + (up ? 1 : 0);
+        if (up && r.bot == ss_app.gbot) { l = SS_APP_BELOW; }
+        if (!up && r.top == ss_app.gtop) { l = SS_APP_ABOVE; }
+        int kept = try ss_list[l].n;
+        bool blank = false;
+        for (int k = 1; up ? k + o < 1.0d : k < o + 1.0d; k++) {
+            double shift = up ? o + k : o - k;
+            if (k <= kept) { try ss_drawappghost(ss_list[l].line[k - 1], ss_app.gcols, r, row, shift); continue; }
+            int cols = try tcol();
+            if (!blank) { try ss_blankline(SS_BLANK, row, cols); blank = true; }
+            try ss_drawappghost(SS_BLANK, cols, r, row, shift);
+        }
+    }
+}
+
+// After draw() has drawn the grid: the rows that show in part beyond its
+// edges, and the lines that are leaving.
+void smoothscroll_drawextra() {
+    if (!ss.enabled) { return; }
+    if (ss.glide.offset != 0.0d) {
+        Point rows = try smoothscroll_rows();
+        int cols = try tcol();
+        for (int y = rows.x; y < rows.y; y++) {
+            if (y == 0) { y = try trow(); }
+            if (y >= rows.y) { break; }
+            int line = try tviewline(y);
+            if (line != NOLINE) { try xdrawline(line, 0, y, cols); }
+        }
+        return;
+    }
+    try ss_appdrawextra();
+    if (!ss_reg.active || ss_reg.glide.offset == 0.0d) { return; }
+    double o = ss_reg.glide.offset;
+    for (int k = 1; k <= ss_list[SS_REG_ABOVE].n && k < o + 1.0d; k++) {
+        try ss_drawghost(ss_list[SS_REG_ABOVE].line[k - 1], ss_reg.top, o - k);
+    }
+    for (int k = 1; k <= ss_list[SS_REG_BELOW].n && k + o < 1.0d; k++) {
+        try ss_drawghost(ss_list[SS_REG_BELOW].line[k - 1], ss_reg.bot, o + k);
+    }
+}
+
+// ---- What a cell does in this frame: for whoever draws it ----
+
+// An image is about to be drawn that hangs on this line (NOLINE afterwards).
+// One on a copy moves and is clipped like that line.
+void smoothscroll_image(int anchor) { ss_imageline = anchor; }
+
+// The rectangle cell (x, y) moves in, `on` if it does. An image may reach over
+// several rectangles, such as the text beside a panel and that below it, so it
+// has the box around all on its row, and one on a copy the box around those its
+// line left through.
+GridClip ss_apprect(int x, int y) {
+    GridClip box;
+    if (!ss_app.on || ss_app.offset == 0.0d) { return box; }
+    if (ss_imageline == NOLINE) {
+        for (int i = 0; i < ss_app.nrects; i++) {
+            SsRect r = try ss_app.rect[i];
+            if (y >= r.top && y <= r.bot && x >= r.left && x < r.right) { return try ss_join(box, r); }
+        }
+        return box;
+    }
+    int row = try smoothscroll_copy_row(ss_imageline);
+    for (int i = 0; i < ss_app.nrects; i++) {
+        SsRect r = try ss_app.rect[i];
+        if (row == NOROW ? y < r.top || y > r.bot
+            : row < ss_app.gtop ? r.top != ss_app.gtop : r.bot != ss_app.gbot) { continue; }
+        box = try ss_join(box, r);
+    }
+    box.on = box.on && x >= box.left && x < box.right;
+    return box;
+}
+
+GridClip ss_join(GridClip box, SsRect r) {
+    if (!box.on) {
+        box.on = true;
+        box.top = r.top;
+        box.end = r.bot + 1;
+        box.left = r.left;
+        box.right = r.right;
+        return box;
+    }
+    box.top = try imin(box.top, r.top);
+    box.end = try imax(box.end, r.bot + 1);
+    box.left = try imin(box.left, r.left);
+    box.right = try imax(box.right, r.right);
+    return box;
+}
+
+bool ss_regmoves(int x, int y) {
+    return ss_reg.active && y >= ss_reg.top && y <= ss_reg.bot && x >= ss_reg.left && x < ss_reg.right;
+}
+
+// How many rows lower the cell (x, y) is drawn.
+double smoothscroll_shift(int x, int y) {
+    if (!ss.enabled) { return 0.0d; }
+    if (ss_ghost.on) { return ss_ghost.shift; }
+    if (ss.glide.offset != 0.0d) { return ss.glide.offset; }
+    if (ss_app.on && ss_app.offset != 0.0d) {
+        GridClip box = try ss_apprect(x, y);
+        if (box.on) { return ss_app.offset; }
+    }
+    if (try ss_regmoves(x, y)) { return ss_reg.glide.offset; }
+    return 0.0d;
+}
+
+// The same in whole pixels: what to add to the place it would have.
+int smoothscroll_dy(int x, int y) { return try ss_pixels(try smoothscroll_shift(x, y), win.ch); }
+
+GridClip ss_cellclip(int x, int y) {
+    GridClip c;
+    if (!ss.enabled) { return c; }
+    if (ss.glide.offset != 0.0d) {
+        c.on = true;
+        c.end = try trow();
+        c.right = try tcol();
+        return c;
+    }
+    if (ss_ghost.app) {
+        c.on = true;
+        c.top = ss_ghost.top;
+        c.end = ss_ghost.end;
+        c.left = ss_ghost.left;
+        c.right = ss_ghost.right;
+        return c;
+    }
+    if (!ss_ghost.on) {
+        c = try ss_apprect(x, y);
+        if (c.on) { return c; }
+        GridClip nowhere;
+        c = nowhere;
+        if (ss_imageline != NOLINE && try smoothscroll_copy_row(ss_imageline) != NOROW) { c.on = true; return c; }
+    }
+    if (ss_ghost.on || try ss_regmoves(x, y)) {
+        c.on = true;
+        c.top = ss_reg.top;
+        c.end = ss_reg.bot + 1;
+        c.left = ss_reg.left;
+        c.right = ss_reg.right;
+    }
+    return c;
+}
+
+// What an image that hangs at cell (x, y) may never leave (OSC 2032 ; k): the
+// box around the clip rectangles on its row, if it is in one of them.
+GridClip smoothscroll_image_clip(int x, int y) {
+    GridClip box;
+    if (!ss.enabled || !ss_app.on || ss_app.nclip == 0 || ss_app.rows != try trow() || ss_app.cols != try tcol()
+        || ss_app.alt != try ss_isalt()) { return box; }
+    bool inside = false;
+    for (int i = 0; i < ss_app.nclip; i++) {
+        SsRect r = try ss_app.clip[i];
+        if (y < r.top || y > r.bot) { continue; }
+        if (x >= r.left && x < r.right) { inside = true; }
+        box = try ss_join(box, r);
+    }
+    box.on = inside;
+    return box;
+}
+
+// What the cell (x, y) is clipped to, in rows and columns that do not shift.
+GridClip smoothscroll_clip(int x, int y) {
+    GridClip c = try ss_cellclip(x, y);
+    if (ss_ghost.on || ss_imageline == NOLINE) { return c; }
+    GridClip i = try smoothscroll_image_clip(x, y);
+    if (!i.on) { return c; }
+    if (!c.on) { return i; }
+    c.top = try imax(c.top, i.top);
+    c.end = try imax(c.top, imin(c.end, i.end));
+    c.left = try imax(c.left, i.left);
+    c.right = try imax(c.left, imin(c.right, i.right));
+    return c;
+}
+
+int ss_cut(int x, int end, int edge) { return edge > x && edge < end ? edge : end; }
+
+// Where the run of row y's columns from x ends (x2 at most) that share one
+// shift and clip: a row is drawn in such pieces.
+int smoothscroll_segment(int y, int x, int x2) {
+    if (!ss.enabled || ss_ghost.on) { return x2; }
+    int end = x2;
+    if (ss_reg.active && y >= ss_reg.top && y <= ss_reg.bot && (ss_reg.left != 0 || ss_reg.right != ss_reg.cols)) {
+        end = try ss_cut(x, end, ss_reg.left);
+        end = try ss_cut(x, end, ss_reg.right);
+    }
+    if (ss_app.on && ss_app.offset != 0.0d) {
+        for (int i = 0; i < ss_app.nrects; i++) {
+            SsRect r = try ss_app.rect[i];
+            if (y < r.top || y > r.bot) { continue; }
+            end = try ss_cut(x, end, r.left);
+            end = try ss_cut(x, end, r.right);
+        }
+    }
+    return end;
+}
+
+// The line being drawn is a copy, on no row of the grid: no selection, search
+// match or cursor line shows on it.
+bool smoothscroll_plain() { return ss_ghost.on; }
+
+// How many rows, or pixels, lower the scrollback is drawn: for the mouse.
+double smoothscroll_view_shift() { return ss.enabled ? ss.glide.offset : 0.0d; }
+int smoothscroll_view_dy() { return try ss_pixels(try smoothscroll_view_shift(), win.ch); }
+
+// Something moves in this frame, or did in the last: draw all of it.
+bool smoothscroll_needs_full() { return ss.enabled && ss.full; }
+
+// Milliseconds until the next frame is due, 0 for the display's next refresh,
+// -1 when everything rests.
+double smoothscroll_timeout() {
+    if (!ss.enabled) { return -1.0d; }
+    if (ss_reg.active || (ss_app.on && ss_app.nterms > 0)) { return 0.0d; }
+    return try ss_wait(ss.glide, try ss_now());
+}
+bool smoothscroll_pending() { return try smoothscroll_timeout() >= 0.0d; }

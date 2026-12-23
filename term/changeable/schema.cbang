@@ -13,8 +13,8 @@ const int MAXCOL = 512;             // a wider window has blank columns at the r
 const int MAXROW = 320;
 const int HISTSIZE = 32768;
 const int SLOT_COPY = 33408;        // HISTSIZE + 2 * MAXROW: slots from here on are smooth scrolling's
-const int NCOPY = 2048;
-const int NSLOT = 35456;
+const int NCOPY = 5761;             // 9 pairs of lists of at most MAXROW lines, and one blank line
+const int NSLOT = 39169;
 const int NOLINE = -1;
 const int NOROW = -2147483648;      // INT_MIN: "not in view"
 

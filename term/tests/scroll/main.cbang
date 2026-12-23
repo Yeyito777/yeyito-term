@@ -1,0 +1,179 @@
+// The C! side of ref.c: reads data/script, writes data/out. Same commands,
+// same pretend terminal (fake.cbang), same output.
+
+byte t_script[16777216];
+int t_len; int t_at;
+byte t_out[16777216];
+int t_n;
+int t_part;
+int t_hash;
+int t_images[256];
+int t_nimages; int t_nrecycled; int t_recycledhash;
+
+void o(const byte[] s) { t_n = try sputs(t_out, t_n, s); }
+void oi(int v) { t_n = try sputs(t_out, t_n, " "); t_n = try sputi(t_out, t_n, v); }
+int b2i(bool b) { return b ? 1 : 0; }
+
+void mix(int v) { t_hash = (t_hash ^ v) * 16777619; }
+int micro(double v) { return v < 0.0d ? -(int)floor(0.5d - v * 1000000.0d) : (int)floor(v * 1000000.0d + 0.5d); }
+int milli(double v) { return v < 0.0d ? -(int)floor(0.5d - v * 1000.0d) : (int)floor(v * 1000.0d + 0.5d); }
+int linehash(int l, int a, int b) {
+    int keep = t_hash;
+    t_hash = 5381;
+    for (int x = a; x < b; x++) {
+        Glyph g = try glyphs[l].g[x];
+        try mix(g.u); try mix(g.mode); try mix(g.fg); try mix(g.bg);
+    }
+    int r = t_hash;
+    t_hash = keep;
+    return r;
+}
+void clipmix(GridClip c) {
+    try mix(try b2i(c.on));
+    if (c.on) { try mix(c.top); try mix(c.end); try mix(c.left); try mix(c.right); }
+}
+void cell(int x, int y) {
+    try mix(try micro(try smoothscroll_shift(x, y)));
+    try mix(try smoothscroll_dy(x, y));
+    try clipmix(try smoothscroll_clip(x, y));
+    try clipmix(try smoothscroll_image_clip(x, y));
+}
+int copies() {
+    int n = 0;
+    for (int i = 0; i < SS_LISTS; i++) { n += try ss_list[i].n; }
+    if (n != ss_high - ss_nfree) { try o("LEAK\n"); }
+    return n;
+}
+void dump() {
+    t_hash = 17;
+    Point r = try smoothscroll_rows();
+    try o("state"); try oi(try milli(clock_test));
+    try o(" full"); try oi(try b2i(try smoothscroll_needs_full()));
+    try o(" pending"); try oi(try b2i(try smoothscroll_pending()));
+    try o(" wait"); try oi(try milli(try smoothscroll_timeout()));
+    try o(" scr"); try oi(term.scr); try o(" rows"); try oi(r.x); try oi(r.y);
+    try o(" view"); try oi(try micro(try smoothscroll_view_shift()));
+    try o(" dirts"); try oi(f_dirts); try o(" app"); try oi(try smoothscroll_app_state());
+    try o(" copies"); try oi(try copies()); try o(" gone"); try oi(t_nrecycled); try oi(t_recycledhash);
+    for (int y = -3; y < term.row + 3; y++) {
+        for (int x = 0; x < term.col; x++) {
+            try cell(x, y);
+            try mix(try smoothscroll_segment(y, x, term.col));
+            try mix(try smoothscroll_segment(y, x, term.col / 2));
+        }
+    }
+    try o(" cells"); try oi(t_hash);
+    for (int y = -2; y < term.row + 2; y++) {
+        int l = try tviewline(y);
+        if (l == NOLINE) { continue; }
+        try smoothscroll_image(l);
+        try mix(try smoothscroll_copy_row(l));
+        for (int x = 0; x < term.col; x++) { try cell(x, y); }
+    }
+    for (int i = 0; i < t_nimages; i++) {
+        int row = try smoothscroll_copy_row(try t_images[i]);
+        try smoothscroll_image(try t_images[i]);
+        try mix(row);
+        if (row != NOROW) { for (int x = 0; x < term.col; x++) { try cell(x, row); } }
+    }
+    try smoothscroll_image(NOLINE);
+    try o(" images"); try oi(t_nimages); try oi(t_hash); try o("\n");
+    try smoothscroll_drawextra();
+}
+void engine() {
+    t_hash = 17;
+    for (int i = -300; i <= 300; i++) {
+        double v = i / 37.0d;
+        try mix(try micro(try ss_ease(v / 3.0d)));
+        try mix(try micro(try ss_clamp(v, i & 3, 3 - (i & 3))));
+        try mix(try ss_snap_rows(v)); try mix(try ss_snap_rows(i / 2.0d));
+        Point p = try ss_visible_rows(v, 24);
+        try mix(p.x); try mix(p.y);
+        try mix(try ss_pixels(v, 17));
+    }
+    for (int al = 0; al < 2; al++) { for (int t = 0; t < 9; t++) { for (int b = t; b < 9; b++) { for (int g = t; g <= b; g++) {
+        for (int n = -10; n <= 10; n++) { try mix(try b2i(try ss_region_animates(al == 1, 9, t, b, g, n))); }
+    } } } }
+    try o("engine"); try oi(t_hash); try o("\n");
+}
+
+void command(int at, int end) {
+    int a[7];
+    int c = try t_script[at];
+    if (c != 'X') {
+        int p = at + 1; int n = 0;
+        while (p < end && n < 7) {
+            while (p < end && try t_script[p] == ' ') { p++; }
+            if (p >= end) { break; }
+            try a[n] = satoi(t_script, p, end - p);
+            n++;
+            while (p < end && try t_script[p] != ' ') { p++; }
+        }
+    }
+    switch (c) {
+        case 'Z': try f_reset(a[0], a[1], a[2], a[3] != 0, a[4], a[5]);
+        case 'T': clock_set = true; clock_test = a[0] / 1000.0d;
+        case 'F': try smoothscroll_frame(); try dump();
+        case 'I': try dump();
+        case 'S': try f_scroll(a[0], a[1], a[2], a[3]);
+        case 'M': win.mode = a[0] != 0 ? MODE_SYNC : 0;
+        case 'A': term.mode = a[0] != 0 ? MODE_ALTSCREEN : 0; if (a[0] != 0) { term.scr = 0; }
+        case 'R': term.row = a[0]; term.col = a[1];
+        case 'U': if (try tisaltscreen() == 0) { try kscrollup(a[0]); }
+        case 'D': if (try tisaltscreen() == 0) { try kscrolldown(a[0]); }
+        case 'O': try f_output();
+        case 'P': bool did = try smoothscroll_pixels(a[0] / 10.0d, a[1], a[2] != 0); try o("pixels"); try oi(try b2i(did)); try o("\n");
+        case 'L': try smoothscroll_release();
+        case 'H': try smoothscroll_decsclm(a[0]);
+        case 'Q': try smoothscroll_app_mode(a[0]);
+        case 'W':
+            int l = try f_row(a[0]);
+            for (int x = a[1]; x < a[2]; x++) {
+                Glyph g; g.u = a[3] + x * a[4]; g.mode = a[5]; g.fg = 256; g.bg = a[6];
+                try glyphs[l].g[x] = g;
+            }
+        case 'E': try engine();
+        case 'X':
+            copy(strbuf, "2032;");
+            int n = 5;
+            strescseq.args[0] = 0; strescseq.argn[0] = 4;
+            int narg = 1; int from = 5;
+            for (int p = at + 2; p <= end; p++) {
+                if (p == end || (try t_script[p] == ';' && narg < 15)) {
+                    try strescseq.args[narg] = from;
+                    try strescseq.argn[narg] = n - from;
+                    narg++;
+                    from = n + 1;
+                }
+                if (p < end) { try strbuf[n] = t_script[p]; n++; }
+            }
+            try strbuf[n] = '7';        // what is past the end must not be read
+            strescseq.narg = narg;
+            strescseq.len = n;
+            try smoothscroll_app_osc();
+        default:
+    }
+}
+
+void flush() {
+    byte name[] = { 'o', 'u', 't', '0', '0' };
+    try name[3] = (byte)('0' + t_part / 10);
+    try name[4] = (byte)('0' + t_part % 10);
+    try file_write(name, t_out, t_n);
+    t_part++;
+    t_n = 0;
+}
+void init() { t_len = try file_read("script", t_script); }
+void tick() {
+    while (t_at < t_len) {
+        if (budget_left() < 8000000) { return; }
+        int end = t_at;
+        while (end < t_len && try t_script[end] != '\n') { end++; }
+        int at = t_at;
+        t_at = end + 1;
+        if (end > at && try t_script[at] != '#') { command(at, end) catch (e) { print("line at", at, e); quit(); return; } }
+        if (t_n > 16000000) { try flush(); }
+    }
+    try flush();
+    quit();
+}

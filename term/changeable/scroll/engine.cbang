@@ -1,0 +1,132 @@
+// SCROLL. The arithmetic of a glide (render/smoothscroll.c): an offset in rows
+// that eases to zero, or follows the fingers. Positive offsets draw the grid
+// lower and show older history above row 0; negative ones draw it higher.
+
+const int SS_IDLE = 0;          // at rest: the offset is 0
+const int SS_ANIMATING = 1;     // it eases from `from` to 0
+const int SS_PRECISE = 2;       // a touchpad moves it
+
+struct SsGlide {
+    int state;
+    double offset;              // rows
+    double from;                // the offset as this easing began
+    double start;               // ms
+    double duration;            // ms
+    double settle_at;           // ms: a touchpad's scroll goes to a whole row once idle
+    bool held;                  // fingers are on it: it does not
+}
+
+// What is left at `progress` (0 to 1) of what there was to go: a cubic, quick
+// to leave and gentle to arrive, and exactly 0 at the end.
+double ss_ease(double progress) {
+    if (!(progress > 0.0d)) { return 1.0d; }
+    if (progress >= 1.0d) { return 0.0d; }
+    double rest = 1.0d - progress;
+    return rest * rest * rest;
+}
+
+// Nothing past either end is ever shown: there are `above` rows of history
+// above row 0 and `below` rows of the screen below the last one.
+double ss_clamp(double offset, int above, int below) {
+    if (above < 0) { above = 0; }
+    if (below < 0) { below = 0; }
+    if (offset > above) { return above; }
+    if (offset < -below) { return -below; }
+    return offset;
+}
+
+// The rows that can be seen when row y is drawn at y + offset: x the first, y the last.
+Point ss_visible_rows(double offset, int rows) {
+    Point p;
+    p.x = imin((int)floor(-offset), 0) catch 0;
+    p.y = imax((int)ceil(rows - offset) - 1, rows - 1) catch rows - 1;
+    return p;
+}
+
+// Whole rows to scroll so that at most half a row is left (C's lround).
+int ss_snap_rows(double offset) {
+    return offset < 0.0d ? -(int)floor(0.5d - offset) : (int)floor(offset + 0.5d);
+}
+
+// An offset in whole pixels, so that letters stay sharp.
+int ss_pixels(double rows, int cellh) { return (int)floor(rows * cellh + 0.5d); }
+
+// Whether a scroll of rows [orig, bot] by n (positive: up) glides by itself:
+// a whole region's (an insert or delete further down it is an edit), not of
+// one or two rows, not of all its rows (a redraw), and on the primary screen
+// not of the whole screen, which is ordinary output.
+bool ss_region_animates(bool alt, int rows, int top, int bot, int orig, int n) {
+    int height = bot - top + 1;
+    if (n == 0 || orig != top || height < 3 || abs(n) >= height) { return false; }
+    return alt || top != 0 || bot != rows - 1;
+}
+
+double ss_value(SsGlide g, double now) {
+    if (g.state != SS_ANIMATING) { return g.offset; }
+    if (!(g.duration > 0.0d)) { return 0.0d; }
+    return g.from * try ss_ease((now - g.start) / g.duration);
+}
+
+SsGlide ss_animate(SsGlide g, double offset, double now, double duration) {
+    if (offset == 0.0d || !(duration > 0.0d)) {
+        g.state = SS_IDLE;
+        g.offset = 0.0d;
+        g.from = 0.0d;
+        return g;
+    }
+    g.state = SS_ANIMATING;
+    g.offset = offset;
+    g.from = offset;
+    g.start = now;
+    g.duration = duration;
+    return g;
+}
+
+// The view moved by whole rows: what is drawn stays where it was and glides
+// to rest from there, unless the fingers have it.
+SsGlide ss_shift(SsGlide g, double rows, double now, double duration) {
+    double offset = try ss_value(g, now) + rows;
+    if (g.state == SS_PRECISE) { g.offset = offset; return g; }
+    return try ss_animate(g, offset, now, duration);
+}
+
+SsGlide ss_limit(SsGlide g, int above, int below) {
+    g.offset = try ss_clamp(g.offset, above, below);
+    if (g.state == SS_ANIMATING) {
+        g.from = try ss_clamp(g.from, above, below);
+        if (g.from == 0.0d) { g.state = SS_IDLE; g.offset = 0.0d; }
+    }
+    return g;
+}
+
+// A touchpad moves the content by exactly `rows`, taking over a glide from
+// wherever that is.
+SsGlide ss_precise(SsGlide g, double rows, double now, bool held, double settle) {
+    g.offset = try ss_value(g, now) + rows;
+    g.state = SS_PRECISE;
+    g.held = held;
+    g.settle_at = now + settle;
+    return g;
+}
+
+bool ss_settle_due(SsGlide g, double now) { return g.state == SS_PRECISE && !g.held && now >= g.settle_at; }
+
+// Go on to `now`; it moves while the offset is not 0.
+SsGlide ss_tick(SsGlide g, double now) {
+    if (g.state == SS_ANIMATING) {
+        g.offset = try ss_value(g, now);
+        if (now - g.start >= g.duration || g.offset == 0.0d) {
+            g.state = SS_IDLE;
+            g.offset = 0.0d;
+            g.from = 0.0d;
+        }
+    }
+    return g;
+}
+
+// Milliseconds until another frame is due (0: the next one), -1 for none.
+double ss_wait(SsGlide g, double now) {
+    if (g.state == SS_ANIMATING) { return 0.0d; }
+    if (g.state == SS_PRECISE && !g.held) { return g.settle_at > now ? g.settle_at - now : 0.0d; }
+    return -1.0d;
+}
