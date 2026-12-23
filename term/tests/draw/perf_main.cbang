@@ -1,0 +1,62 @@
+// How long a frame takes to put together: one row and the cursor, as after a
+// key; every row; every row of the coloured noise in data/scene.bin.
+byte sm_buf[4194304];
+int pm_n; int pm_t[9][200];
+void init() {
+    int n = try file_read("size.bin", sm_buf);
+    int w = try get_int(sm_buf, 0); int h = try get_int(sm_buf, 4);
+    win.mode = MODE_VISIBLE | MODE_ONSCREEN | MODE_FOCUSED;
+    n = try file_read("scene.bin", sm_buf);
+    try xloadfonts("JetBrains Mono:pixelsize=14:antialias=true:autohint=true", 56, 0.0d);
+    win.w = w; win.h = h;
+    try tnew(try get_int(sm_buf, 0), try get_int(sm_buf, 4));
+    try cresize(w, h);
+    int cols = try get_int(sm_buf, 0); int rows = try get_int(sm_buf, 4);
+    for (int y = 0; y < rows; y++) {
+        for (int x = 0; x < cols; x++) {
+            int at = 20 + (y * cols + x) * 16;
+            Glyph g;
+            g.u = try get_int(sm_buf, at); g.mode = try get_int(sm_buf, at + 4); g.fg = try get_int(sm_buf, at + 8); g.bg = try get_int(sm_buf, at + 12);
+            try glyphs[1000 + y].g[x] = g;
+            // a source file: two thirds of a line, a few colours
+            g.mode = 0; g.bg = defaultbg; g.fg = (x / 9) % 4 == 0 ? defaultfg : (x / 9) % 7;
+            g.u = x % 7 == 6 || x > cols * 2 / 3 ? ' ' : 'a' + (x * 7 + y) % 26;
+            try glyphs[2000 + y].g[x] = g;
+        }
+    }
+    win.cursor = 2;
+}
+void tick() {
+    pm_n++;
+    int what = pm_n < 60 ? 3 : pm_n % 3;
+    int from = what == 0 ? 1000 : 2000;
+    long t0 = time_us();
+    if (!try xstartdraw()) { return; }
+    long t1 = time_us();
+    for (int y = 0; y < term.row; y++) { if (what != 1 || y == 5) { try xdrawline(from + y, 0, y, term.col); } }
+    long t2 = time_us();
+    Glyph g = try glyphs[2005].g[7];
+    try xdrawcursor(pm_n % 50, 5, g, 0, 0, g);
+    try xfinishdraw();
+    long t3 = time_us();
+    if (what < 3) {
+        int k = pm_n / 3 - 20;
+        if (k < 200) { try pm_t[what * 3][k] = (int)(t1 - t0); try pm_t[what * 3 + 1][k] = (int)(t2 - t1); try pm_t[what * 3 + 2][k] = (int)(t3 - t2); }
+    }
+    if (pm_n == 660) {
+        print("grid", term.col, term.row, "- microseconds, the median and the best of 200:");
+        for (int i = 0; i < 3; i++) {
+            if (i == 0) { print("coloured noise"); } else if (i == 1) { print("one row and the cursor"); } else { print("a screen of source text"); }
+            for (int j = 0; j < 3; j++) { try pm_sort(pm_t[i * 3 + j]); }
+            print("  start", try pm_t[i * 3][100], try pm_t[i * 3][2], "rows", try pm_t[i * 3 + 1][100], try pm_t[i * 3 + 1][2], "finish", try pm_t[i * 3 + 2][100], try pm_t[i * 3 + 2][2]);
+        }
+        quit();
+    }
+}
+void pm_sort(int[] a) {
+    for (int i = 1; i < len(a); i++) {
+        int v = try a[i]; int j = i;
+        while (j > 0 && try a[j - 1] > v) { try a[j] = try a[j - 1]; j--; }
+        try a[j] = v;
+    }
+}

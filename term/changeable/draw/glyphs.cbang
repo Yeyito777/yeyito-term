@@ -12,7 +12,8 @@ const int DRAW_G_MASK = 1;          // drawn in the text's colour
 const int DRAW_G_COLOUR = 2;        // a picture of its own colours
 const int DRAW_G_FIT = 3;           // one that has to be fitted into its cell first: draw_fitglyph()
 
-struct DrawGlyph { int key; int fit; int kind; int x; int y; int w; int h; int left; int top; }
+// size, src: as a record has them, width | height << 16 and x | y << 16.
+struct DrawGlyph { int key; int fit; int kind; int left; int top; int size; int src; int x; int y; int w; int h; }
 DrawGlyph draw_glyphs[DRAW_GLYPHS];
 int draw_nglyphs;
 int draw_ghash[DRAW_GHASH];         // number in draw_glyphs + 1
@@ -68,6 +69,7 @@ DrawGlyph draw_place(DrawGlyph g) {
         return g;
     }
     g.x = draw_penx; g.y = draw_peny;
+    g.size = g.w | (g.h << 16); g.src = g.x | (g.y << 16);
     try gpu_texture_write_rect(draw_atlas, g.x, g.y, g.w, g.h, draw_pix);
     draw_penx += g.w + 1;
     draw_penh = try imax(draw_penh, g.h);

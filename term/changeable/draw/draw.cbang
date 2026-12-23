@@ -174,10 +174,38 @@ void draw_segment(int line, int x1, int y, int x2) {
     int runx = 0; int runw = 0; int runbg = draw_clear;
     int next = try draw_cellx(x1);
     try draw_begincell(x1, y);
+    bool quick = simple && !selon && !matchon && !draw_clip && draw_dy == 0 && dbg == draw_clear;
+    int text = draw_lanen[DRAW_TEXT];
+    if (x2 > MAXCOL) { x2 = MAXCOL; }
     for (int x = x1; x < x2; x++) {
         int cx = next;
-        next = borderpx + (int)floor((x + 1) * draw_cw + 0.5d);
+        next = try draw_colx[x + 1];
         Glyph g = try glyphs[line].g[x];
+        if (quick && g.bg == defaultbg && g.mode == 0) {
+            // Plain text on nothing, which is nearly all there is.
+            if (runbg != draw_clear) {
+                try draw_rect(DRAW_BGS, runx, cy, runw, ch, runbg);
+                runbg = draw_clear;
+            }
+            if (g.u == ' ') { continue; }
+            if (g.u > ' ' && g.u < 256) {
+                int i = try draw_gfast[0][g.u] - 1;
+                if (i >= 0 && try draw_glyphs[i].kind == DRAW_G_MASK) {
+                    int fg = g.fg == defaultfg ? dfg : try draw_colour(g.fg);
+                    int k = text >> 6; int at = (text & 63) * 4;
+                    try draw_lane[DRAW_TEXT][k][at] = ((cx + draw_glyphs[i].left) & 0xFFFF) | ((base - draw_glyphs[i].top) << 16);
+                    try draw_lane[DRAW_TEXT][k][at + 1] = draw_glyphs[i].size;
+                    try draw_lane[DRAW_TEXT][k][at + 2] = draw_glyphs[i].src;
+                    try draw_lane[DRAW_TEXT][k][at + 3] = fg | DRAW_K_MASK;
+                    text++;
+                    continue;
+                }
+            }
+            draw_lanen[DRAW_TEXT] = text;
+            try draw_content(g, cx, cy, next - cx, next - cx, ch, base, g.fg == defaultfg ? dfg : try draw_colour(g.fg));
+            text = draw_lanen[DRAW_TEXT];
+            continue;
+        }
         if (g.mode == ATTR_WDUMMY) { continue; }
         if (selon && try selected(x, y)) { g.mode |= ATTR_SELECTED; }
         if (matchon && try search_matched(x, y)) { g.mode |= ATTR_MATCH; }
@@ -197,8 +225,11 @@ void draw_segment(int line, int x1, int y, int x2) {
             runx = cx; runw = cw; runbg = bg;
         }
         if ((g.u == ' ' && (g.mode & (ATTR_UNDERLINE | ATTR_STRUCK)) == 0) || (g.mode & ATTR_INVISIBLE) != 0) { continue; }
+        draw_lanen[DRAW_TEXT] = text;
         try draw_content(g, cx, cy, cw, next - cx, ch, base, fg);
+        text = draw_lanen[DRAW_TEXT];
     }
+    draw_lanen[DRAW_TEXT] = text;
     if (runbg != draw_clear) { try draw_rect(DRAW_BGS, runx, cy, runw, ch, runbg); }
     if (debug_mode != 0 && !plain && draw_prompt.x >= 0 && y >= draw_prompt.x && y <= draw_prompt.y) { try draw_promptlabel(x1, y, cy, ch, base); }
     try draw_endcell();

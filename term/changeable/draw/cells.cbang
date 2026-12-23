@@ -22,6 +22,7 @@ bool draw_graphicsmode;             // cells 0.8 times as high (xsetgraphicsmode
 bool draw_needclear;                // nothing of the last frame can be used
 
 double draw_cw; double draw_ch;     // a cell as drawn
+int draw_colx[516];                 // where each column begins: MAXCOL and a few past it
 double draw_xs = 1.0d; double draw_ys = 1.0d;       // how far the grid is stretched
 
 double draw_dmax(double a, double b) { return a > b ? a : b; }
@@ -45,9 +46,10 @@ void draw_geometry() {
     }
     draw_cw = win.cw * draw_xs;
     draw_ch = win.ch * draw_ys;
+    for (int x = 0; x < len(draw_colx); x++) { try draw_colx[x] = borderpx + try draw_round(x * draw_cw); }
 }
 
-int draw_cellx(int x) { return borderpx + try draw_round(x * draw_cw); }
+int draw_cellx(int x) { return x >= 0 && x < len(draw_colx) ? try draw_colx[x] : borderpx + try draw_round(x * draw_cw); }
 int draw_celly(int y) { return borderpx + try draw_round(y * draw_ch); }
 
 // Where the characters of row y stand. On macOS the font's ascent has a
