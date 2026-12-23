@@ -1,0 +1,58 @@
+// Draws the glyphs of data/jobs.txt and writes what comes out, as ref.c does.
+byte job_text[1048576]; int job_n; int job_at; int job_no; bool job_have; bool started;
+byte job_path[512]; int job_path_n; int job_index; int job_size; int job_look; int job_from; int job_to; int job_face;
+byte lines[16777216]; int lines_n; int out_files; bool shown;
+void init() { }
+
+int job_int() {
+    while (job_at < job_n && try job_text[job_at] == ' ') { job_at++; }
+    bool minus = try job_text[job_at] == '-';
+    if (minus) { job_at++; }
+    int v = 0;
+    while (job_at < job_n && try job_text[job_at] >= '0' && try job_text[job_at] <= '9') { v = v * 10 + (try job_text[job_at] - '0'); job_at++; }
+    return minus ? -v : v;
+}
+void put(const byte[] s) { lines_n = try sputs(lines, lines_n, s); }
+void put_int(int v) { lines_n = try sputi(lines, lines_n, v); try lines[lines_n] = ' '; lines_n++; }
+void flush() {
+    byte name[32];
+    int n = try sputs(name, 0, "out");
+    n = try sputi(name, n, 100 + out_files);
+    n = try sputs(name, n, ".txt");
+    try file_write(name, lines, lines_n);
+    out_files++; lines_n = 0;
+}
+void tick() {
+    if (!started) {
+        started = true;
+        job_n = try file_read("jobs.txt", job_text);
+    }
+    while (budget_left() > 4000000) {
+        if (!job_have) {
+            while (job_at < job_n && try job_text[job_at] <= ' ') { job_at++; }
+            if (job_at >= job_n) { try flush(); try file_write("done.txt", lines, 0); quit(); return; }
+            int s = job_at;
+            while (try job_text[job_at] != ' ') { job_at++; }
+            job_path_n = try sput(job_path, 0, job_text, s, job_at - s);
+            job_index = try job_int(); job_size = try job_int();
+            job_at++; job_look = try job_text[job_at]; job_at++;
+            job_from = try job_int(); job_to = try job_int();
+            job_face = try font_face(try font_file(job_path, 0, job_path_n), job_index);
+            job_to = try imin(job_to, try font_faces[job_face].glyphs);
+            try put("job "); lines_n = try sputi(lines, lines_n, job_no); try put("\n");
+            job_no++; job_have = true;
+        }
+        if (job_from >= job_to) { job_have = false; continue; }
+        one(job_from) catch (e) { if (!shown) { shown = true; print("first failure: job", job_no - 1, "glyph", job_from, e); } lines_n = try sputi(lines, lines_n, job_from); try put(" fails\n"); }
+        job_from++;
+        if (lines_n > 900000) { try flush(); }
+    }
+}
+void one(int g) {
+    GlyphBitmap b = try font_draw(job_face, g, job_size, job_look == 'l');
+    int h = -2128831035;
+    int n = b.w * b.h;
+    for (int i = 0; i < n; i++) { h = (h ^ try glyph_pixels[i]) * 16777619; }
+    try put_int(g); try put_int(b.w); try put_int(b.h); try put_int(b.left); try put_int(b.top); try put_int((int)b.advance); lines_n = try sputi(lines, lines_n, h);
+    try put("\n");
+}

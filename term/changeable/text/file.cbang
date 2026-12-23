@@ -1,0 +1,94 @@
+// TEXT. Font files, read a page at a time as they are needed and kept: a font
+// of a few hundred kilobytes and one of 190 megabytes are read the same way.
+
+error FontError;
+
+const int FONT_PAGE = 16384;
+
+struct FontFile {
+    byte path[512];
+    int path_len;
+    int size;
+    int first;          // where its pages begin in font_page_of
+    int room;           // how many it has there
+    int version;        // counts how often the file was found changed on disk
+}
+FontFile font_files[*];
+byte font_page_bytes[*][16384];
+int font_page_of[*];                // for each page of each file: 1 + its place in font_page_bytes, 0 not read yet
+int font_reads;                     // pages read since the start, for tests
+
+bool font_path_is(int f, const byte[] path, int at, int n) {
+    if (try font_files[f].path_len != n) { return false; }
+    for (int i = 0; i < n; i++) { if (try font_files[f].path[i] != try path[at + i]) { return false; } }
+    return true;
+}
+
+// The file at a path; FontError if there is none.
+int font_file(const byte[] path, int at, int n) {
+    if (n < 1 || n > 511) { fail FontError; }
+    for (int i = 0; i < len(font_files); i++) {
+        if (try font_path_is(i, path, at, n)) { return i; }
+    }
+    FontFile f;
+    f.path_len = try sput(f.path, 0, path, at, n);
+    long size = try disk_size(f.path);
+    if (size < 12L || size > 1000000000L) { fail FontError; }
+    f.size = (int)size;
+    f.first = len(font_page_of);
+    f.room = (f.size + FONT_PAGE - 1) / FONT_PAGE;
+    try resize(font_page_of, f.first + f.room);
+    try push(font_files, f);
+    return len(font_files) - 1;
+}
+
+// A file that was replaced (a package was updated) is begun anew; what was
+// worked out from it belongs to the older version.
+void font_file_changed(int f, int size) {
+    int first = try font_files[f].first;
+    for (int i = 0; i < try font_files[f].room; i++) { try font_page_of[first + i] = 0; }
+    int room = (size + FONT_PAGE - 1) / FONT_PAGE;
+    if (room > try font_files[f].room) {
+        try font_files[f].first = len(font_page_of);
+        try font_files[f].room = room;
+        try resize(font_page_of, len(font_page_of) + room);
+    }
+    try font_files[f].size = size;
+    try font_files[f].version += 1;
+}
+
+int font_page_read(int f, int page) {
+    long size = try disk_size(font_files[f].path);
+    if (size != (long)try font_files[f].size) {
+        if (size >= 12L && size <= 1000000000L) { try font_file_changed(f, (int)size); }
+        fail FontError;
+    }
+    int slot = len(font_page_bytes);
+    try resize(font_page_bytes, slot + 1);
+    try disk_read(font_files[f].path, (long)page * (long)FONT_PAGE, font_page_bytes[slot]);
+    try font_page_of[try font_files[f].first + page] = slot + 1;
+    font_reads++;
+    return slot + 1;
+}
+
+// Numbers in a file: the high byte first.
+int font_u8(int f, int at) {
+    if (at < 0 || at >= try font_files[f].size) { fail FontError; }
+    int slot = try font_page_of[try font_files[f].first + (at >> 14)];
+    if (slot == 0) { slot = try font_page_read(f, at >> 14); }
+    return try font_page_bytes[slot - 1][at & 16383];
+}
+int font_u16(int f, int at) {
+    if (at < 0 || at + 1 >= try font_files[f].size) { fail FontError; }
+    int slot = try font_page_of[try font_files[f].first + (at >> 14)];
+    int o = at & 16383;
+    if (slot == 0 || o == 16383) { return (try font_u8(f, at) << 8) | try font_u8(f, at + 1); }
+    return (try font_page_bytes[slot - 1][o] << 8) | try font_page_bytes[slot - 1][o + 1];
+}
+int font_s16(int f, int at) { return (try font_u16(f, at) << 16) >> 16; }
+int font_u32(int f, int at) { return (try font_u16(f, at) << 16) | try font_u16(f, at + 2); }
+
+// Copy n bytes of a file into dst.
+void font_bytes(int f, int at, int n, byte[] dst) {
+    for (int i = 0; i < n; i++) { try dst[i] = (byte)try font_u8(f, at + i); }
+}

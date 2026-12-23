@@ -1,0 +1,234 @@
+// TEXT. The tables of a TrueType or OpenType file: which glyph a character
+// has, how wide it is, how tall the font is.
+
+const int FACE_TRUETYPE = 1;        // outlines in glyf, hinted by their own programs
+const int FACE_CFF = 2;             // outlines in CFF
+const int FACE_PICTURES = 3;        // CBDT: ready pictures of one size
+const int FACE_SBIX = 4;            // sbix: ready pictures of several
+
+struct FontTable { int at; int size; }
+
+struct FontFace {
+    int file;
+    int index;                      // which font of a collection
+    int version;                    // of the file, when this was read
+    int kind;
+    bool hinted;                    // has programs of its own that hint it
+    int upem;
+    int ascent; int descent; int gap;       // in font units, by FreeType's choice of table
+    int hhea_ascent; int hhea_descent; int hhea_gap;
+    int max_advance;
+    int underline; int underline_thick;
+    bool fixed;                     // every glyph is as wide, says the font
+    int strike; int strike_thick;
+    int typo_ascent; int typo_descent;
+    int xheight; int capheight;
+    int glyphs;
+    int hmetrics;
+    int cmap; int cmap_format;
+    bool long_loca;
+    FontTable hmtx; FontTable glyf; FontTable loca; FontTable cvt; FontTable fpgm; FontTable prep;
+    FontTable cff; FontTable cblc; FontTable cbdt; FontTable sbix;
+    int max_twilight; int max_storage; int max_functions; int max_stack;
+}
+FontFace font_faces[*];
+
+int font_tag(const byte[] t) { return (try t[0] << 24) | (try t[1] << 16) | (try t[2] << 8) | try t[3]; }
+
+FontTable font_table(int f, int dir, const byte[] name) {
+    FontTable t;
+    int want = try font_tag(name);
+    int n = try font_u16(f, dir + 4);
+    for (int i = 0; i < n; i++) {
+        int at = dir + 12 + i * 16;
+        if (try font_u32(f, at) == want) {
+            t.at = try font_u32(f, at + 8);
+            t.size = try font_u32(f, at + 12);
+            if (t.at < 0 || t.size < 0 || t.at >= try font_files[f].size) { t.at = 0; t.size = 0; }
+            return t;
+        }
+    }
+    return t;
+}
+
+// The face with this number in the file, read if it is new or the file was
+// replaced; FontError if it is no font.
+int font_face(int file, int index) {
+    int i = 0;
+    while (i < len(font_faces)) {
+        if (try font_faces[i].file == file && try font_faces[i].index == index) { break; }
+        i++;
+    }
+    if (i < len(font_faces) && try font_faces[i].version == try font_files[file].version) { return i; }
+    FontFace a = try font_face_read(file, index);
+    if (i == len(font_faces)) { try push(font_faces, a); } else { try font_faces[i] = a; }
+    return i;
+}
+
+FontFace font_face_read(int file, int index) {
+    FontFace a;
+    a.file = file; a.index = index; a.version = try font_files[file].version;
+    int dir = 0;
+    int magic = try font_u32(file, 0);
+    if (magic == try font_tag("ttcf")) {
+        if (index < 0 || index >= try font_u32(file, 8)) { fail FontError; }
+        dir = try font_u32(file, 12 + 4 * index);
+        magic = try font_u32(file, dir);
+    }
+    if (magic != 0x10000 && magic != try font_tag("OTTO") && magic != try font_tag("true")) { fail FontError; }
+
+    FontTable head = try font_table(file, dir, "head");
+    FontTable hhea = try font_table(file, dir, "hhea");
+    FontTable maxp = try font_table(file, dir, "maxp");
+    if (head.size < 54 || hhea.size < 36 || maxp.size < 6) { fail FontError; }
+    a.upem = try font_u16(file, head.at + 18);
+    if (a.upem < 16) { fail FontError; }
+    a.long_loca = try font_u16(file, head.at + 50) != 0;
+    a.glyphs = try font_u16(file, maxp.at + 4);
+    if (maxp.size >= 32) {
+        a.max_twilight = try font_u16(file, maxp.at + 16);
+        a.max_storage = try font_u16(file, maxp.at + 18);
+        a.max_functions = try font_u16(file, maxp.at + 20);
+        a.max_stack = try font_u16(file, maxp.at + 24);
+    }
+    a.hhea_ascent = try font_s16(file, hhea.at + 4);
+    a.hhea_descent = try font_s16(file, hhea.at + 6);
+    a.hhea_gap = try font_s16(file, hhea.at + 8);
+    a.max_advance = try font_s16(file, hhea.at + 10);
+    a.hmetrics = try font_u16(file, hhea.at + 34);
+    a.ascent = a.hhea_ascent; a.descent = a.hhea_descent; a.gap = a.hhea_gap;
+    a.typo_ascent = a.hhea_ascent; a.typo_descent = a.hhea_descent;
+    a.hmtx = try font_table(file, dir, "hmtx");
+
+    FontTable os2 = try font_table(file, dir, "OS/2");
+    if (os2.size >= 78) {
+        a.strike_thick = try font_s16(file, os2.at + 26);
+        a.strike = try font_s16(file, os2.at + 28);
+        a.typo_ascent = try font_s16(file, os2.at + 68);
+        a.typo_descent = try font_s16(file, os2.at + 70);
+        int typo_gap = try font_s16(file, os2.at + 72);
+        bool none = a.ascent == 0 && a.descent == 0;
+        if ((try font_u16(file, os2.at + 62) & 128) != 0 || (none && (a.typo_ascent != 0 || a.typo_descent != 0))) {
+            a.ascent = a.typo_ascent; a.descent = a.typo_descent; a.gap = typo_gap;
+        } else if (none) {
+            a.ascent = try font_s16(file, os2.at + 74);
+            a.descent = -try font_s16(file, os2.at + 76);
+            a.gap = 0;
+        }
+        if (os2.size >= 90 && try font_u16(file, os2.at) >= 2) {
+            a.xheight = try font_s16(file, os2.at + 86);
+            a.capheight = try font_s16(file, os2.at + 88);
+        }
+    }
+    FontTable post = try font_table(file, dir, "post");
+    if (post.size >= 12) {
+        a.underline = try font_s16(file, post.at + 8);
+        a.underline_thick = try font_s16(file, post.at + 10);
+        if (post.size >= 16) { a.fixed = try font_u32(file, post.at + 12) != 0; }
+    }
+
+    a.glyf = try font_table(file, dir, "glyf");
+    a.loca = try font_table(file, dir, "loca");
+    a.cvt = try font_table(file, dir, "cvt ");
+    a.fpgm = try font_table(file, dir, "fpgm");
+    a.prep = try font_table(file, dir, "prep");
+    a.cff = try font_table(file, dir, "CFF ");
+    a.cblc = try font_table(file, dir, "CBLC");
+    a.cbdt = try font_table(file, dir, "CBDT");
+    a.sbix = try font_table(file, dir, "sbix");
+    if (a.sbix.size > 0) { a.kind = FACE_SBIX; }
+    else if (a.cbdt.size > 0 && a.cblc.size > 0) { a.kind = FACE_PICTURES; }
+    else if (a.glyf.size > 0 && a.loca.size > 0) {
+        a.kind = FACE_TRUETYPE;
+        // FreeType's test for a font without instructions, which it hints itself.
+        a.hinted = a.fpgm.size > 0 || a.prep.size > 7;
+    }
+    else if (a.cff.size > 0) { a.kind = FACE_CFF; }
+    else { fail FontError; }
+    return try font_cmap_choose(a, try font_table(file, dir, "cmap"));
+}
+
+// The map from characters to glyphs, chosen as FreeType does: the last one for
+// all of Unicode, else the last one for its first 65536 characters.
+FontFace font_cmap_choose(FontFace a, FontTable t) {
+    if (t.size < 4) { return a; }
+    int n = try font_u16(a.file, t.at + 2);
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = n - 1; i >= 0; i--) {
+            int rec = t.at + 4 + i * 8;
+            int platform = try font_u16(a.file, rec); int encoding = try font_u16(a.file, rec + 2);
+            int at = t.at + try font_u32(a.file, rec + 4);
+            int format = try font_u16(a.file, at);
+            if (format != 4 && format != 6 && format != 12 && format != 13) { continue; }
+            bool all = (platform == 3 && encoding == 10) || (platform == 0 && (encoding == 4 || format == 13));
+            bool some = platform == 0 || (platform == 3 && encoding == 1);
+            if (pass == 0 ? all : some) { a.cmap = at; a.cmap_format = format; return a; }
+        }
+    }
+    return a;
+}
+
+// A character's glyph, 0 if the font has none for it.
+int font_glyph_of(int face, int rune) {
+    int f = try font_faces[face].file; int at = try font_faces[face].cmap;
+    int g = 0;
+    switch (try font_faces[face].cmap_format) {
+        case 4:
+            if (rune >= 0x10000) { return 0; }
+            int segs = try font_u16(f, at + 6) >> 1;
+            int lo = 0; int hi = segs;                      // the first segment that ends at or past rune
+            while (lo < hi) {
+                int mid = (lo + hi) >> 1;
+                if (try font_u16(f, at + 14 + mid * 2) < rune) { lo = mid + 1; } else { hi = mid; }
+            }
+            if (lo >= segs) { return 0; }
+            int start = try font_u16(f, at + 16 + (segs + lo) * 2);
+            if (rune < start) { return 0; }
+            int delta = try font_u16(f, at + 16 + (2 * segs + lo) * 2);
+            int place = at + 16 + (3 * segs + lo) * 2;
+            int offset = try font_u16(f, place);
+            if (offset == 0xFFFF) { return 0; }
+            if (offset == 0) { g = (rune + delta) & 0xFFFF; }
+            else {
+                g = try font_u16(f, place + offset + (rune - start) * 2) catch 0;
+                if (g != 0) { g = (g + delta) & 0xFFFF; }
+            }
+        case 6:
+            int first = try font_u16(f, at + 6);
+            if (rune < first || rune >= first + try font_u16(f, at + 8)) { return 0; }
+            g = try font_u16(f, at + 10 + (rune - first) * 2);
+        case 12, 13:
+            int groups = try font_u32(f, at + 12);
+            int a = 0; int b = groups;
+            while (a < b) {
+                int mid = (a + b) >> 1;
+                if (try font_u32(f, at + 16 + mid * 12 + 4) < rune) { a = mid + 1; } else { b = mid; }
+            }
+            if (a >= groups) { return 0; }
+            int from = try font_u32(f, at + 16 + a * 12);
+            if (rune < from) { return 0; }
+            g = try font_u32(f, at + 16 + a * 12 + 8) + (try font_faces[face].cmap_format == 12 ? rune - from : 0);
+        default:
+    }
+    return g < try font_faces[face].glyphs ? g : 0;
+}
+
+// How far the pen goes on after a glyph, in font units, and where it begins.
+struct GlyphWidth { int advance; int bearing; }
+GlyphWidth font_width(int face, int glyph) {
+    GlyphWidth w;
+    int f = try font_faces[face].file;
+    int at = try font_faces[face].hmtx.at; int size = try font_faces[face].hmtx.size; int n = try font_faces[face].hmetrics;
+    if (n == 0) { return w; }
+    if (glyph < n) {
+        if (glyph * 4 + 4 > size) { return w; }
+        w.advance = try font_u16(f, at + glyph * 4);
+        w.bearing = try font_s16(f, at + glyph * 4 + 2);
+        return w;
+    }
+    if (n * 4 > size) { return w; }
+    w.advance = try font_u16(f, at + (n - 1) * 4);
+    int b = n * 4 + 2 * (glyph - n);
+    if (b + 2 <= size) { w.bearing = try font_s16(f, at + b); }
+    return w;
+}

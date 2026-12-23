@@ -1,0 +1,265 @@
+// TEXT. Outlines to coverage, by the exact area of each pixel under the
+// outline: FreeType's smooth rasteriser (ftgrays.c), number for number. It
+// keeps lists of cells; here every pixel of the glyph has its cell, which
+// gives the same sums.
+
+// The outline being made, for glyf.cbang, hint.cbang and cff.cbang: places in
+// 26.6 pixels, y up. The hinter keeps its twilight points in the same arrays,
+// from FT_TWILIGHT on.
+const int FT_POINTS = 16384;
+const int FT_TWILIGHT = 16384;
+const int FT_TWILIGHTS = 8192;
+int ft_x[24576]; int ft_y[24576];       // as they are now
+int ft_ox[24576]; int ft_oy[24576];     // before they were hinted
+int ft_ux[24576]; int ft_uy[24576];     // in font units
+byte ft_tag[24576];
+const int FT_ON = 1;                // on the curve; neither this nor FT_CUBIC: a quadratic's control point
+const int FT_CUBIC = 2;
+int ft_contour[4096];               // the last point of each contour
+int ft_np;
+int ft_nc;
+bool ft_overlap;                    // the font says that its contours overlap: drawn from 4 by 4 samples
+bool ft_evenodd;
+
+const int RAS_CELLS = 4194304;
+int ras_cover[4194304];
+int ras_area[4194304];
+int ras_w; int ras_h;
+int ras_at;                         // the cell being drawn in; cell 0 takes what falls outside
+int ras_x; int ras_y;               // the pen, 24.8
+
+void ras_cell(int ex, int ey) {
+    if (ey < 0 || ey >= ras_h || ex >= ras_w) { ras_at = 0; return; }
+    ras_at = 1 + ey * (ras_w + 1) + (ex < 0 ? 0 : ex + 1);
+}
+
+void ras_add(int d, int f) {
+    try ras_cover[ras_at] += d;
+    try ras_area[ras_at] += d * f;
+}
+
+void ras_line(int tx, int ty) {
+    int ey1 = ras_y >> 8; int ey2 = ty >> 8;
+    if ((ey1 >= ras_h && ey2 >= ras_h) || (ey1 < 0 && ey2 < 0)) { ras_x = tx; ras_y = ty; return; }
+    int ex1 = ras_x >> 8; int ex2 = tx >> 8;
+    int fx1 = ras_x & 255; int fy1 = ras_y & 255;
+    long dx = tx - ras_x; long dy = ty - ras_y;
+    if (ex1 == ex2 && ey1 == ey2) { }
+    else if (dy == 0L) {
+        try ras_cell(ex2, ey2);
+        ras_x = tx; ras_y = ty;
+        return;
+    }
+    else if (dx == 0L) {
+        if (dy > 0L) {
+            while (ey1 != ey2) { try ras_add(256 - fy1, fx1 * 2); fy1 = 0; ey1++; try ras_cell(ex1, ey1); }
+        } else {
+            while (ey1 != ey2) { try ras_add(-fy1, fx1 * 2); fy1 = 256; ey1--; try ras_cell(ex1, ey1); }
+        }
+    }
+    else {
+        long prod = dx * (long)fy1 - dy * (long)fx1;
+        long rx = ex1 != ex2 ? 0xFFFFFFFFL / dx catch 0L : 0L;
+        long ry = ey1 != ey2 ? 0xFFFFFFFFL / dy catch 0L : 0L;
+        long wx = dx * 256L; long wy = dy * 256L;
+        while (ex1 != ex2 || ey1 != ey2) {
+            int fx2 = 0; int fy2 = 0;
+            if (prod - wx > 0L && prod <= 0L) {                     // out on the left
+                fy2 = (int)((-prod * -rx) >> 32);
+                prod -= wy;
+                try ras_add(fy2 - fy1, fx1);
+                fx1 = 256; fy1 = fy2; ex1--;
+            } else if (prod - wx + wy > 0L && prod - wx <= 0L) {    // at the top
+                prod -= wx;
+                fx2 = (int)((-prod * ry) >> 32);
+                try ras_add(256 - fy1, fx1 + fx2);
+                fx1 = fx2; fy1 = 0; ey1++;
+            } else if (prod + wy >= 0L && prod - wx + wy <= 0L) {   // on the right
+                prod += wy;
+                fy2 = (int)((prod * rx) >> 32);
+                try ras_add(fy2 - fy1, fx1 + 256);
+                fx1 = 0; fy1 = fy2; ex1++;
+            } else {                                                // at the bottom
+                fx2 = (int)((prod * -ry) >> 32);
+                prod += wx;
+                try ras_add(-fy1, fx1 + fx2);
+                fx1 = fx2; fy1 = 256; ey1--;
+            }
+            try ras_cell(ex1, ey1);
+        }
+    }
+    try ras_add((ty & 255) - fy1, fx1 + (tx & 255));
+    ras_x = tx; ras_y = ty;
+}
+
+void ras_conic(int cx, int cy, int tx, int ty) {
+    if (((ras_y >> 8) >= ras_h && (cy >> 8) >= ras_h && (ty >> 8) >= ras_h) || ((ras_y >> 8) < 0 && (cy >> 8) < 0 && (ty >> 8) < 0)) {
+        ras_x = tx; ras_y = ty;
+        return;
+    }
+    int bx = cx - ras_x; int by = cy - ras_y;
+    int ax = tx - cx - bx; int ay = ty - cy - by;
+    int d = try imax(abs(ax), abs(ay));
+    if (d <= 64) { try ras_line(tx, ty); return; }
+    int shift = 16;
+    while (true) { d >>= 2; shift--; if (d <= 64) { break; } }
+    long rx = (long)ax << (shift + shift); long ry = (long)ay << (shift + shift);
+    long qx = ((long)bx << (shift + 17)) + rx; long qy = ((long)by << (shift + 17)) + ry;
+    rx *= 2L; ry *= 2L;
+    long px = (long)ras_x << 32; long py = (long)ras_y << 32;
+    for (int n = 65536 >> shift; n > 0; n--) {
+        px += qx; py += qy;
+        qx += rx; qy += ry;
+        try ras_line((int)(px >> 32), (int)(py >> 32));
+    }
+}
+
+// Halve the cubic v[a..a+3], given from its end to its start.
+void ras_split(int[] v, int a) {
+    try v[a + 6] = v[a + 3];
+    int p = try v[a] + try v[a + 1];
+    int q = try v[a + 1] + try v[a + 2];
+    int r = try v[a + 2] + try v[a + 3];
+    try v[a + 5] = r >> 1;
+    r += q;
+    try v[a + 4] = r >> 2;
+    try v[a + 1] = p >> 1;
+    p += q;
+    try v[a + 2] = p >> 2;
+    try v[a + 3] = (p + r) >> 3;
+}
+bool ras_bent(const int[] v, int a) {
+    int from = try v[a + 3]; int to = try v[a];
+    return abs(2 * to - 3 * try v[a + 1] + from) > 128 || abs(to - 3 * try v[a + 2] + 2 * from) > 128;
+}
+
+void ras_cubic(int ax, int ay, int bx, int by, int tx, int ty) {
+    if (((ras_y >> 8) >= ras_h && (ay >> 8) >= ras_h && (by >> 8) >= ras_h && (ty >> 8) >= ras_h)
+        || ((ras_y >> 8) < 0 && (ay >> 8) < 0 && (by >> 8) < 0 && (ty >> 8) < 0)) {
+        ras_x = tx; ras_y = ty;
+        return;
+    }
+    int x[52]; int y[52];
+    x[0] = tx; y[0] = ty; x[1] = bx; y[1] = by; x[2] = ax; y[2] = ay; x[3] = ras_x; y[3] = ras_y;
+    int a = 0;
+    while (a >= 0) {
+        if (try ras_bent(x, a) || try ras_bent(y, a)) {
+            try ras_split(x, a);
+            try ras_split(y, a);
+            a += 3;
+        } else {
+            try ras_line(try x[a], try y[a]);
+            a -= 3;
+        }
+    }
+}
+
+// Trace the outline moved by (sx, sy) and made `mul` times as large.
+void ras_trace(int sx, int sy, int mul) {
+    int first = 0;
+    for (int c = 0; c < ft_nc; c++) {
+        int last = try ft_contour[c];
+        if (last < first || last >= ft_np) { fail FontError; }
+        int limit = last;
+        int x0 = (try ft_x[first] + sx) * mul; int y0 = (try ft_y[first] + sy) * mul;
+        int kind = try ft_tag[first] & 3;
+        int p = first;
+        if (kind == FT_CUBIC) { fail FontError; }
+        if (kind == 0) {
+            int lx = (try ft_x[last] + sx) * mul; int ly = (try ft_y[last] + sy) * mul;
+            if ((try ft_tag[last] & 3) == FT_ON) { x0 = lx; y0 = ly; limit--; }
+            else { x0 = (x0 + lx) / 2; y0 = (y0 + ly) / 2; }
+            p--;
+        }
+        ras_x = x0 << 2; ras_y = y0 << 2;
+        try ras_cell(ras_x >> 8, ras_y >> 8);
+        bool closed = false;
+        while (p < limit && !closed) {
+            p++;
+            int x = (try ft_x[p] + sx) * mul; int y = (try ft_y[p] + sy) * mul;
+            kind = try ft_tag[p] & 3;
+            if (kind == FT_ON) { try ras_line(x << 2, y << 2); }
+            else if (kind == 0) {
+                while (true) {
+                    if (p >= limit) { try ras_conic(x << 2, y << 2, x0 << 2, y0 << 2); closed = true; break; }
+                    p++;
+                    int nx = (try ft_x[p] + sx) * mul; int ny = (try ft_y[p] + sy) * mul;
+                    kind = try ft_tag[p] & 3;
+                    if (kind == FT_ON) { try ras_conic(x << 2, y << 2, nx << 2, ny << 2); break; }
+                    if (kind != 0) { fail FontError; }
+                    try ras_conic(x << 2, y << 2, ((x + nx) / 2) << 2, ((y + ny) / 2) << 2);
+                    x = nx; y = ny;
+                }
+            } else {
+                if (p + 1 > limit || (try ft_tag[p + 1] & 3) != FT_CUBIC) { fail FontError; }
+                int bx = (try ft_x[p + 1] + sx) * mul; int by = (try ft_y[p + 1] + sy) * mul;
+                p += 2;
+                if (p <= limit) { try ras_cubic(x << 2, y << 2, bx << 2, by << 2, ((try ft_x[p] + sx) * mul) << 2, ((try ft_y[p] + sy) * mul) << 2); }
+                else { try ras_cubic(x << 2, y << 2, bx << 2, by << 2, x0 << 2, y0 << 2); closed = true; }
+            }
+        }
+        if (!closed) { try ras_line(x0 << 2, y0 << 2); }
+        first = last + 1;
+    }
+}
+
+// How much of a pixel is covered: 0 to 255.
+int ras_coverage(int area) {
+    int c = area >> 9;
+    if (ft_evenodd) { return (c & 256) != 0 ? ~c & 255 : c & 255; }
+    if (c < 0) { c = ~c; }
+    return c > 255 ? 255 : c;
+}
+
+struct RasBox { int left; int top; int w; int h; }
+
+// Draw the outline into glyph_pixels, where FreeType would put it. A glyph of
+// more than `most` pixels either way is refused, as FreeType refuses it.
+RasBox ras_draw(int most) {
+    RasBox b;
+    if (ft_np == 0 || ft_nc == 0) { return b; }
+    int x0 = try ft_x[0]; int x1 = x0; int y0 = try ft_y[0]; int y1 = y0;
+    for (int i = 1; i < ft_np; i++) {
+        int x = try ft_x[i]; int y = try ft_y[i];
+        if (x < x0) { x0 = x; } else if (x > x1) { x1 = x; }
+        if (y < y0) { y0 = y; } else if (y > y1) { y1 = y; }
+    }
+    b.left = x0 >> 6;
+    b.top = (y1 + 63) >> 6;
+    b.w = ((x1 + 63) >> 6) - b.left;
+    b.h = b.top - (y0 >> 6);
+    if (b.w > most || b.h > most) { fail FontError; }
+    if (b.w <= 0 || b.h <= 0) { b.w = 0; b.h = 0; return b; }
+    int mul = ft_overlap ? 4 : 1;
+    ras_w = b.w * mul; ras_h = b.h * mul;
+    int cells = 1 + (ras_w + 1) * ras_h;
+    if (cells > RAS_CELLS || b.w * b.h > len(glyph_pixels)) { fail FontError; }
+    for (int i = 0; i < cells; i++) { try ras_cover[i] = 0; try ras_area[i] = 0; }
+    try ras_trace(-(b.left * 64), -((b.top - b.h) * 64), mul);
+    if (mul == 1) {
+        for (int y = 0; y < b.h; y++) {
+            int at = 1 + y * (ras_w + 1);
+            int to = (b.h - 1 - y) * b.w;
+            int cover = try ras_cover[at] * 512;
+            for (int x = 0; x < b.w; x++) {
+                at++;
+                cover += try ras_cover[at] * 512;
+                try glyph_pixels[to + x] = (byte)try ras_coverage(cover - try ras_area[at]);
+            }
+        }
+        return b;
+    }
+    for (int i = 0; i < b.w * b.h; i++) { try glyph_pixels[i] = 0; }
+    for (int y = 0; y < ras_h; y++) {
+        int at = 1 + y * (ras_w + 1);
+        int to = (b.h - 1 - y / 4) * b.w;
+        int cover = try ras_cover[at] * 512;
+        for (int x = 0; x < ras_w; x++) {
+            at++;
+            cover += try ras_cover[at] * 512;
+            int sum = try glyph_pixels[to + x / 4] + ((try ras_coverage(cover - try ras_area[at]) + 8) >> 4);
+            try glyph_pixels[to + x / 4] = (byte)(sum - (sum >> 8));
+        }
+    }
+    return b;
+}

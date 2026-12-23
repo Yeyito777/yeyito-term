@@ -1,5 +1,7 @@
 // TEXT. Fonts: from a font's name and size to pixels. Knows nothing of the
-// rest of st. STUB.
+// rest of st. The other files of this directory do the work: file.cbang reads,
+// sfnt.cbang finds glyphs, glyf.cbang and hint.cbang make outlines,
+// raster.cbang fills them.
 
 // A font at one size, in its four styles, with the fonts that stand in for
 // what it lacks.
@@ -7,36 +9,191 @@ const int FONT_REGULAR = 0;
 const int FONT_ITALIC = 1;
 const int FONT_BOLD = 2;
 const int FONT_BOLDITALIC = 3;
+const int FONT_EMOJI = 4;               // added to a style: a picture is preferred (macOS only)
+
+// The look of a font. The C st draws the cells with FreeType's plain settings
+// and everything else, and measures the cells, with those of Xft.
+struct Font {
+    bool open;
+    bool cells;                         // the look of the cells
+    double px; double scale;
+    int size;                           // px * scale in 26.6 pixels; whole pixels for the cells
+    int face[4];                        // by style: its face, -1 when not looked for yet, -2 when there is none
+    byte family[128]; int family_len;
+}
+Font fonts[*];
+
+struct FontPattern { byte family[128]; int family_len; double px; bool cells; }
+// "JetBrains Mono:pixelsize=14:...", as fontconfig reads it, or a path.
+FontPattern font_pattern(const byte[] s, int n) {
+    FontPattern p;
+    int i = 0;
+    while (i < n && try s[i] != ':') { i++; }
+    p.family_len = try sput(p.family, 0, s, 0, i);
+    while (i < n) {
+        i++;
+        int at = i;
+        while (i < n && try s[i] != ':') { i++; }
+        if (try sis(s, at, i - at, "st=cells")) { p.cells = true; }
+        if (try sbegins(s, at, i - at, "pixelsize=")) { p.px = try font_number(s, at + 10, i); }
+        if (try sbegins(s, at, i - at, "size=")) { p.px = try font_number(s, at + 5, i) * 96.0d / 72.0d; }
+    }
+    return p;
+}
+double font_number(const byte[] s, int at, int end) {
+    double v = 0.0d; double unit = 0.0d;
+    for (; at < end; at++) {
+        int c = try s[at];
+        if (c == '.' && unit == 0.0d) { unit = 1.0d; continue; }
+        if (c < '0' || c > '9') { break; }
+        if (unit == 0.0d) { v = v * 10.0d + (double)(c - '0'); }
+        else { unit = unit / 10.0d; v += (double)(c - '0') * unit; }
+    }
+    return v;
+}
 
 // Open one by fontconfig-like name ("JetBrains Mono:pixelsize=14:...", or a
 // path); px > 0 overrides the size in it. scale: real pixels in a point.
+// ":st=cells" in the name gives the look of the cells.
 // Fails with FontError if there is none.
-error FontError;
-int font_open(const byte[] pattern, int n, double px, double scale) { fail FontError; }
-void font_close(int font) { }
+int font_open(const byte[] pattern, int n, double px, double scale) {
+    FontPattern p = try font_pattern(pattern, n);
+    Font f;
+    f.open = true;
+    f.cells = p.cells;
+    f.px = px > 0.0d ? px : p.px > 0.0d ? p.px : 12.0d;
+    f.scale = scale > 0.0d ? scale : 1.0d;
+    double real = f.px * f.scale;
+    f.size = f.cells ? try imax(1, (int)(real + 0.5d)) * 64 : try imax(1, (int)(real * 64.0d));
+    copy(f.family, p.family);
+    f.family_len = p.family_len;
+    for (int i = 0; i < 4; i++) { try f.face[i] = -1; }
+    f.face[0] = try font_find(f.family, f.family_len, 0);
+    int slot = 0;
+    while (slot < len(fonts) && try fonts[slot].open) { slot++; }
+    if (slot == len(fonts)) { try push(fonts, f); } else { try fonts[slot] = f; }
+    return slot + 1;
+}
+void font_close(int font) { if (font > 0 && font <= len(fonts)) { try fonts[font - 1].open = false; } }
 
-// height: from one line to the next. width: a cell's, as st measures it (the
-// mean advance of the printable ASCII characters, rounded up as there).
-// Fractions are kept: who draws rounds.
+// A family's face in a style, by where fonts are usually kept.
+int font_find(const byte[] family, int n, int style) {
+    if (n > 0 && try family[0] == '/') {
+        if (style != 0) { fail FontError; }
+        return try font_face(try font_file(family, 0, n), 0);
+    }
+    byte path[512];
+    for (int dir = 0; dir < 6; dir++) {
+        int at = 0;
+        switch (dir) {
+            case 0: at = try sputs(path, 0, "/usr/share/fonts/TTF/");
+            case 1: at = try sputs(path, 0, "~/.local/share/fonts/");
+            case 2: at = try sputs(path, 0, "/usr/share/fonts/truetype/jetbrains-mono/");
+            case 3: at = try sputs(path, 0, "/usr/share/fonts/Adwaita/");
+            case 4: at = try sputs(path, 0, "/usr/local/share/fonts/");
+            default: at = try sputs(path, 0, "~/.fonts/");
+        }
+        for (int i = 0; i < n; i++) { if (try family[i] != ' ' && at < 400) { try path[at] = try family[i]; at++; } }
+        switch (style) {
+            case 0: at = try sputs(path, at, "-Regular.ttf");
+            case 1: at = try sputs(path, at, "-Italic.ttf");
+            case 2: at = try sputs(path, at, "-Bold.ttf");
+            default: at = try sputs(path, at, "-BoldItalic.ttf");
+        }
+        int file = font_file(path, 0, at) catch -1;
+        if (file >= 0) { return try font_face(file, 0); }
+    }
+    fail FontError;
+}
+
+// The face for a style; the regular one when the family has none like it.
+int font_style_face(int f, int style) {
+    style &= 3;
+    if (try fonts[f].face[style] == -1) { try fonts[f].face[style] = font_find(fonts[f].family, try fonts[f].family_len, style) catch -2; }
+    int face = try fonts[f].face[style];
+    return face >= 0 ? face : try fonts[f].face[0];
+}
+
+// height: from one line to the next. width: a cell's, as st measures it.
+// All in real pixels; where fractions are kept (macOS), who draws rounds.
 struct FontMetrics { double px; double ascent; double descent; double height; double width; double underline; double underline_thick; double strike; }
-FontMetrics font_metrics(int font) { FontMetrics m; return m; }
+FontMetrics font_metrics(int font) {
+    FontMetrics m;
+    Font f = try fonts[font - 1];
+    FontFace a = try font_faces[f.face[0]];
+    int scale = try ft_divfix(f.size, a.upem);
+    m.px = f.px;
+    m.ascent = (double)(try ft_ceil(try ft_mulfix(a.ascent, scale)) >> 6);
+    m.descent = -(double)(try ft_mulfix(a.descent, scale) >> 6);
+    m.height = m.ascent + m.descent;
+    // The mean advance of the printable ASCII characters, rounded up.
+    int sum = 0;
+    for (int c = ' '; c <= '~'; c++) { sum += (int)try font_advance(font, FONT_REGULAR, c); }
+    m.width = (double)((sum + 94) / 95);
+    m.underline = -(double)try ft_mulfix(a.underline, scale) / 64.0d;
+    m.underline_thick = (double)try ft_mulfix(a.underline_thick, scale) / 64.0d;
+    m.strike = (double)try ft_mulfix(a.strike, scale) / 64.0d;
+    return m;
+}
 
 // Whether the font itself, or one standing in for it, has the character.
 // FONT_LATER: not known yet, ask again once font_version() changes.
 const int FONT_NONE = 0;
 const int FONT_HAS = 1;
 const int FONT_LATER = 2;
-int font_has(int font, int style, int rune) { return FONT_NONE; }
+int font_has(int font, int style, int rune) {
+    return try font_glyph_of(try font_style_face(font - 1, style), rune) != 0 ? FONT_HAS : FONT_NONE;
+}
 int font_version() { return 0; }
 void font_tick() { }                            // every tick: looks for stand-ins beside the drawing
 
-// Draw a character into glyph_pixels: w * h bytes of coverage, or w * h * 4 of
-// red, green, blue, alpha (premultiplied) when it is a colour picture.
+// Draw a character into glyph_pixels: w * h bytes of coverage as FreeType
+// gives it, or w * h * 4 of red, green, blue, alpha (premultiplied) when it is
+// a colour picture, which is the font's own and not scaled.
 // left, top: from the pen on the baseline to the picture's top left, y up.
-// fit: the pixels a picture font's glyph is to be scaled into, 0 for none.
 struct GlyphBitmap { int state; int w; int h; int left; int top; double advance; bool color; bool fallback; }
 byte glyph_pixels[4194304];
-GlyphBitmap font_glyph(int font, int style, int rune, int fit_w, int fit_h) { GlyphBitmap b; return b; }
+GlyphBitmap font_glyph(int font, int style, int rune, int fit_w, int fit_h) {
+    int f = font - 1;
+    int face = try font_style_face(f, style);
+    int size = try fonts[f].size;
+    bool light = !try fonts[f].cells;
+    GlyphBitmap b;
+    b = font_draw(face, try font_glyph_of(face, rune), size, light) catch {
+        // As the C: a glyph that cannot be loaded is shown as U+FFFD.
+        face = try fonts[f].face[0];
+        b = try font_draw(face, try font_glyph_of(face, 0xFFFD), size, light);
+    }
+    b.state = try font_glyph_of(face, rune) != 0 ? FONT_HAS : FONT_NONE;
+    return b;
+}
+
+// A glyph of a face, size in 26.6 pixels. light: in the look of Xft.
+GlyphBitmap font_draw(int face, int glyph, int size, bool light) {
+    GlyphBitmap b;
+    int ppem = (size + 32) >> 6;
+    try font_outline(face, glyph, size);
+    RasBox r = try ras_draw(10 * ppem);
+    b.w = r.w; b.h = r.h; b.left = r.left; b.top = r.top;
+    b.advance = (double)(try ft_round(glyf_pen.x2 - glyf_pen.x1) >> 6);
+    return b;
+}
+void font_outline(int face, int glyph, int size) {
+    ft_np = 0; ft_nc = 0; ft_overlap = false; ft_evenodd = false;
+    if (try font_faces[face].kind != FACE_TRUETYPE) { fail FontError; }
+    glyf_face = face;
+    glyf_scale = try ft_divfix(size, try font_faces[face].upem);
+    glyf_hint = try font_faces[face].hinted;
+    if (glyf_hint) { glyf_hint = try hint_ready(face, (size + 32) >> 6, glyf_scale); }
+    try glyf_add(glyph);
+    if (glyf_pen.x1 != 0) { for (int i = 0; i < ft_np; i++) { try ft_x[i] -= glyf_pen.x1; } }
+}
 
 // The advance alone, for measuring lines of text.
-double font_advance(int font, int style, int rune) { return 0.0d; }
+double font_advance(int font, int style, int rune) {
+    int face = try font_style_face(font - 1, style);
+    int scale = try ft_divfix(try fonts[font - 1].size, try font_faces[face].upem);
+    int w = try ft_round(try ft_mulfix(try font_width(face, try font_glyph_of(face, rune)).advance, scale)) >> 6;
+    if (try font_faces[face].fixed) { w = try imin(w, try ft_round(try ft_mulfix(try font_faces[face].max_advance, scale)) >> 6); }
+    return (double)w;
+}

@@ -1,0 +1,84 @@
+// TEXT. The fixed-point arithmetic of FreeType, rounded as it rounds: 16.16
+// for scales, 26.6 for places, 2.14 for directions.
+
+int ft_mulfix(int a, int b) {
+    long ab = (long)a * (long)b;
+    return (int)((ab + 32768L + (ab >> 63)) >> 16);
+}
+
+int ft_divfix(int a, int b) {
+    long p = abs((long)a); long q = abs((long)b);
+    long r = q > 0L ? ((p << 16) + (q >> 1)) / q catch 0L : 2147483647L;
+    return (int)((a < 0) != (b < 0) ? -r : r);
+}
+
+int ft_muldiv(int a, int b, int c) {
+    long p = abs((long)a) * abs((long)b); long q = abs((long)c);
+    long r = q > 0L ? (p + (q >> 1)) / q catch 0L : 2147483647L;
+    return (int)(((a < 0) != (b < 0)) != (c < 0) ? -r : r);
+}
+
+int ft_muldiv_noround(int a, int b, int c) {
+    long p = abs((long)a) * abs((long)b); long q = abs((long)c);
+    long r = q > 0L ? p / q catch 0L : 2147483647L;
+    return (int)(((a < 0) != (b < 0)) != (c < 0) ? -r : r);
+}
+
+int ft_mulfix14(int a, int b) {
+    long ab = (long)a * (long)b;
+    return (int)((ab + 8192L + (ab >> 63)) >> 14);
+}
+
+int ft_dotfix14(int ax, int ay, int bx, int by) {
+    long c = (long)ax * (long)bx + (long)ay * (long)by;
+    return (int)((c + 8192L + (c >> 63)) >> 14);
+}
+
+int ft_round(int v) { return (v + 32) & -64; }
+int ft_ceil(int v) { return (v + 63) & -64; }
+
+// The highest bit set in v, taken as unsigned.
+int ft_msb(int v) {
+    int n = 0;
+    for (int s = 16; s > 0; s >>= 1) { if (((v >> s) & (int)((1L << s) - 1L)) != 0) { v = (v >> s) & (int)((1L << s) - 1L); n += s; } }
+    return n;
+}
+
+// A direction of length one (16.16), as FT_Vector_NormLen finds it.
+struct FtVector { int x; int y; }
+FtVector ft_normalize(int vx, int vy) {
+    FtVector r;
+    if (vx == 0 && vy == 0) { return r; }
+    if (vx == 0) { r.y = vy > 0 ? 65536 : -65536; return r; }
+    if (vy == 0) { r.x = vx > 0 ? 65536 : -65536; return r; }
+    long x = abs((long)vx); long y = abs((long)vy);
+    long l = x > y ? x + (y >> 1) : y + (x >> 1);
+    int shift = 31 - ft_msb((int)l) catch 0;
+    shift -= 15 + (l >= (2863311530L >> shift) ? 1 : 0);
+    if (shift > 0) {
+        x <<= shift; y <<= shift;
+        l = x > y ? x + (y >> 1) : y + (x >> 1);
+    } else { x >>= -shift; y >>= -shift; l >>= -shift; }
+    int b = 65536 - (int)l;
+    int px = (int)x; int py = (int)y;
+    int u = 0; int v = 0;
+    for (int i = 0; i < 32; i++) {
+        u = px + (px * b >> 16);
+        v = py + (py * b >> 16);
+        int z = -(u * u + v * v) / 512;
+        z = z * ((65536 + b) >> 8) / 65536;
+        b += z;
+        if (z <= 0) { break; }
+    }
+    r.x = vx < 0 ? -u : u;
+    r.y = vy < 0 ? -v : v;
+    return r;
+}
+
+// The length of (x, y), rounded as FT_Vector_Length does.
+int ft_hypot(int x, int y) {
+    if (x == 0) { return abs(y); }
+    if (y == 0) { return abs(x); }
+    double l = sqrt((double)x * (double)x + (double)y * (double)y);
+    return (int)(l + 0.5d);
+}

@@ -1,0 +1,196 @@
+// TEXT. Outlines of TrueType fonts (the glyf table): simple ones and those put
+// together from others. Follows FreeType's ttgload.c.
+
+// The points a glyph's pen begins and ends at, moved along with the outline by
+// the hinter (FreeType's pp1 to pp4), and what else is known of the glyph
+// being loaded.
+struct GlyfPen { int x1; int x2; int x3; int y3; int x4; int y4; }
+GlyfPen glyf_pen;
+int glyf_face;
+int glyf_scale;                     // font units to 26.6 pixels, 16.16
+bool glyf_hint;
+
+const int GLYF_WORDS = 1;
+const int GLYF_XY = 2;
+const int GLYF_ROUND = 4;
+const int GLYF_SCALE = 8;
+const int GLYF_MORE = 32;
+const int GLYF_XYSCALE = 64;
+const int GLYF_2X2 = 128;
+const int GLYF_PROGRAM = 256;
+const int GLYF_ITS_WIDTH = 512;
+const int GLYF_OVERLAP = 1024;
+const int GLYF_SCALED_OFFSET = 2048;
+
+struct GlyfPlace { int at; int size; }
+GlyfPlace glyf_place(int glyph) {
+    GlyfPlace p;
+    int f = try font_faces[glyf_face].file;
+    int at = try font_faces[glyf_face].loca.at; int size = try font_faces[glyf_face].loca.size;
+    int all = try font_faces[glyf_face].glyf.size;
+    int a = 0; int b = 0;
+    if (try font_faces[glyf_face].long_loca) {
+        if (glyph * 4 + 4 > size) { return p; }
+        a = try font_u32(f, at + glyph * 4);
+        b = glyph * 4 + 8 <= size ? try font_u32(f, at + glyph * 4 + 4) : a;
+    } else {
+        if (glyph * 2 + 2 > size) { return p; }
+        a = try font_u16(f, at + glyph * 2) * 2;
+        b = glyph * 2 + 4 <= size ? try font_u16(f, at + glyph * 2 + 2) * 2 : a;
+    }
+    if (a < 0 || a > all) { return p; }
+    if (b < 0 || b > all) { if (glyph != try font_faces[glyf_face].glyphs - 1) { return p; } b = all; }
+    p.size = b >= a ? b - a : all - a;
+    p.at = try font_faces[glyf_face].glyf.at + a;
+    return p;
+}
+
+// Load a glyph with its parts after the points there are; ft_x and the others
+// then hold its outline, scaled and hinted.
+depth(16) void glyf_add(int glyph) {
+    int f = try font_faces[glyf_face].file;
+    if (glyph < 0 || glyph >= try font_faces[glyf_face].glyphs) { fail FontError; }
+    GlyfPlace p = try glyf_place(glyph);
+    GlyphWidth w = try font_width(glyf_face, glyph);
+    int contours = p.size > 0 ? try font_s16(f, p.at) : 0;
+    int xmin = 0; int ymax = 0;
+    if (contours != 0) { xmin = try font_s16(f, p.at + 2); ymax = try font_s16(f, p.at + 8); }
+    int scale = glyf_scale;
+    glyf_pen.x1 = try ft_mulfix(xmin - w.bearing, scale);
+    glyf_pen.x2 = try ft_mulfix(xmin - w.bearing + w.advance, scale);
+    glyf_pen.x3 = try ft_mulfix(w.advance / 2, scale);
+    glyf_pen.x4 = glyf_pen.x3;
+    glyf_pen.y3 = try ft_mulfix(try font_faces[glyf_face].typo_ascent, scale);
+    glyf_pen.y4 = try ft_mulfix(try font_faces[glyf_face].typo_ascent - abs(try font_faces[glyf_face].typo_ascent - try font_faces[glyf_face].typo_descent), scale);
+    if (contours == 0) { return; }
+    if (contours > 0) { try glyf_simple(p.at + 10, contours, w.advance, xmin - w.bearing); return; }
+
+    int start = ft_np; int start_contour = ft_nc;
+    int at = p.at + 10;
+    int flags = GLYF_MORE;
+    bool overlap = false; bool first = true;
+    GlyfPen mine = glyf_pen;
+    while ((flags & GLYF_MORE) != 0) {
+        flags = try font_u16(f, at);
+        int part = try font_u16(f, at + 2);
+        at += 4;
+        if (first) { overlap = (flags & GLYF_OVERLAP) != 0; first = false; }
+        int a1 = 0; int a2 = 0;
+        if ((flags & GLYF_WORDS) != 0) {
+            a1 = try font_u16(f, at); a2 = try font_u16(f, at + 2);
+            if ((flags & GLYF_XY) != 0) { a1 = (a1 << 16) >> 16; a2 = (a2 << 16) >> 16; }
+            at += 4;
+        } else {
+            a1 = try font_u8(f, at); a2 = try font_u8(f, at + 1);
+            if ((flags & GLYF_XY) != 0) { a1 = (a1 << 24) >> 24; a2 = (a2 << 24) >> 24; }
+            at += 2;
+        }
+        int xx = 65536; int yy = 65536; int xy = 0; int yx = 0;
+        if ((flags & GLYF_SCALE) != 0) { xx = try font_s16(f, at) * 4; yy = xx; at += 2; }
+        else if ((flags & GLYF_XYSCALE) != 0) { xx = try font_s16(f, at) * 4; yy = try font_s16(f, at + 2) * 4; at += 4; }
+        else if ((flags & GLYF_2X2) != 0) {
+            xx = try font_s16(f, at) * 4; yx = try font_s16(f, at + 2) * 4;
+            xy = try font_s16(f, at + 4) * 4; yy = try font_s16(f, at + 6) * 4;
+            at += 8;
+        }
+        int base = ft_np;
+        try glyf_add(part);
+        if ((flags & GLYF_ITS_WIDTH) != 0) { mine = glyf_pen; } else { glyf_pen = mine; }
+        if (ft_np == base) { continue; }
+        bool turned = (flags & (GLYF_SCALE | GLYF_XYSCALE | GLYF_2X2)) != 0;
+        if (turned) {
+            for (int i = base; i < ft_np; i++) {
+                int x = try ft_x[i]; int y = try ft_y[i];
+                try ft_x[i] = try ft_mulfix(x, xx) + try ft_mulfix(y, xy);
+                try ft_y[i] = try ft_mulfix(x, yx) + try ft_mulfix(y, yy);
+            }
+        }
+        int dx = a1; int dy = a2;
+        if ((flags & GLYF_XY) == 0) {                       // point a2 of the part goes onto point a1 of those before
+            int k = start + a1; int l = base + a2;
+            if (k >= base || l >= ft_np) { fail FontError; }
+            dx = try ft_x[k] - try ft_x[l];
+            dy = try ft_y[k] - try ft_y[l];
+        } else if (dx != 0 || dy != 0) {
+            if (turned && (flags & GLYF_SCALED_OFFSET) != 0) {
+                dx = try ft_mulfix(dx, try ft_hypot(xx, xy));
+                dy = try ft_mulfix(dy, try ft_hypot(yy, yx));
+            }
+            dx = try ft_mulfix(dx, scale);
+            dy = try ft_mulfix(dy, scale);
+            if ((flags & GLYF_ROUND) != 0 && glyf_hint) {
+                if (hint_compat == 0) { dx = try ft_round(dx); }
+                dy = try ft_round(dy);
+            }
+        }
+        if (dx != 0 || dy != 0) {
+            for (int i = base; i < ft_np; i++) { try ft_x[i] += dx; try ft_y[i] += dy; }
+        }
+    }
+    if (glyf_hint && (flags & GLYF_PROGRAM) != 0 && ft_np > start) {
+        int n = try font_u16(f, at);
+        if (n > 0) { try glyf_run(start, start_contour, at + 2, n, true); }
+    }
+    if (overlap) { ft_overlap = true; }
+}
+
+void glyf_simple(int at, int contours, int advance, int origin) {
+    int f = try font_faces[glyf_face].file;
+    int base = ft_np; int base_contour = ft_nc;
+    if (base_contour + contours > len(ft_contour)) { fail FontError; }
+    int last = -1;
+    for (int i = 0; i < contours; i++) {
+        int end = try font_u16(f, at);
+        if (end <= last) { fail FontError; }
+        last = end;
+        try ft_contour[base_contour + i] = base + end;
+        at += 2;
+    }
+    int n = last + 1;
+    if (base + n + 4 > FT_POINTS) { fail FontError; }
+    int program = at + 2; int program_len = try font_u16(f, at);
+    at = program + program_len;
+    int i = 0;
+    while (i < n) {
+        int c = try font_u8(f, at);
+        at++;
+        try ft_tag[base + i] = (byte)c;
+        i++;
+        if ((c & 8) != 0) {
+            int more = try font_u8(f, at);
+            at++;
+            if (i + more > n) { fail FontError; }
+            for (; more > 0; more--) { try ft_tag[base + i] = (byte)c; i++; }
+        }
+    }
+    if ((try ft_tag[base] & 64) != 0) { ft_overlap = true; }
+    int v = 0;
+    for (i = 0; i < n; i++) {
+        int c = try ft_tag[base + i];
+        if ((c & 2) != 0) { int d = try font_u8(f, at); at++; v += (c & 16) != 0 ? d : -d; }
+        else if ((c & 16) == 0) { v += try font_s16(f, at); at += 2; }
+        try ft_ux[base + i] = v;
+    }
+    v = 0;
+    for (i = 0; i < n; i++) {
+        int c = try ft_tag[base + i];
+        if ((c & 4) != 0) { int d = try font_u8(f, at); at++; v += (c & 32) != 0 ? d : -d; }
+        else if ((c & 32) == 0) { v += try font_s16(f, at); at += 2; }
+        try ft_uy[base + i] = v;
+        try ft_tag[base + i] = (byte)(c & 1);
+    }
+    for (i = base; i < base + n; i++) {
+        try ft_x[i] = try ft_mulfix(try ft_ux[i], glyf_scale);
+        try ft_y[i] = try ft_mulfix(try ft_uy[i], glyf_scale);
+    }
+    ft_np = base + n;
+    ft_nc = base_contour + contours;
+    if (!glyf_hint) { return; }
+    // The pen's points in font units, for programs that measure from them.
+    try ft_ux[ft_np] = origin; try ft_uy[ft_np] = 0;
+    try ft_ux[ft_np + 1] = origin + advance; try ft_uy[ft_np + 1] = 0;
+    int top = try font_faces[glyf_face].typo_ascent;
+    try ft_ux[ft_np + 2] = advance / 2; try ft_uy[ft_np + 2] = top;
+    try ft_ux[ft_np + 3] = advance / 2; try ft_uy[ft_np + 3] = top - abs(top - try font_faces[glyf_face].typo_descent);
+    try glyf_run(base, base_contour, program, program_len, false);
+}

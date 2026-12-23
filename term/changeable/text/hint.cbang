@@ -1,0 +1,872 @@
+// TEXT. The programs in TrueType fonts that fit outlines to pixels, run as
+// FreeType's interpreter (ttinterp.c, version 40) runs them for greyscale
+// text. That version keeps the shapes' widths: until a program asks
+// otherwise, nothing moves sideways, and nothing at all once both IUP
+// instructions have been seen ("backward compatibility").
+
+int hint_face; int hint_version; int hint_ppem;     // whose state the arrays hold; ppem 0: nobody's
+bool hint_broken;                                   // its fpgm or prep failed: no glyph of it can be hinted
+int hint_scale;
+
+byte hint_code[3][65536];           // fpgm, prep, and the glyph's program
+int hint_code_len[3];
+int hint_cvt[4096]; int hint_cvt_kept[4096]; int hint_cvt_n;
+int hint_store[8192]; int hint_store_kept[8192]; int hint_store_n;
+bool hint_cvt_dirty; bool hint_store_dirty;         // a glyph's program wrote to them: the kept ones return for the next
+int hint_stack[16384]; int hint_stack_n;
+int hint_fdef_range[4096]; int hint_fdef_start[4096]; int hint_fdef_end[4096];      // range -1: not defined
+int hint_idef_range[256]; int hint_idef_start[256]; int hint_idef_end[256];
+int hint_call_range[32]; int hint_call_ip[32]; int hint_call_count[32]; int hint_call_start[32]; int hint_call_end[32];
+int hint_calls;
+int hint_twilights;                 // how many twilight points there are
+
+int hint_top; int hint_newtop; int hint_args;
+int hint_range; int hint_ip; int hint_len; int hint_op;
+int hint_ini;                       // which of the three was started
+int hint_compat;                    // 4: backward compatibility; + 1, + 2: which IUP has been seen
+bool hint_composite;
+int hint_unit;                      // the scale from ft_ux to pixels: 1.0 in a composite, whose points are already scaled
+int hint_loops; int hint_jumps; int hint_most;
+
+struct HintState {
+    int rp0; int rp1; int rp2;
+    int px; int py; int fx; int fy; int dx; int dy;     // projection, freedom, dual projection
+    int loop = 1; int min_dist = 64; int cutin = 68; int single_cutin; int single_value;
+    int delta_base = 9; int delta_shift = 3;
+    bool flip = true;
+    int control;
+    int z0; int z1; int z2;                             // where the zones' points begin
+    int n0; int n1; int n2;                             // how many they have
+    int round;
+    int period; int phase; int threshold;
+}
+HintState hs;
+HintState hint_kept;                // as prep left it
+int hint_base; int hint_n; int hint_base_contour;       // the glyph's zone
+int hint_mx; int hint_my;           // how a move by one along the projection goes along freedom, 16.16
+int hint_movekind; int hint_projkind; int hint_dualkind;    // 0 along x, 1 along y, 2 neither
+bool hint_stop;                     // the program made a mistake: it ends here
+
+const int HINT_TOUCH_X = 8;
+const int HINT_TOUCH_Y = 16;
+
+const int HINT_TO_HALF = 0;
+const int HINT_TO_GRID = 1;
+const int HINT_TO_DOUBLE = 2;
+const int HINT_DOWN = 3;
+const int HINT_UP = 4;
+const int HINT_OFF = 5;
+const int HINT_SUPER = 6;
+const int HINT_SUPER45 = 7;
+
+int hint_rounded(int d) {
+    int v = d < 0 ? -d : d;
+    switch (hs.round) {
+        case HINT_TO_HALF: v = (v & -64) + 32;
+        case HINT_TO_GRID: v = (v + 32) & -64;
+        case HINT_TO_DOUBLE: v = (v + 16) & -32;
+        case HINT_DOWN: v = v & -64;
+        case HINT_UP: v = (v + 63) & -64;
+        case HINT_SUPER:
+            v = ((v + hs.threshold - hs.phase) & -hs.period) + hs.phase;
+            if (v < 0) { v = hs.phase; }
+        case HINT_SUPER45:
+            v = try ((v + hs.threshold - hs.phase) / hs.period) * hs.period + hs.phase;
+            if (v < 0) { v = hs.phase; }
+        default:
+    }
+    return d < 0 ? -v : v;
+}
+
+void hint_super(int grid, int how) {
+    int period = grid;
+    if ((how & 0xC0) == 0) { period = grid / 2; }
+    if ((how & 0xC0) == 0x80) { period = grid * 2; }
+    int phase = period * ((how & 0x30) >> 4) / 4;
+    int threshold = (how & 15) == 0 ? period - 1 : ((how & 15) - 4) * period / 8;
+    hs.period = period >> 8; hs.phase = phase >> 8; hs.threshold = threshold >> 8;
+}
+
+void hint_vectors() {
+    int along = (hs.px * hs.fx + hs.py * hs.fy + 0x2000) >> 14;
+    if (along >= 0x3FFE) { hint_mx = hs.fx * 4; hint_my = hs.fy * 4; }
+    else if (along > -0x400 && along < 0x400) { hint_mx = 0; hint_my = 0; }
+    else {
+        hint_mx = (int)try (((long)hs.fx * 65536L) / (long)along);
+        hint_my = (int)try (((long)hs.fy * 65536L) / (long)along);
+    }
+    hint_movekind = along >= 0x3FFE && hs.fx == 0x4000 ? 0 : along >= 0x3FFE && hs.fy == 0x4000 ? 1 : 2;
+    hint_projkind = hs.px == 0x4000 ? 0 : hs.py == 0x4000 ? 1 : 2;
+    hint_dualkind = hs.dx == 0x4000 ? 0 : hs.dy == 0x4000 ? 1 : 2;
+}
+
+int hint_proj(int x, int y) {
+    if (hint_projkind == 0) { return x; }
+    if (hint_projkind == 1) { return y; }
+    return try ft_dotfix14(x, y, hs.px, hs.py);
+}
+int hint_dual(int x, int y) {
+    if (hint_dualkind == 0) { return x; }
+    if (hint_dualkind == 1) { return y; }
+    return try ft_dotfix14(x, y, hs.dx, hs.dy);
+}
+// From point b to point a (places in the arrays), as they are now.
+int hint_between(int a, int b) { return try hint_proj(try ft_x[a] - try ft_x[b], try ft_y[a] - try ft_y[b]); }
+int hint_between_org(int a, int b) { return try hint_dual(try ft_ox[a] - try ft_ox[b], try ft_oy[a] - try ft_oy[b]); }
+// The same in the font's own units, scaled after.
+int hint_between_units(int a, int b) { return try hint_dual(try ft_ux[a] - try ft_ux[b], try ft_uy[a] - try ft_uy[b]); }
+
+void hint_move(int p, int by) {
+    if (hint_mx != 0) {
+        if (hint_compat == 0) { try ft_x[p] += hint_movekind == 0 ? by : try ft_mulfix(by, hint_mx); }
+        try ft_tag[p] |= HINT_TOUCH_X;
+    }
+    if (hint_my != 0) {
+        if (hint_compat != 7) { try ft_y[p] += hint_movekind == 1 ? by : try ft_mulfix(by, hint_my); }
+        try ft_tag[p] |= HINT_TOUCH_Y;
+    }
+}
+void hint_move_org(int p, int by) {
+    if (hint_mx != 0) { try ft_ox[p] += hint_movekind == 0 ? by : try ft_mulfix(by, hint_mx); }
+    if (hint_my != 0) { try ft_oy[p] += hint_movekind == 1 ? by : try ft_mulfix(by, hint_my); }
+}
+void hint_shift(int p, int dx, int dy, bool touch) {        // a point of zone 2
+    if (hs.fx != 0) {
+        if (hint_compat == 0) { try ft_x[p] += dx; }
+        if (touch) { try ft_tag[p] |= HINT_TOUCH_X; }
+    }
+    if (hs.fy != 0) {
+        if (hint_compat != 7) { try ft_y[p] += dy; }
+        if (touch) { try ft_tag[p] |= HINT_TOUCH_Y; }
+    }
+}
+
+bool hint_twilit(int zone) { return zone == FT_TWILIGHT; }
+
+// Go to the next instruction without doing this one.
+bool hint_skip() {
+    hint_ip += hint_len;
+    if (hint_ip >= try hint_code_len[hint_range]) { hint_stop = true; return false; }
+    hint_op = try hint_code[hint_range][hint_ip];
+    hint_len = 1;
+    if (hint_op == 0x40 || hint_op == 0x41) {
+        if (hint_ip + 1 >= try hint_code_len[hint_range]) { hint_stop = true; return false; }
+        hint_len = 2 + try hint_code[hint_range][hint_ip + 1] * (hint_op == 0x40 ? 1 : 2);
+    } else if (hint_op >= 0xB0 && hint_op <= 0xB7) { hint_len = hint_op - 0xB0 + 2; }
+    else if (hint_op >= 0xB8 && hint_op <= 0xBF) { hint_len = (hint_op - 0xB8) * 2 + 3; }
+    return true;
+}
+
+void hint_enter(int range, int start, int end, int count) {
+    if (hint_calls >= 32) { hint_stop = true; return; }
+    try hint_call_range[hint_calls] = hint_range;
+    try hint_call_ip[hint_calls] = hint_ip + 1;
+    try hint_call_count[hint_calls] = count;
+    try hint_call_start[hint_calls] = start;
+    try hint_call_end[hint_calls] = end;
+    hint_calls++;
+    hint_range = range; hint_ip = start; hint_len = 0;
+}
+
+void hint_jump(int by) {
+    if (by == 0 && hint_args == 0) { hint_stop = true; return; }
+    hint_ip += by;
+    if (hint_ip < 0 || (hint_calls > 0 && hint_ip > try hint_call_end[hint_calls - 1])) { hint_stop = true; return; }
+    hint_len = 0;
+    if (by < 0) { hint_jumps++; if (hint_jumps > hint_most) { hint_stop = true; } }
+}
+
+// Instructions for as many points as SLOOP said find their numbers on the
+// stack; false if there are not that many.
+bool hint_take(int n) {
+    if (hint_newtop < n) { hs.loop = 1; return false; }
+    hint_newtop -= n;
+    return true;
+}
+
+// The direction of the line between two points, or across it.
+FtVector hint_line(int ax, int ay, bool across) {
+    if (ax == 0 && ay == 0) { ax = 0x4000; across = false; }
+    if (across) { int c = ay; ay = ax; ax = -c; }
+    FtVector v = try ft_normalize(ax, ay);
+    v.x = v.x / 4; v.y = v.y / 4;
+    return v;
+}
+
+struct HintPush { bool ok; int x; int y; int point; }
+// How far the reference point has moved: SHP, SHC, SHZ.
+HintPush hint_pushed() {
+    HintPush r;
+    int zone = (hint_op & 1) != 0 ? hs.z0 : hs.z1;
+    int n = (hint_op & 1) != 0 ? hs.n0 : hs.n1;
+    int p = (hint_op & 1) != 0 ? hs.rp1 : hs.rp2;
+    if (p >= n) { return r; }
+    r.point = zone + p;
+    int d = try hint_proj(try ft_x[r.point] - try ft_ox[r.point], try ft_y[r.point] - try ft_oy[r.point]);
+    r.x = try ft_mulfix(d, hint_mx);
+    r.y = try ft_mulfix(d, hint_my);
+    r.ok = true;
+    return r;
+}
+
+void hint_mdrp(int point) {
+    int p = hs.z1 + point; int r = hs.z0 + hs.rp0;
+    if (point < hs.n1 && hs.rp0 < hs.n0) {
+        int org = 0;
+        if (try hint_twilit(hs.z0) || try hint_twilit(hs.z1)) { org = try hint_between_org(p, r); }
+        else { org = try ft_mulfix(try hint_between_units(p, r), hint_unit); }
+        if (hs.single_cutin > 0 && org < hs.single_value + hs.single_cutin && org > hs.single_value - hs.single_cutin) {
+            org = org >= 0 ? hs.single_value : -hs.single_value;
+        }
+        int d = (hint_op & 4) != 0 ? try hint_rounded(org) : org;
+        if ((hint_op & 8) != 0) {
+            if (org >= 0) { if (d < hs.min_dist) { d = hs.min_dist; } }
+            else if (d > -hs.min_dist) { d = -hs.min_dist; }
+        }
+        try hint_move(p, d - try hint_between(p, r));
+    }
+    hs.rp1 = hs.rp0; hs.rp2 = point;
+    if ((hint_op & 16) != 0) { hs.rp0 = point; }
+}
+
+void hint_mirp(int point, int entry) {
+    int p = hs.z1 + point; int r = hs.z0 + hs.rp0;
+    if (point < hs.n1 && entry >= -1 && entry < hint_cvt_n && hs.rp0 < hs.n0) {
+        int want = entry < 0 ? 0 : try hint_cvt[entry];
+        if (abs(want - hs.single_value) < hs.single_cutin) { want = want >= 0 ? hs.single_value : -hs.single_value; }
+        if (try hint_twilit(hs.z1)) {
+            try ft_ox[p] = try ft_ox[r] + try ft_mulfix14(want, hs.fx);
+            try ft_oy[p] = try ft_oy[r] + try ft_mulfix14(want, hs.fy);
+            try ft_x[p] = ft_ox[p]; try ft_y[p] = ft_oy[p];
+        }
+        int org = try hint_between_org(p, r);
+        int now = try hint_between(p, r);
+        if (hs.flip && (org ^ want) < 0) { want = -want; }
+        int d = want;
+        if ((hint_op & 4) != 0) {
+            if (hs.z0 == hs.z1 && abs(want - org) > hs.cutin) { want = org; }
+            d = try hint_rounded(want);
+        }
+        if ((hint_op & 8) != 0) {
+            if (org >= 0) { if (d < hs.min_dist) { d = hs.min_dist; } }
+            else if (d > -hs.min_dist) { d = -hs.min_dist; }
+        }
+        try hint_move(p, d - now);
+    }
+    hs.rp1 = hs.rp0; hs.rp2 = point;
+    if ((hint_op & 16) != 0) { hs.rp0 = point; }
+}
+
+void hint_miap(int point, int entry) {
+    if (point < hs.n0 && entry >= 0 && entry < hint_cvt_n) {
+        int p = hs.z0 + point;
+        int d = try hint_cvt[entry];
+        if (try hint_twilit(hs.z0)) {
+            try ft_ox[p] = try ft_mulfix14(d, hs.fx);
+            try ft_oy[p] = try ft_mulfix14(d, hs.fy);
+            try ft_x[p] = ft_ox[p]; try ft_y[p] = ft_oy[p];
+        }
+        int now = try hint_proj(try ft_x[p], try ft_y[p]);
+        if ((hint_op & 1) != 0) {
+            if (abs(d - now) > hs.cutin) { d = now; }
+            d = try hint_rounded(d);
+        }
+        try hint_move(p, d - now);
+    }
+    hs.rp0 = point; hs.rp1 = point;
+}
+
+void hint_ip_points() {
+    int n = hs.loop;
+    if (!try hint_take(n)) { return; }
+    hs.loop = 1;
+    if (hs.rp1 >= hs.n0) { return; }
+    bool twilight = try hint_twilit(hs.z0) || try hint_twilit(hs.z1) || try hint_twilit(hs.z2);
+    int base = hs.z0 + hs.rp1;
+    int was = 0; int is_now = 0;
+    if (hs.rp2 < hs.n1) {
+        int o = hs.z1 + hs.rp2;
+        was = twilight ? try hint_between_org(o, base) : try hint_between_units(o, base);
+        is_now = try hint_between(o, base);
+    }
+    int a = hint_args;
+    for (; n > 0; n--) {
+        a--;
+        int point = try hint_stack[a];
+        if (point < 0 || point >= hs.n2) { continue; }
+        int p = hs.z2 + point;
+        int org = twilight ? try hint_between_org(p, base) : try hint_between_units(p, base);
+        int now = try hint_between(p, base);
+        int want = org;
+        if (org != 0 && was != 0) { want = try ft_muldiv(org, is_now, was); }
+        try hint_move(p, want - now);
+    }
+}
+
+void hint_isect(int a) {
+    int point = try hint_stack[a] & 0xFFFF;
+    int a0 = try hint_stack[a + 1] & 0xFFFF; int a1 = try hint_stack[a + 2] & 0xFFFF;
+    int b0 = try hint_stack[a + 3] & 0xFFFF; int b1 = try hint_stack[a + 4] & 0xFFFF;
+    if (b0 >= hs.n0 || b1 >= hs.n0 || a0 >= hs.n1 || a1 >= hs.n1 || point >= hs.n2) { return; }
+    a0 += hs.z1; a1 += hs.z1; b0 += hs.z0; b1 += hs.z0;
+    int p = hs.z2 + point;
+    int dbx = try ft_x[b1] - try ft_x[b0]; int dby = try ft_y[b1] - try ft_y[b0];
+    int dax = try ft_x[a1] - try ft_x[a0]; int day = try ft_y[a1] - try ft_y[a0];
+    int dx = try ft_x[b0] - try ft_x[a0]; int dy = try ft_y[b0] - try ft_y[a0];
+    int disc = try ft_muldiv(dax, -dby, 64) + try ft_muldiv(day, dbx, 64);
+    int dot = try ft_muldiv(dax, dbx, 64) + try ft_muldiv(day, dby, 64);
+    if (19L * abs((long)disc) > abs((long)dot)) {
+        int v = try ft_muldiv(dx, -dby, 64) + try ft_muldiv(dy, dbx, 64);
+        try ft_x[p] = ft_x[a0] + try ft_muldiv(v, dax, disc);
+        try ft_y[p] = ft_y[a0] + try ft_muldiv(v, day, disc);
+    } else {
+        try ft_x[p] = (ft_x[a0] + ft_x[a1] + ft_x[b0] + ft_x[b1]) / 4;
+        try ft_y[p] = (ft_y[a0] + ft_y[a1] + ft_y[b0] + ft_y[b1]) / 4;
+    }
+    try ft_tag[p] |= HINT_TOUCH_X + HINT_TOUCH_Y;
+}
+
+// Points p1..p2 that no instruction touched go along with the touched r1 and r2.
+void hint_interpolate(int[] cur, const int[] org, const int[] units, int p1, int p2, int r1, int r2) {
+    if (p1 > p2) { return; }
+    int u1 = try units[r1]; int u2 = try units[r2];
+    if (u1 > u2) { int t = u1; u1 = u2; u2 = t; t = r1; r1 = r2; r2 = t; }
+    int o1 = try org[r1]; int o2 = try org[r2];
+    int c1 = try cur[r1]; int c2 = try cur[r2];
+    int d1 = c1 - o1; int d2 = c2 - o2;
+    bool flat = c1 == c2 || u1 == u2;
+    int scale = flat ? 0 : try ft_divfix(c2 - c1, u2 - u1);
+    for (int i = p1; i <= p2; i++) {
+        int x = try org[i];
+        if (x <= o1) { x += d1; }
+        else if (x >= o2) { x += d2; }
+        else if (flat) { x = c1; }
+        else { x = c1 + try ft_mulfix(try units[i] - u1, scale); }
+        try cur[i] = x;
+    }
+}
+
+void hint_iup(int[] cur, const int[] org, const int[] units, int mask) {
+    int point = hint_base;
+    int most = hint_base + hint_n - 1;
+    for (int c = hint_base_contour; c < ft_nc; c++) {
+        int end = try imin(try ft_contour[c], most);
+        int first = point;
+        while (point <= end && (try ft_tag[point] & mask) == 0) { point++; }
+        if (point > end) { continue; }
+        int touched = point; int at = point;
+        point++;
+        while (point <= end) {
+            if ((try ft_tag[point] & mask) != 0) {
+                try hint_interpolate(cur, org, units, at + 1, point - 1, at, point);
+                at = point;
+            }
+            point++;
+        }
+        if (at == touched) {
+            int d = try cur[at] - try org[at];
+            if (d != 0) { for (int i = first; i <= end; i++) { if (i != at) { try cur[i] += d; } } }
+        } else {
+            try hint_interpolate(cur, org, units, at + 1, end, at, touched);
+            if (touched > hint_base) { try hint_interpolate(cur, org, units, first, touched - 1, at, touched); }
+        }
+    }
+}
+
+// DELTAP and DELTAC: exceptions for single sizes.
+void hint_delta(int pairs, int past, bool cvt) {
+    if (pairs < 0 || pairs > hint_newtop / 2) { pairs = hint_newtop / 2; }
+    hint_newtop -= 2 * pairs;
+    int size = hint_ppem - hs.delta_base - past;
+    if ((size & ~15) != 0) { return; }
+    int a = hint_args;
+    for (; pairs > 0; pairs--) {
+        a -= 2;
+        int what = try hint_stack[a + 1]; int how = try hint_stack[a];
+        if (!cvt) { what &= 0xFFFF; }
+        if (what < 0 || what >= (cvt ? hint_cvt_n : hs.n0) || (how & 0xF0) != size << 4) { continue; }
+        how = (how & 15) - 8;
+        if (how >= 0) { how++; }
+        how *= 1 << (6 - hs.delta_shift);
+        if (cvt) { try hint_cvt_write(what, try hint_cvt[what] + how); continue; }
+        int p = hs.z0 + what;
+        if (hint_compat == 0 || (hint_compat != 7 && ((hint_composite && hs.fy != 0) || (try ft_tag[p] & HINT_TOUCH_Y) != 0))) { try hint_move(p, how); }
+    }
+}
+
+void hint_cvt_write(int i, int v) {
+    if (hint_ini == 2) { hint_cvt_dirty = true; }
+    try hint_cvt[i] = v;
+}
+
+int hint_zone(int which) { return which == 0 ? FT_TWILIGHT : hint_base; }
+int hint_zone_n(int which) { return which == 0 ? hint_twilights : hint_n; }
+
+// How many values each instruction takes from the stack and leaves on it.
+byte hint_takes[256]; byte hint_leaves[256];
+void hint_uses(int row, const byte[] digits) {
+    for (int i = 0; i < 32; i++) {
+        try hint_takes[row * 32 + i] = (byte)(try digits[2 * i] - '0');
+        try hint_leaves[row * 32 + i] = (byte)(try digits[2 * i + 1] - '0');
+    }
+}
+void hint_tables() {
+    if (hint_takes[0x0F] == 5) { return; }
+    try hint_uses(0, "0000000000002020202020200202005010101010101010100000100010101010");
+    try hint_uses(1, "1210002201111020001020101000101000000000101010101000202000002020");
+    try hint_uses(2, "0000201120111111202121010100001021212121212111111000212111101010");
+    try hint_uses(3, "2121212111111111111111111111111120101010101010102020000000001010");
+    try hint_uses(4, "0020200000102020111033212110200000000100000000000000000000000000");
+    try hint_uses(5, "0000000000000000000000000000000001020304050607080102030405060708");
+    try hint_uses(6, "1010101010101010101010101010101010101010101010101010101010101010");
+    try hint_uses(7, "2020202020202020202020202020202020202020202020202020202020202020");
+}
+
+void hint_push_code() {                 // the numbers that follow in the program go onto the stack
+    int at = hint_ip + 1;
+    int n = 0;
+    bool words = hint_op == 0x41 || hint_op >= 0xB8;
+    int size = try hint_code_len[hint_range];
+    if (hint_op == 0x40 || hint_op == 0x41) {
+        if (at >= size) { hint_stop = true; return; }
+        n = try hint_code[hint_range][at];
+        at++;
+    } else { n = (hint_op & 7) + 1; }
+    int bytes = words ? 2 * n : n;
+    if (at + bytes > size || hint_args + n > hint_stack_n) { hint_stop = true; return; }
+    for (int i = 0; i < n; i++) {
+        if (words) { try hint_stack[hint_args + i] = (((try hint_code[hint_range][at] << 8) | try hint_code[hint_range][at + 1]) << 16) >> 16; at += 2; }
+        else { try hint_stack[hint_args + i] = try hint_code[hint_range][at]; at++; }
+    }
+    hint_newtop = hint_args + n;
+    hint_ip = at - 1;
+}
+
+// FDEF and IDEF: remember where the lines that follow begin and end.
+void hint_define(int n, bool own) {
+    if (hint_ini == 2 || n < 0 || n >= (own ? 256 : 4096)) { hint_stop = true; return; }
+    int start = hint_ip + 1; int range = hint_range;
+    if (own) { try hint_idef_range[n] = range; try hint_idef_start[n] = start; } else { try hint_fdef_range[n] = range; try hint_fdef_start[n] = start; }
+    while (try hint_skip()) {
+        if (hint_op == 0x89 || hint_op == 0x2C) { hint_stop = true; return; }
+        if (hint_op == 0x2D) {
+            if (own) { try hint_idef_end[n] = hint_ip; } else { try hint_fdef_end[n] = hint_ip; }
+            return;
+        }
+    }
+}
+
+void hint_call(int f, int times) {
+    if (f < 0 || f >= 4096 || try hint_fdef_range[f] < 0) { hint_stop = true; return; }
+    if (times <= 0) { return; }
+    try hint_enter(try hint_fdef_range[f], try hint_fdef_start[f], try hint_fdef_end[f], times);
+}
+
+void hint_unknown() {
+    if (try hint_idef_range[hint_op] < 0) { hint_stop = true; return; }
+    try hint_enter(try hint_idef_range[hint_op], try hint_idef_start[hint_op], try hint_idef_end[hint_op], 1);
+}
+
+void hint_one() {
+    int a = hint_args;
+    int v0 = try hint_stack[a]; int v1 = try hint_stack[a + 1];
+    int op = hint_op;
+    int result = 0;
+    if (op >= 0xE0) { try hint_mirp(v0 & 0xFFFF, v1); return; }
+    if (op >= 0xC0) { try hint_mdrp(v0 & 0xFFFF); return; }
+    if (op >= 0xB0) { try hint_push_code(); return; }
+    switch (op) {
+        case 0x00, 0x01, 0x02, 0x03, 0x04, 0x05:
+            int along = (op & 1) << 14; int up = along ^ 0x4000;
+            if (op < 4) { hs.px = along; hs.py = up; hs.dx = along; hs.dy = up; }
+            if ((op & 2) == 0) { hs.fx = along; hs.fy = up; }
+            try hint_vectors();
+        case 0x06, 0x07, 0x08, 0x09:
+            int p1 = v1 & 0xFFFF; int p2 = v0 & 0xFFFF;
+            if (p1 >= hs.n2 || p2 >= hs.n1) { return; }
+            p1 += hs.z2; p2 += hs.z1;
+            FtVector v = try hint_line(try ft_x[p2] - try ft_x[p1], try ft_y[p2] - try ft_y[p1], (op & 1) != 0);
+            if (op < 8) { hs.px = v.x; hs.py = v.y; hs.dx = v.x; hs.dy = v.y; } else { hs.fx = v.x; hs.fy = v.y; }
+            try hint_vectors();
+        case 0x0A, 0x0B:
+            int x = (v0 << 16) >> 16; int y = (v1 << 16) >> 16;
+            if (x != 0 || y != 0) {
+                FtVector w = try ft_normalize(x, y);
+                if (op == 0x0A) { hs.px = w.x / 4; hs.py = w.y / 4; } else { hs.fx = w.x / 4; hs.fy = w.y / 4; }
+            }
+            if (op == 0x0A) { hs.dx = hs.px; hs.dy = hs.py; }
+            try hint_vectors();
+        case 0x0C: try hint_stack[a] = hs.px; try hint_stack[a + 1] = hs.py;
+        case 0x0D: try hint_stack[a] = hs.fx; try hint_stack[a + 1] = hs.fy;
+        case 0x0E: hs.fx = hs.px; hs.fy = hs.py; try hint_vectors();
+        case 0x0F: try hint_isect(a);
+        case 0x10: hs.rp0 = v0 & 0xFFFF;
+        case 0x11: hs.rp1 = v0 & 0xFFFF;
+        case 0x12: hs.rp2 = v0 & 0xFFFF;
+        case 0x13, 0x14, 0x15, 0x16:
+            if (v0 != 0 && v0 != 1) { return; }
+            int zone = try hint_zone(v0); int points = try hint_zone_n(v0);
+            if (op == 0x13 || op == 0x16) { hs.z0 = zone; hs.n0 = points; }
+            if (op == 0x14 || op == 0x16) { hs.z1 = zone; hs.n1 = points; }
+            if (op == 0x15 || op == 0x16) { hs.z2 = zone; hs.n2 = points; }
+        case 0x17: if (v0 < 0) { hint_stop = true; } else { hs.loop = v0 > 0xFFFF ? 0xFFFF : v0; }
+        case 0x18: hs.round = HINT_TO_GRID;
+        case 0x19: hs.round = HINT_TO_HALF;
+        case 0x1A: hs.min_dist = v0;
+        case 0x1B:                                              // ELSE, come upon after the first half was run
+            int deep = 1;
+            while (deep > 0) {
+                if (!try hint_skip()) { return; }
+                if (hint_op == 0x58) { deep++; } else if (hint_op == 0x59) { deep--; }
+            }
+        case 0x1C: try hint_jump(v0);
+        case 0x1D: hs.cutin = v0;
+        case 0x1E: hs.single_cutin = v0;
+        case 0x1F: hs.single_value = try ft_mulfix(v0, hint_scale);
+        case 0x20: try hint_stack[a + 1] = v0;
+        case 0x21: return;
+        case 0x22: hint_newtop = 0;
+        case 0x23: try hint_stack[a] = v1; try hint_stack[a + 1] = v0;
+        case 0x24: try hint_stack[a] = hint_top;
+        case 0x25: try hint_stack[a] = v0 <= 0 || v0 > a ? 0 : try hint_stack[a - v0];
+        case 0x26:
+            if (v0 <= 0 || v0 > a) { return; }
+            int moved = try hint_stack[a - v0];
+            for (int i = a - v0; i < a - 1; i++) { try hint_stack[i] = try hint_stack[i + 1]; }
+            try hint_stack[a - 1] = moved;
+        case 0x27:
+            int q1 = v0 & 0xFFFF; int q2 = v1 & 0xFFFF;
+            if (q1 >= hs.n1 || q2 >= hs.n0) { return; }
+            int half = try hint_between(hs.z0 + q2, hs.z1 + q1) / 2;
+            try hint_move(hs.z1 + q1, half);
+            try hint_move(hs.z0 + q2, -half);
+        case 0x29:
+            int loose = v0 & 0xFFFF;
+            if (loose >= hs.n0) { return; }
+            int mask = 0xFF;
+            if (hs.fx != 0) { mask &= ~HINT_TOUCH_X; }
+            if (hs.fy != 0) { mask &= ~HINT_TOUCH_Y; }
+            try ft_tag[hs.z0 + loose] &= (byte)mask;
+        case 0x2A:
+            try hint_call(v1, v0);
+            if (v0 > 0) { hint_loops += v0; if (hint_loops > hint_most) { hint_stop = true; } }
+        case 0x2B: try hint_call(v0, 1);
+        case 0x2C: try hint_define(v0, false);
+        case 0x2D:                                              // ENDF
+            if (hint_calls <= 0) { hint_stop = true; return; }
+            int c = hint_calls - 1;
+            try hint_call_count[c] -= 1;
+            if (try hint_call_count[c] > 0) { hint_ip = try hint_call_start[c]; }
+            else { hint_calls = c; hint_range = try hint_call_range[c]; hint_ip = try hint_call_ip[c]; }
+            hint_len = 0;
+        case 0x2E, 0x2F:                                        // MDAP
+            int here = v0 & 0xFFFF;
+            if (here >= hs.n0) { return; }
+            if ((op & 1) != 0) { int now = try hint_proj(try ft_x[hs.z0 + here], try ft_y[hs.z0 + here]); result = try hint_rounded(now) - now; }
+            try hint_move(hs.z0 + here, result);
+            hs.rp0 = here; hs.rp1 = here;
+        case 0x30, 0x31:                                        // IUP
+            if (hint_compat == 7) { return; }
+            if (hint_compat != 0) { hint_compat |= 1 << (op & 1); }
+            if (ft_nc <= hint_base_contour || hint_n == 0) { return; }
+            if ((op & 1) != 0) { try hint_iup(ft_x, ft_ox, ft_ux, HINT_TOUCH_X); } else { try hint_iup(ft_y, ft_oy, ft_uy, HINT_TOUCH_Y); }
+        case 0x32, 0x33:                                        // SHP
+            int shp = hs.loop;
+            if (!try hint_take(shp)) { return; }
+            HintPush by = try hint_pushed();
+            if (!by.ok) { return; }
+            for (int i = 1; i <= shp; i++) { int p = try hint_stack[a - i] & 0xFFFF; if (p < hs.n2) { try hint_shift(hs.z2 + p, by.x, by.y, true); } }
+            hs.loop = 1;
+        case 0x34, 0x35:                                        // SHC
+            int contour = v0 & 0xFFFF;
+            bool twilit = try hint_twilit(hs.z2);
+            if (contour >= (twilit ? 1 : ft_nc - hint_base_contour)) { return; }
+            HintPush shc = try hint_pushed();
+            if (!shc.ok) { return; }
+            int from = contour == 0 ? hs.z2 : try ft_contour[hint_base_contour + contour - 1] + 1;
+            int to = twilit ? hs.z2 + hs.n2 : try ft_contour[hint_base_contour + contour] + 1;
+            for (int i = from; i < to; i++) { if (i != shc.point) { try hint_shift(i, shc.x, shc.y, true); } }
+        case 0x36, 0x37:                                        // SHZ
+            if (v0 != 0 && v0 != 1) { return; }
+            HintPush shz = try hint_pushed();
+            if (!shz.ok) { return; }
+            int most = hs.n2;
+            if (!try hint_twilit(hs.z2)) {
+                most = ft_nc > hint_base_contour ? try ft_contour[ft_nc - 1] + 1 - (hint_composite ? 0 : hint_base) : 0;
+                most = try imin(most, hs.n2);
+            }
+            for (int i = 0; i < most; i++) { if (hs.z2 + i != shz.point) { try hint_shift(hs.z2 + i, shz.x, shz.y, false); } }
+        case 0x38:                                              // SHPIX
+            int shpix = hs.loop;
+            if (!try hint_take(shpix)) { return; }
+            bool dusk = try hint_twilit(hs.z0) || try hint_twilit(hs.z1) || try hint_twilit(hs.z2);
+            int dx = try ft_mulfix14(v0, hs.fx); int dy = try ft_mulfix14(v0, hs.fy);
+            for (int i = 1; i <= shpix; i++) {
+                int p = try hint_stack[a - i] & 0xFFFF;
+                if (p >= hs.n2) { continue; }
+                p += hs.z2;
+                if (hint_compat == 0) { try hint_shift(p, dx, dy, true); }
+                else if (dusk || (hint_compat != 7 && ((hint_composite && hs.fy != 0) || (try ft_tag[p] & HINT_TOUCH_Y) != 0))) { try hint_shift(p, 0, dy, true); }
+            }
+            hs.loop = 1;
+        case 0x39: try hint_ip_points();
+        case 0x3A, 0x3B:                                        // MSIRP
+            int set = v0 & 0xFFFF;
+            if (set >= hs.n1 || hs.rp0 >= hs.n0) { return; }
+            int sp = hs.z1 + set; int sr = hs.z0 + hs.rp0;
+            if (try hint_twilit(hs.z1)) {
+                try ft_ox[sp] = try ft_ox[sr]; try ft_oy[sp] = try ft_oy[sr];
+                try hint_move_org(sp, v1);
+                try ft_x[sp] = ft_ox[sp]; try ft_y[sp] = ft_oy[sp];
+            }
+            try hint_move(sp, v1 - try hint_between(sp, sr));
+            hs.rp1 = hs.rp0; hs.rp2 = set;
+            if ((op & 1) != 0) { hs.rp0 = set; }
+        case 0x3C:                                              // ALIGNRP
+            int align = hs.loop;
+            if (!try hint_take(align)) { return; }
+            hs.loop = 1;
+            if (hs.rp0 >= hs.n0) { return; }
+            for (int i = 1; i <= align; i++) {
+                int p = try hint_stack[a - i] & 0xFFFF;
+                if (p < hs.n1) { try hint_move(hs.z1 + p, -try hint_between(hs.z1 + p, hs.z0 + hs.rp0)); }
+            }
+        case 0x3D: hs.round = HINT_TO_DOUBLE;
+        case 0x3E, 0x3F: try hint_miap(v0 & 0xFFFF, v1);
+        case 0x40, 0x41: try hint_push_code();
+        case 0x42:
+            if (v0 >= 0 && v0 < hint_store_n) { if (hint_ini == 2) { hint_store_dirty = true; } try hint_store[v0] = v1; }
+        case 0x43: try hint_stack[a] = v0 >= 0 && v0 < hint_store_n ? try hint_store[v0] : 0;
+        case 0x44: if (v0 >= 0 && v0 < hint_cvt_n) { try hint_cvt_write(v0, v1); }
+        case 0x45: try hint_stack[a] = v0 >= 0 && v0 < hint_cvt_n ? try hint_cvt[v0] : 0;
+        case 0x46: try hint_stack[a] = v0 >= 0 && v0 < hs.n2 ? try hint_proj(try ft_x[hs.z2 + v0], try ft_y[hs.z2 + v0]) : 0;
+        case 0x47: try hint_stack[a] = v0 >= 0 && v0 < hs.n2 ? try hint_dual(try ft_ox[hs.z2 + v0], try ft_oy[hs.z2 + v0]) : 0;
+        case 0x48:                                              // SCFS
+            int sc = v0 & 0xFFFF;
+            if (sc >= hs.n2) { return; }
+            sc += hs.z2;
+            try hint_move(sc, v1 - try hint_proj(try ft_x[sc], try ft_y[sc]));
+            if (try hint_twilit(hs.z2)) { try ft_ox[sc] = ft_x[sc]; try ft_oy[sc] = ft_y[sc]; }
+        case 0x49, 0x4A:                                        // MD
+            int k = v1 & 0xFFFF; int l = v0 & 0xFFFF;
+            if (l < hs.n0 && k < hs.n1) {
+                if ((op & 1) != 0) { result = try hint_between(hs.z0 + l, hs.z1 + k); }
+                else if (try hint_twilit(hs.z0) || try hint_twilit(hs.z1)) { result = try hint_between_org(hs.z0 + l, hs.z1 + k); }
+                else { result = try ft_mulfix(try hint_between_units(hs.z0 + l, hs.z1 + k), hint_unit); }
+            }
+            try hint_stack[a] = result;
+        case 0x4B: try hint_stack[a] = hint_ppem;
+        case 0x4C: try hint_stack[a] = hint_ppem * 64;
+        case 0x4D: hs.flip = true;
+        case 0x4E: hs.flip = false;
+        case 0x4F: hint_stop = true;
+        case 0x50: try hint_stack[a] = v0 < v1 ? 1 : 0;
+        case 0x51: try hint_stack[a] = v0 <= v1 ? 1 : 0;
+        case 0x52: try hint_stack[a] = v0 > v1 ? 1 : 0;
+        case 0x53: try hint_stack[a] = v0 >= v1 ? 1 : 0;
+        case 0x54: try hint_stack[a] = v0 == v1 ? 1 : 0;
+        case 0x55: try hint_stack[a] = v0 != v1 ? 1 : 0;
+        case 0x56: try hint_stack[a] = (try hint_rounded(v0) & 64) != 0 ? 1 : 0;
+        case 0x57: try hint_stack[a] = (try hint_rounded(v0) & 64) == 0 ? 1 : 0;
+        case 0x58:                                              // IF
+            if (v0 != 0) { return; }
+            int ifs = 1;
+            while (true) {
+                if (!try hint_skip()) { return; }
+                if (hint_op == 0x58) { ifs++; }
+                else if (hint_op == 0x1B) { if (ifs == 1) { return; } }
+                else if (hint_op == 0x59) { ifs--; if (ifs == 0) { return; } }
+            }
+        case 0x59: return;
+        case 0x5A: try hint_stack[a] = v0 != 0 && v1 != 0 ? 1 : 0;
+        case 0x5B: try hint_stack[a] = v0 != 0 || v1 != 0 ? 1 : 0;
+        case 0x5C: try hint_stack[a] = v0 == 0 ? 1 : 0;
+        case 0x5D: try hint_delta(v0, 0, false);
+        case 0x71: try hint_delta(v0, 16, false);
+        case 0x72: try hint_delta(v0, 32, false);
+        case 0x73: try hint_delta(v0, 0, true);
+        case 0x74: try hint_delta(v0, 16, true);
+        case 0x75: try hint_delta(v0, 32, true);
+        case 0x5E: hs.delta_base = v0 & 0xFFFF;
+        case 0x5F: if (v0 < 0 || v0 > 6) { hint_stop = true; } else { hs.delta_shift = v0; }
+        case 0x60: try hint_stack[a] = v0 + v1;
+        case 0x61: try hint_stack[a] = v0 - v1;
+        case 0x62: if (v1 == 0) { hint_stop = true; } else { try hint_stack[a] = try ft_muldiv_noround(v0, 64, v1); }
+        case 0x63: try hint_stack[a] = try ft_muldiv(v0, v1, 64);
+        case 0x64: try hint_stack[a] = abs(v0);
+        case 0x65: try hint_stack[a] = -v0;
+        case 0x66: try hint_stack[a] = v0 & -64;
+        case 0x67: try hint_stack[a] = (v0 + 63) & -64;
+        case 0x68, 0x69, 0x6A, 0x6B: try hint_stack[a] = try hint_rounded(v0);
+        case 0x6C, 0x6D, 0x6E, 0x6F: return;
+        case 0x70: if (v0 >= 0 && v0 < hint_cvt_n) { try hint_cvt[v0] = try ft_mulfix(v1, hint_scale); hint_cvt_dirty = hint_cvt_dirty || hint_ini == 2; }
+        case 0x76: try hint_super(0x4000, v0); hs.round = HINT_SUPER;
+        case 0x77: try hint_super(0x2D41, v0); hs.round = HINT_SUPER45;
+        case 0x78: if (v1 != 0) { try hint_jump(v0); }
+        case 0x79: if (v1 == 0) { try hint_jump(v0); }
+        case 0x7A: hs.round = HINT_OFF;
+        case 0x7C: hs.round = HINT_UP;
+        case 0x7D: hs.round = HINT_DOWN;
+        case 0x7E, 0x7F: return;
+        case 0x80:                                              // FLIPPT
+            int flips = hs.loop;
+            if (!try hint_take(flips)) { return; }
+            hs.loop = 1;
+            if (hint_compat == 7) { return; }
+            for (int i = 1; i <= flips; i++) { int p = try hint_stack[a - i] & 0xFFFF; if (p < hint_n) { try ft_tag[hint_base + p] ^= FT_ON; } }
+        case 0x81, 0x82:
+            int high = v1 & 0xFFFF; int low = v0 & 0xFFFF;
+            if (hint_compat == 7 || high >= hint_n || low >= hint_n) { return; }
+            for (int i = low; i <= high; i++) { int t = try ft_tag[hint_base + i]; try ft_tag[hint_base + i] = (byte)(op == 0x81 ? t | FT_ON : t & ~FT_ON); }
+        case 0x85, 0x8D: return;                                // SCANCTRL, SCANTYPE: for black and white only
+        case 0x86, 0x87:                                        // SDPVTL
+            int d1 = v1 & 0xFFFF; int d2 = v0 & 0xFFFF;
+            if (d2 >= hs.n1 || d1 >= hs.n2) { return; }
+            d1 += hs.z2; d2 += hs.z1;
+            bool across = (op & 1) != 0;
+            int ox = try ft_ox[d2] - try ft_ox[d1]; int oy = try ft_oy[d2] - try ft_oy[d1];
+            FtVector dual = try hint_line(ox, oy, across);
+            hs.dx = dual.x; hs.dy = dual.y;
+            if (ox == 0 && oy == 0) { across = false; }
+            FtVector proj = try hint_line(ft_x[d2] - ft_x[d1], ft_y[d2] - ft_y[d1], across);
+            hs.px = proj.x; hs.py = proj.y;
+            try hint_vectors();
+        case 0x88:                                              // GETINFO
+            if ((v0 & 1) != 0) { result = 40; }
+            if ((v0 & 64) != 0) { result |= 1 << 13; }
+            if ((v0 & 1024) != 0) { result |= 1 << 17; }
+            if ((v0 & 2048) != 0) { result |= 1 << 18; }
+            if ((v0 & 4096) != 0) { result |= 1 << 19; }
+            try hint_stack[a] = result;
+        case 0x89: try hint_define(v0, true);
+        case 0x8A:                                              // ROLL
+            int v2 = try hint_stack[a + 2];
+            try hint_stack[a] = v1; try hint_stack[a + 1] = v2; try hint_stack[a + 2] = v0;
+        case 0x8B: if (v1 > v0) { try hint_stack[a] = v1; }
+        case 0x8C: if (v1 < v0) { try hint_stack[a] = v1; }
+        case 0x8E:                                              // INSTCTRL
+            if (v1 < 1 || v1 > 3) { return; }
+            int bit = 1 << (v1 - 1);
+            if (v0 != 0 && v0 != bit) { return; }
+            if (hint_ini == 1) { hs.control = (hs.control & ~bit) | v0; }
+            else if (hint_ini == 2 && v1 == 3) { hint_compat = (v0 & 4) ^ 4; }
+        default: try hint_unknown();
+    }
+}
+
+// Run one of the three programs on the glyph's points, ft_x[base..base+n).
+void hint_start(int which, int base, int n, int base_contour, HintState from) {
+    hs = from;
+    hint_base = base; hint_n = n; hint_base_contour = base_contour;
+    hint_twilights = try imin(hint_twilights, try imax(30, 2 * (n + hint_cvt_n)));
+    hs.rp0 = 0; hs.rp1 = 0; hs.rp2 = 0; hs.loop = 1;
+    hs.px = 0x4000; hs.py = 0; hs.fx = 0x4000; hs.fy = 0; hs.dx = 0x4000; hs.dy = 0;
+    hs.z0 = base; hs.z1 = base; hs.z2 = base;
+    hs.n0 = n; hs.n1 = n; hs.n2 = n;
+    hs.round = HINT_TO_GRID;
+    try hint_vectors();
+    hint_compat &= ~3;
+    hint_ini = which; hint_range = which; hint_ip = 0; hint_calls = 0; hint_top = 0;
+    hint_loops = 0; hint_jumps = 0;
+    hint_most = n > 0 ? try imax(50, 10 * n) + try imax(50, hint_cvt_n / 10) : 300 + 22 * hint_cvt_n;
+    hint_most = try imin(hint_most, 100 * try font_faces[hint_face].glyphs);
+    hint_stop = false;
+    int left = 1000000;
+    while (hint_ip < try hint_code_len[hint_range]) {
+        left--;
+        if (left < 0) { hint_stop = true; return; }
+        hint_op = try hint_code[hint_range][hint_ip];
+        hint_len = 1;
+        hint_args = hint_top - try hint_takes[hint_op];
+        if (hint_args < 0) {
+            for (int i = 0; i < try hint_takes[hint_op]; i++) { try hint_stack[i] = 0; }
+            hint_args = 0;
+        }
+        hint_newtop = hint_args + try hint_leaves[hint_op];
+        if (hint_newtop > hint_stack_n) { hint_stop = true; return; }
+        try hint_one();
+        if (hint_stop) { return; }
+        hint_top = hint_newtop;
+        hint_ip += hint_len;
+    }
+    if (hint_calls > 0) { hint_stop = true; }
+}
+
+// Make ready to hint glyphs of a face at a size: run its fpgm and prep unless
+// they were just run for it. Whether this size is hinted at all.
+bool hint_ready(int face, int ppem, int scale) {
+    FontFace a = try font_faces[face];
+    if (hint_ppem != ppem || hint_face != face || hint_version != a.version) {
+        hint_ppem = 0; hint_broken = false;
+        try hint_tables();
+        hint_face = face; hint_version = a.version; hint_scale = scale;
+        if (a.fpgm.size > 65536 || a.prep.size > 65536 || a.cvt.size > 8192 || a.max_storage > 8192) { fail FontError; }
+        try font_bytes(a.file, a.fpgm.at, a.fpgm.size, hint_code[0]);
+        try font_bytes(a.file, a.prep.at, a.prep.size, hint_code[1]);
+        hint_code_len[0] = a.fpgm.size; hint_code_len[1] = a.prep.size;
+        for (int i = 0; i < len(hint_fdef_range); i++) { try hint_fdef_range[i] = -1; }
+        for (int i = 0; i < len(hint_idef_range); i++) { try hint_idef_range[i] = -1; }
+        hint_cvt_n = a.cvt.size / 2;
+        hint_store_n = a.max_storage;
+        hint_stack_n = try imin(a.max_stack + try imax(a.max_stack / 2, 128), len(hint_stack) - 8);
+        int twilights = try imin(a.max_twilight + 4, FT_TWILIGHTS);
+        for (int i = FT_TWILIGHT; i < FT_TWILIGHT + twilights; i++) {
+            try ft_x[i] = 0; try ft_y[i] = 0; try ft_ox[i] = 0; try ft_oy[i] = 0; try ft_ux[i] = 0; try ft_uy[i] = 0; try ft_tag[i] = 0;
+        }
+        for (int i = 0; i < hint_store_n; i++) { try hint_store[i] = 0; }
+        for (int i = 0; i < hint_cvt_n; i++) { try hint_cvt[i] = try ft_mulfix(try font_s16(a.file, a.cvt.at + 2 * i), scale); }
+        hint_unit = scale; hint_composite = false; hint_compat = 0;
+        HintState fresh;
+        hint_ppem = ppem;
+        hint_twilights = twilights;
+        if (a.fpgm.size > 0) { try hint_start(0, 0, 0, 0, fresh); hint_broken = hint_stop; }
+        hint_twilights = twilights;
+        if (!hint_broken && a.prep.size > 0) { try hint_start(1, 0, 0, 0, fresh); hint_broken = hint_stop; hint_kept = hs; } else { hint_kept = fresh; }
+        copy(hint_cvt_kept, hint_cvt);
+        copy(hint_store_kept, hint_store);
+        hint_cvt_dirty = false; hint_store_dirty = false;
+    }
+    if (hint_broken) { fail FontError; }
+    if (hint_cvt_dirty) { copy(hint_cvt, hint_cvt_kept); hint_cvt_dirty = false; }
+    if (hint_store_dirty) { copy(hint_store, hint_store_kept); hint_store_dirty = false; }
+    hint_twilights = try imin(a.max_twilight + 4, FT_TWILIGHTS);
+    bool wanted = (hint_kept.control & 1) == 0;
+    if ((hint_kept.control & 2) != 0) { HintState plain; hint_kept = plain; }
+    hint_compat = (hint_kept.control & 4) ^ 4;
+    return wanted;
+}
+
+// Hint a glyph, or one put together from hinted parts, whose points begin at
+// `base`: its program is program_len bytes of the font file.
+void glyf_run(int base, int base_contour, int program, int program_len, bool composite) {
+    int n = ft_np - base + 4;
+    if (ft_np + 4 > FT_POINTS) { fail FontError; }
+    try ft_x[ft_np] = glyf_pen.x1; try ft_y[ft_np] = 0;
+    try ft_x[ft_np + 1] = glyf_pen.x2; try ft_y[ft_np + 1] = 0;
+    try ft_x[ft_np + 2] = glyf_pen.x3; try ft_y[ft_np + 2] = glyf_pen.y3;
+    try ft_x[ft_np + 3] = glyf_pen.x4; try ft_y[ft_np + 3] = glyf_pen.y4;
+    for (int i = ft_np; i < ft_np + 4; i++) { try ft_tag[i] = 0; }
+    if (program_len > 0) {
+        for (int i = base; i < base + n; i++) { try ft_ox[i] = try ft_x[i]; try ft_oy[i] = try ft_y[i]; }
+        if (composite) {
+            for (int i = base; i < base + n; i++) { try ft_ux[i] = try ft_x[i]; try ft_uy[i] = try ft_y[i]; }
+            for (int i = base; i < ft_np; i++) { try ft_tag[i] &= (byte)~(HINT_TOUCH_X + HINT_TOUCH_Y); }
+        }
+    }
+    try ft_x[ft_np] = try ft_round(ft_x[ft_np]);
+    try ft_x[ft_np + 1] = try ft_round(ft_x[ft_np + 1]);
+    try ft_y[ft_np + 2] = try ft_round(ft_y[ft_np + 2]);
+    try ft_y[ft_np + 3] = try ft_round(ft_y[ft_np + 3]);
+    if (program_len > 0) {
+        if (program_len > 65536) { fail FontError; }
+        try font_bytes(try font_faces[glyf_face].file, program, program_len, hint_code[2]);
+        hint_code_len[2] = program_len;
+        hint_composite = composite;
+        hint_unit = composite ? 65536 : glyf_scale;
+        try hint_start(2, base, n, base_contour, hint_kept);
+    }
+    if (hint_compat != 0) { return; }
+    glyf_pen.x1 = try ft_x[ft_np]; glyf_pen.x2 = try ft_x[ft_np + 1];
+    glyf_pen.x3 = try ft_x[ft_np + 2]; glyf_pen.y3 = try ft_y[ft_np + 2];
+    glyf_pen.x4 = try ft_x[ft_np + 3]; glyf_pen.y4 = try ft_y[ft_np + 3];
+}
