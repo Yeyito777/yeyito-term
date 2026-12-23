@@ -1,7 +1,7 @@
 // APP. The window apart from its picture: its modes, title, pointer and
 // properties. The rest of x.c.
 
-const int MODE_APPRESET = 6219236;  // what programs switch and xresetmode() clears
+const int MODE_APPRESET = 6154236;  // what programs switch and xresetmode() clears
 
 byte win_name[4096];                // the default title: -t, or the command
 int win_namen;
