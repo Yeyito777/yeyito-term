@@ -1,0 +1,33 @@
+// What gfx/ calls in the other parts, small, so that its tests compile in a
+// second instead of with the whole terminal. Lines are found as core/ finds
+// them, by the same memory.
+
+int tisaltscreen() { return (term.mode & MODE_ALTSCREEN) != 0 ? 1 : 0; }
+
+int tlineviewrowslow(int line, int alt) {
+    if (line == NOLINE || alt != try tisaltscreen()) { return NOROW; }
+    for (int i = 0; i < term.row; i++) { if (try term.line[i] == line) { return alt != 0 ? i : i + term.scr; } }
+    if (alt != 0) { return NOROW; }
+    for (int i = 0; i < term.histn; i++) { if (try term.hist[i] == line) { return i - (term.histn - term.scr); } }
+    return NOROW;
+}
+
+int ta_row[NSLOT];
+void tlineviewprepare() {
+    fill(ta_row, NOROW);
+    int alt = try tisaltscreen();
+    for (int i = 0; i < term.histn && alt == 0; i++) { int l = try term.hist[i]; try ta_row[l] = try tlineviewrowslow(l, alt); }
+    for (int i = 0; i < term.row; i++) { int l = try term.line[i]; try ta_row[l] = try tlineviewrowslow(l, alt); }
+}
+int tlineviewrow(int line, int alt) { return alt != try tisaltscreen() ? NOROW : try ta_row[line]; }
+
+// Rows are the outputs 5 to 16.
+int treflowline(long i) { return i >= 5L && i < 17L ? try term.line[(int)i - 5] : NOLINE; }
+
+byte selpng[16777216];
+int ta_sel[4];                              // the selected region: column, row, columns, rows
+bool selectedregion(int x, int y, int w, int h) {
+    return x < ta_sel[0] + ta_sel[2] && x + w > ta_sel[0] && y < ta_sel[1] + ta_sel[3] && y + h > ta_sel[1];
+}
+
+void xdrawimage(GraphicsPlacementView v) { }
