@@ -21,7 +21,7 @@ for run in range(first, last + 1):
     if not d: print(run, 'no desktop', flush=True); sh(f'dwm stop {n}'); time.sleep(5); continue
     for f in ('ready', 'col'): sh(f'rm -f {D}/{f}')
     cmd = f'exec env ST_SMOOTHSCROLL_LOG=1 {cbang} --many --allow pty,clipboard,files --class St {term} -- -g 180x48 -e python3 -B {here}/glides.py {D}/ready'
-    p = sp.Popen(['systemd-run', '--user', '--quiet', '--collect', f'--unit=st-{n}-{os.getpid()}', '--nice=5', f'--setenv=DISPLAY={d}', f'--setenv=PATH={os.environ["PATH"]}', 'sh', '-c', f'{cmd} > {D}/out 2>&1'])      # lives on when this script ends
+    p = sp.Popen(['systemd-run', '--user', '--quiet', '--collect', *([f'--setenv=LD_PRELOAD={os.environ["PRELOAD"]}'] if 'PRELOAD' in os.environ else []), f'--unit=st-{n}-{os.getpid()}', '--nice=5', f'--setenv=DISPLAY={d}', f'--setenv=PATH={os.environ["PATH"]}', 'sh', '-c', f'{cmd} > {D}/out 2>&1'])      # lives on when this script ends
     for i in range(1200):
         if os.path.exists(f'{D}/ready'): break
         time.sleep(.1)
@@ -50,7 +50,7 @@ for run in range(first, last + 1):
         copy = sh(f'{cbang} status {term}').stdout
         out = [f'run {run} pid {pid} desktop {n} {d} window {w} still since {since}', *notes, copy]
         me = next((l.split()[0] for l in copy.splitlines() if str(pid) in l), term)
-        for c in (f'{cbang} gpu {me}', f'{cbang} perf {me}', f'sleep 1; {cbang} gpu {me}', f'eu-stack -p {pid}', f'{D}/grab {d} {D}/found.ppm', f'DISPLAY={d} xdotool getmouselocation', f'DISPLAY={d} xdotool click 4; sleep 1; {cbang} gpu {me}; {D}/grab {d} {D}/found2.ppm; cmp {D}/found.ppm {D}/found2.ppm', f'{cbang} wheel {me} 0 1; sleep 1; {cbang} gpu {me}; {D}/grab {d} {D}/found3.ppm; cmp {D}/found2.ppm {D}/found3.ppm', f'cp {term}/data/smoothscroll.log {D}/', 'uptime'):
+        for c in (f'{cbang} gpu {me}', f'{cbang} perf {me}', f'sleep 1; {cbang} gpu {me}', f'eu-stack -p {pid} | grep -v ^$', f'sleep 1; eu-stack -p {pid} | grep -v ^$', f'grep . /proc/{pid}/task/*/wchan /proc/{pid}/task/*/comm', f'{D}/grab {d} {D}/found.ppm', f'DISPLAY={d} xdotool getmouselocation', f'DISPLAY={d} xdotool click 4; sleep 1; {cbang} gpu {me}; {D}/grab {d} {D}/found2.ppm; cmp {D}/found.ppm {D}/found2.ppm', f'{cbang} wheel {me} 0 1; sleep 1; {cbang} gpu {me}; {D}/grab {d} {D}/found3.ppm; cmp {D}/found2.ppm {D}/found3.ppm', f'cp {term}/data/smoothscroll.log {D}/', 'uptime'):
             try: q = sh(c, timeout=60); out += ['$ ' + c, q.stdout + q.stderr]
             except Exception as e: out += ['$ ' + c, str(e)]
         open(f'{D}/found', 'w').write('\n'.join(out)); print(run, 'FROZEN', out[0], flush=True); sys.exit(3)
