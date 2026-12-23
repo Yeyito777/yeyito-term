@@ -120,7 +120,8 @@ void app_option(int o, int at, int n) {
             }
             if (v[0] > 0) { opt_cols = v[0]; }
             if (v[1] > 0) { opt_rows = v[1]; }
-        default:                    // -c -n -w -o -l: cbang has nothing to do them with
+        case 'o': try ttyprintto(arg_all, at, n);
+        default:                    // -c -n -w -l: cbang has nothing to do them with
     }
 }
 

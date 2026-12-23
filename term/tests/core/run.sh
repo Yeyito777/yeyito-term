@@ -29,7 +29,7 @@ done
 rm -rf p/changeable; mkdir p/changeable
 cp -R "$st/term/changeable/core" p/changeable/
 cp "$st"/term/changeable/schema.cbang "$st"/term/changeable/config.cbang "$st"/term/changeable/util.cbang p/changeable/
-cp "$here/main.cbang" "$here/mocks.cbang" p/changeable/
+cp "$here/main.cbang" "$here/mocks.cbang" "$here/pty.cbang" p/changeable/
 "$cbang" build p >build.log 2>&1 || { cat build.log; exit 1; }
 
 # Each lane has a copy of the built program, so that several run at once.
@@ -65,6 +65,11 @@ if [ "${1:-}" = bench ]; then
 	done
 	exit
 fi
+# A real program in a pty, everything it writes printed to a file as well.
+lane pty; rm -f "printed $$"
+"$cbang" p --headless --allow pty --fps 100 -- "$PWD/printed $$" 2>&1 | grep -v '^cbang' >pty.out || true
+{ cmp "printed $$" "$here/pty_printed.txt" && diff pty.out "$here/pty_want.txt"; } || { echo "core: a program in a pty: differs"; exit 1; }
+rm -f "printed $$"; cd ..
 from=${1:-1}; to=${2:-24}; ops=${3:-3000}; lanes=${CBANG_JOBS:-4}
 work1() {
 	lane $1; bad=0; i=$((from + $1))

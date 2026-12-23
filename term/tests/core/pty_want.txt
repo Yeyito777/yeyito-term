@@ -1,0 +1,13 @@
+15
+16
+17
+18
+19
+20
+red ─ box 日x
+abcd?
+60
+st-256color
+ 033   [   1   2   ;   1   R
+
+cursor 0 11 history 14 status 0

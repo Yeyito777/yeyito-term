@@ -57,13 +57,18 @@ void ttynew(const byte[] args, int n, const byte[] env, int m, const byte[] dir)
     core_inat = 0; core_inend = 0; core_npart = 0;
     if (nrun > 0) { core_pty = try pty_open(run, nrun, core_env, core_nenv, where, term.col, term.row); }
     else { core_pty = try pty_open(args, n, core_env, core_nenv, where, term.col, term.row); }
+    if (core_nprnto > 0) { term.mode |= MODE_PRINT; try core_prnopen(); }
 }
 
 // Read what the program has written and handle it; how many bytes. What a tick
 // has no time for waits for the next (ttywaiting).
-int ttyread() {
+int ttyread() { return try ttyread_for(CORE_READ_US); }
+
+// For about so many microseconds: less than usual while something glides.
+int ttyread_for(int us) {
     long start = time_us();
     int handled = 0;
+    try core_prnflush();
     try core_echoflush();
     while (true) {
         if (core_inat >= core_inend && !core_busy) {
@@ -75,7 +80,8 @@ int ttyread() {
             core_inend = n;
         }
         int from = core_inat;
-        core_write(core_in, core_inat, core_inend, CORE_RESERVE) catch (e) {
+        int stop = try imin(core_inend, core_inat + 32768);     // the clock is looked at after each piece
+        core_write(core_in, core_inat, stop, CORE_RESERVE) catch (e) {
             handled += core_pos - core_inat;
             core_inat = core_pos;
             fail e;
@@ -83,21 +89,24 @@ int ttyread() {
         core_inat = core_pos;
         handled += core_inat - from;
         try core_echoflush();
-        if (core_busy || core_inat < core_inend || time_us() - start > CORE_READ_US) { break; }
+        if (core_busy || core_inat < stop || time_us() - start > us) { break; }
     }
+    try core_prnflush();
     return handled;
 }
 
 // Whether there is output that was read and not handled: another ttyread() is
 // due without waiting for anything.
-bool ttywaiting() { return core_busy || core_inat < core_inend; }
+bool ttywaiting() { return core_busy || core_inat < core_inend || core_nfile > 0; }
 
 // Bytes as if the program had written them. What ends in the middle of a UTF-8
 // character is kept for the next call.
 void ttyparse(const byte[] data, int n) {
     int at = 0;
-    while (at < n || core_busy) { at = try core_write(data, at, n, 0); }
-    try core_echoflush();
+    while (at < n || core_busy || core_necho > 0) {
+        at = try core_write(data, at, n, 0);
+        if (at >= n) { try core_echoflush(); }
+    }
 }
 
 // A test hears here what would have gone to the program and to the printer.
@@ -141,14 +150,16 @@ int core_necho;
 
 void core_echoflush() {
     if (core_necho == 0 || core_busy) { return; }
+    byte now[65536];                            // showing it may be answered, which is echoed too
+    copy(now, core_echo);
     int n = core_necho;
     core_necho = 0;
     int at = 0;
     while (at < n) {
-        int u = try core_echo[at];
+        int u = try now[at];
         int k = 1;
         if (u >= 0x80 && (term.mode & MODE_UTF8) != 0) {
-            Utf8 r = try utf8decode(core_echo, at, n - at);
+            Utf8 r = try utf8decode(now, at, n - at);
             if (r.len == 0) { return; }
             u = r.u;
             k = r.len;
@@ -163,6 +174,10 @@ void core_echoflush() {
             try tputc('^');
         }
         try tputc(u);
+        if (core_busy) {                        // the rest after the picture
+            core_necho = try sput(core_echo, core_necho, now, at, n - at);
+            return;
+        }
     }
 }
 
@@ -177,20 +192,77 @@ void ttyhangup() {
     if (core_pty != 0) { pty_close(core_pty) catch { } core_pty = 0; }
 }
 
-bool ttyended() { return core_ptyended; }       // the program is over: the window closes
+// The program is over: the window closes. Not before what it printed is in the
+// file: closing its pty at once would lose what cat has not read.
+bool ttyended() { return core_ptyended && (core_prnpty == 0 || (core_nfile == 0 && time_ms() - core_prnat > 100)); }
 int ttypid() { return core_pty != 0 ? pty_pid(core_pty) : 0; }
 int ttystatus() { return core_pty != 0 ? pty_status(core_pty) : -1; }
 
 void sendbreak() { }                // a pty has no line to break: in the C this does nothing either
 
 // Printing ----------------------------------------------------------------------
-// What is printed goes to standard output, as in the C without -o. The floor
-// writes it a line at a time, so what does not end in a newline waits.
+// What is printed goes to standard output, which the floor writes a line at a
+// time: what does not end in a newline waits, and zero bytes are left out. Or it
+// goes to the file of -o. The floor writes no files of the user's, so a cat in
+// a pty of its own does; until it says that the pty leaves bytes as they are,
+// they wait here.
+
+byte core_prnto[4096];              // -o FILE; "-" is standard output
+int core_nprnto;
+int core_prnpty;
+bool core_prnready;
+byte core_file[1048576];
+int core_nfile;
+long core_prnat;
+
+// Print everything from the start, to this file. Before ttynew().
+void ttyprintto(const byte[] file, int at, int n) {
+    core_nprnto = try sput(core_prnto, 0, file, at, try imin(n, len(core_prnto)));
+}
+
+void core_prnopen() {
+    if (core_nprnto == 1 && core_prnto[0] == '-') { return; }
+    byte args[8192];
+    int n = try sputs(args, 0, "/bin/sh");
+    n = try sputs(args, n + 1, "-c");
+    n = try sputs(args, n + 1, "stty raw -echo; echo; exec cat 1<>\"$1\"");
+    n = try sputs(args, n + 1, "sh");
+    n = try sput(args, n + 1, core_prnto, 0, core_nprnto);
+    core_prnready = false;
+    core_nfile = 0;
+    core_prnpty = pty_open(args, n, "", 0, "", 80, 24) catch 0;
+    if (core_prnpty == 0) { print("Error opening", core_prnto); }
+}
+
+void core_prnflush() {
+    if (core_prnpty == 0) { return; }
+    byte said[256];
+    int n = pty_read(core_prnpty, said) catch -1;
+    if (n < 0) {                    // it could not open the file, or the disk is full
+        print("Error writing to output file", core_prnto);
+        pty_close(core_prnpty) catch { }
+        core_prnpty = 0;
+        core_nfile = 0;
+        return;
+    }
+    if (n > 0) { core_prnready = true; }
+    if (!core_prnready || core_nfile == 0) { return; }
+    pty_write(core_prnpty, core_file, core_nfile) catch { }
+    core_nfile = 0;
+    core_prnat = time_ms();
+}
 
 byte core_prn[4096];
 int core_nprn;
 
 void core_prnbyte(int b) {
+    if (core_nprnto > 0 && !(core_nprnto == 1 && core_prnto[0] == '-')) {
+        if (core_nfile == len(core_file)) { try core_prnflush(); }
+        if (core_prnpty == 0 || core_nfile == len(core_file)) { return; }
+        try core_file[core_nfile] = (byte)b;
+        core_nfile++;
+        return;
+    }
     if (b == 0) { return; }
     if (core_tapped) { try core_tapprn[core_ntapprn] = (byte)b; core_ntapprn++; return; }
     if (b != 10) { try core_prn[core_nprn] = (byte)b; core_nprn++; }

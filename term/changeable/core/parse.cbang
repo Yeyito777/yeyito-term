@@ -305,12 +305,12 @@ void tputc(int u) {
         return;
     }
     if ((term.esc & ESC_START) != 0) {
-        if (core_apc && !(u == '\\' && (term.esc & (ESC_CSI | ESC_UTF8 | ESC_ALTCHARSET | ESC_TEST)) == 0)) { try core_apcdrop(); }
         if ((term.esc & ESC_CSI) != 0) {
             try core_csi[core_csilen] = (byte)u;
             core_csilen++;
             if ((u >= 0x40 && u <= 0x7e) || core_csilen >= CSI_BUF - 1) {
                 term.esc = 0;
+                try core_apcdrop();
                 try csiparse();
                 try csihandle();
             }
@@ -321,6 +321,7 @@ void tputc(int u) {
         else if ((term.esc & ESC_TEST) != 0) { try tdectest(u & 255); }
         else if (!(try eschandle(u & 255))) { return; }
         term.esc = 0;
+        try core_apcdrop();                     // (a string broken off by ESC [ can still be ended by ESC \)
         return;
     }
     try core_putchar(u);

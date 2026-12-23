@@ -145,7 +145,7 @@ void t_do() {
         case 'C': try selclear();
         case 'U': try kscrollup(a);
         case 'D': try kscrolldown(a);
-        case 'T': try ttywrite(t_text, a, 1); try core_echoflush();
+        case 'T': try ttywrite(t_text, a, 1); try ttyparse("", 0);
         case 'N': vimnav.mode = a & 3; vimnav.forced = a >> 2 & 1; vimnav.x = a >> 3; vimnav.y = a >> 5;
         case 'F': try draw();
         case 'H': try t_selstate();
@@ -178,6 +178,7 @@ void t_bench(int cols, int rows, int times) {
 }
 
 void init() {
+    if (arg_count() > 0) { try t_ptystart(); return; }
     t_size = try file_read("script", t_script);
     byte s[16];
     int k = file_read("step", s) catch 0;
@@ -191,6 +192,7 @@ void init() {
 }
 
 void tick() {
+    if (arg_count() > 0) { try t_ptytick(); return; }
     while (t_at < t_size && budget_left() > 12000000) {
         t_do() catch (e) { print("step", t_step, "failed:", e); quit(); t_at = t_size; fail e; }
     }

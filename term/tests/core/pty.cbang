@@ -1,0 +1,34 @@
+// A real program in a pty, with everything it writes printed to the file named
+// in the arguments: the screen it leaves is shown. A mode of main.cbang.
+
+byte t_shown[4096];
+int t_ticks;
+
+void t_ptystart() {
+    byte all[4096];
+    try ttyprintto(all, 0, try arg_read(0, all));
+    try tnew(60, 12);
+    byte a[1024];
+    int k = try sputs(a, 0, "/bin/sh");
+    k = try sputs(a, k + 1, "-c");
+    k = try sputs(a, k + 1, "stty -echo -icanon; seq 1 20; printf '\\033[31mred \\342\\224\\200 box\\033[0m \\346\\227\\245x\\n'; printf 'a\\004b\\003c\\000d\\021\\023\\032\\r\\n'; tput cols; echo $TERM; printf '\\033[6n'; dd bs=1 count=7 2>/dev/null | od -An -c");
+    try ttynew(a, k, "", 0, "/tmp");
+}
+
+void t_ptytick() {
+    try ttyread();
+    t_ticks++;
+    if (!try ttyended() && t_ticks < 500) { return; }
+    for (int y = 0; y < term.row; y++) {
+        int at = 0;
+        fill(t_shown, 0);
+        int n = try tlinelen(y);
+        for (int x = 0; x < n; x++) {
+            Glyph g = try glyphs[term.line[y]].g[x];
+            if (g.u != 0) { at += try utf8encode(g.u, t_shown, at); }
+        }
+        print(t_shown);
+    }
+    print("cursor", term.c.x, term.c.y, "history", term.histn, "status", try ttystatus());
+    quit();
+}
