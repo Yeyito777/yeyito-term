@@ -1,0 +1,81 @@
+// TEST. The other parts of the terminal, as far as app/ calls them: they write
+// down that they were called.
+
+byte out[16777216];
+int outn;
+void say(const byte[] s) { outn = try sputs(out, outn, s); }
+void sayi(int v) { try say(" "); outn = try sputi(out, outn, v); }
+void saye() { try say("\n"); }
+
+int t_alt; bool t_navtakes; bool t_line; double t_shift;
+
+byte seltext[16777216];
+byte selpng[16777216];
+int t_seln = -1; int t_pngn;
+int getsel() { return t_seln; }
+int getselimage() { return t_pngn; }
+void selinit() { }
+void selstart(int col, int row, int snap) { try say("selstart"); try sayi(col); try sayi(row); try sayi(snap); try saye(); }
+void selextend(int col, int row, int type, int done) { try say("selextend"); try sayi(col); try sayi(row); try sayi(type); try sayi(done); try saye(); }
+int tcol() { return term.col; }
+int trow() { return term.row; }
+int tisaltscreen() { return t_alt; }
+void tnew(int col, int row) { term.col = col; term.row = row; }
+void tresize(int col, int row) { term.col = col; term.row = row; }
+void tfulldirt() { }
+void tsetdirtattr(int attr) { }
+int tattrset(int attr) { return 0; }
+void kscrollup(int n) { try say("up"); try sayi(n); try saye(); }
+void kscrolldown(int n) { try say("down"); try sayi(n); try saye(); }
+void draw() { }
+void redraw() { }
+void ttynew(const byte[] args, int n, const byte[] env, int m, const byte[] dir) { }
+int ttyread() { return 0; }
+byte hexdigit(int v) { return (byte)(v < 10 ? '0' + v : 'a' + v - 10); }
+void ttywrite(const byte[] s, int n, int may_echo) {
+    try say("write");
+    try sayi(may_echo);
+    try say(" ");
+    if (outn + 2 * n >= len(out)) { fail OutOfMemory; }
+    for (int i = 0; i < n; i++) {
+        int c = try s[i];
+        try out[outn] = try hexdigit(c >> 4);
+        try out[outn + 1] = try hexdigit(c & 15);
+        outn += 2;
+    }
+    try saye();
+}
+bool ttyended() { return false; }
+void sendbreak() { try say("break\n"); }
+void toggleprinter() { try say("printer\n"); }
+void printscreen() { try say("printscreen\n"); }
+void printsel() { try say("printsel\n"); }
+void xloadcols() { }
+void xloadfonts(const byte[] pattern, int n, double px) { }
+void cresize(int width, int height) { }
+void zoom(double by) { try say("zoom"); try sayi((int)by); try saye(); }
+void zoomreset() { try say("zoomreset\n"); }
+void cmdline_init() { }
+bool cmdline_handle_key(int ksym, int state, const byte[] text, int n) { try say("line"); try sayi(ksym); try sayi(state); try sayi(n); try saye(); return true; }
+void cmdline_resize() { }
+bool cmdline_active() { return t_line; }
+void sshind_resize() { }
+void notif_show(const byte[] msg, int n) { }
+void notif_resize() { }
+bool notif_active() { return false; }
+int notif_check_timeout() { return -1; }
+void vimnav_force_enter() { try say("nav enter\n"); }
+void vimnav_exit() { try say("nav exit\n"); }
+bool tisvimnav() { return vimnav.mode != VIMNAV_INACTIVE; }
+bool t_navpaste;
+bool tisvimnav_paste() { return t_navpaste; }
+void vimnav_paste_done() { t_navpaste = false; }
+bool vimnav_handle_key(int ksym, int state) { try say("nav"); try sayi(ksym); try sayi(state); try saye(); return t_navtakes; }
+int graphics_video_count() { return 0; }
+double video_tick() { return -1.0d; }
+bool video_changed() { return false; }
+void smoothscroll_configure(bool enabled, double duration_ms, int regions) { }
+double smoothscroll_view_shift() { return t_shift; }
+double smoothscroll_timeout() { return -1.0d; }
+bool smoothscroll_pixels(double pixels, double cellh, bool held) { return false; }
+void smoothscroll_release() { }

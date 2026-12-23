@@ -1,0 +1,45 @@
+// TEST. The events of input_cases.py, into the key and mouse code.
+byte cases[16777216];
+void init() {
+    int n = try file_read("cases", cases);
+    int r[16];
+    clock_set = true;
+    for (int at = 0; at + 64 <= n; at += 64) {
+        for (int i = 0; i < 16; i++) { try r[i] = try get_int(cases, at + 4 * i); }
+        try say("#");
+        try sayi(at / 64);
+        try saye();
+        if (r[0] == 0) { win.w = r[1]; win.h = r[2]; win.tw = r[3]; win.th = r[4]; win.cw = r[5]; win.ch = r[6]; borderpx = r[7]; continue; }
+        win.mode = r[1];
+        t_alt = r[2] & 1;
+        vimnav.mode = (r[2] >> 1) & 1;
+        vimnav.forced = (r[2] >> 2) & 1;
+        t_navtakes = (r[2] & 8) != 0;
+        t_line = (r[2] & 16) != 0;
+        t_shift = (double)r[7] / 1000.0d;
+        clock_test = (double)r[8] + 10000000.0d;
+        in_textn = r[9];
+        for (int i = 0; i < 6; i++) { try in_text[i] = (byte)try r[10 + i]; }
+        in_x = r[5];
+        in_y = r[6];
+        switch (r[0]) {
+            case 1: try kpress(r[3], r[4], false);
+            case 2: try krelease(r[3], r[4]);
+            case 3: try bpress(r[3], r[4], r[5], r[6]);
+            case 4: try brelease(r[3], r[4], r[5], r[6]);
+            case 5: in_motion = true; sel.mode = SEL_READY; try bmotion(r[4], r[5], r[6]);
+            case 6: try modifierchange(r[4], true);
+            case 7:
+                int held = in_buttons;
+                try focuschange(r[3] != 0);
+                in_buttons = held;
+                try say("focused");
+                try sayi((win.mode & MODE_FOCUSED) != 0 ? 1 : 0);
+                try saye();
+            default:
+        }
+    }
+    try file_write("out", out, outn);
+    quit();
+}
+void tick() { }

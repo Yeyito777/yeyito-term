@@ -29,10 +29,12 @@ double in_click2 = -100000.0d;
 int in_clicks; int in_clickx; int in_clicky;    // macOS counts them
 int in_wheelx; int in_wheely;       // thousandths of a click not yet acted on
 
-// Write a text, ^ in it standing for Escape.
+// Write a text, ^ in it standing for Escape and ` for the bell.
 void ttysend(const byte[] lit) {
     byte s[64];
-    for (int i = 0; i < len(lit); i++) { try s[i] = try lit[i] == '^' ? (byte)27 : try lit[i]; }
+    for (int i = 0; i < len(lit); i++) { int c = try lit[i];
+        try s[i] = (byte)(c == '^' ? 27 : c == '`' ? 7 : c);
+    }
     try ttywrite(s, len(lit), 1);
 }
 
@@ -247,9 +249,7 @@ void kpress(int ksym, int state, bool repeat) {
         return;
     }
     if (ksym == XK_Shift_R && (state & ~(LockMask | Mod2Mask)) == 0) {
-        try ttysend("^]777;right-shift");
-        byte bel[1]; bel[0] = 7;
-        try ttywrite(bel, 1, 1);
+        try ttysend("^]777;right-shift`");
         return;
     }
 
@@ -443,14 +443,14 @@ void mousereport(int kind, int button, int state, int px, int py) {
 }
 
 // A modifier pressed or let go, for a program that asked (mode 7778,
-// docs/modifier-report.md): the new state and the pointer's cell, if the pointer
+// docs/modifier-report.md) if tell: the new state and the pointer's cell, if the pointer
 // is over the window. Never a mouse report, as the pointer did not move.
 void modifierchange(int state, bool tell) {
     int mods = ((state & ShiftMask) != 0 ? 1 : 0) | ((state & Mod1Mask) != 0 ? 2 : 0) | ((state & ControlMask) != 0 ? 4 : 0);
     if (mods == in_reported) { return; }
     in_reported = mods;
     if (!tell || (win.mode & MODE_MODREPORT) == 0 || (win.mode & MODE_FOCUSED) == 0) { return; }
-    if (!mouse_inside() || in_x < 0 || in_y < 0 || in_x >= win.w || in_y >= win.h) { return; }
+    if (in_x < 0 || in_y < 0 || in_x >= win.w || in_y >= win.h) { return; }
     byte s[64];
     s[0] = 27;
     int n = try sputs(s, 1, "[?7778;");
@@ -612,7 +612,7 @@ bool input_tick() {
             case INPUT_FOCUS: any = true; try focuschange(ev[1] != 0);
             default:
         }
-        try modifierchange(state, ev[0] == INPUT_KEY || ev[0] == INPUT_KEY_UP);
+        try modifierchange(state, (ev[0] == INPUT_KEY || ev[0] == INPUT_KEY_UP) && mouse_inside());
         in_state = state;
     }
     return any;
