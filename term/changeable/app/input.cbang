@@ -1,0 +1,4 @@
+// APP. Keys and the mouse, from input_next(): kpress(), bpress() and the rest of
+// x.c, with config.h's tables. STUB.
+
+void input_tick() { }                                       // handle what this tick brought

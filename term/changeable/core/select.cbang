@@ -1,0 +1,18 @@
+// CORE. The selection. STUB.
+
+void selinit() { }
+void selclear() { }
+void selstart(int col, int row, int snap) { }
+void selextend(int col, int row, int type, int done) { }
+bool selected(int x, int y) { return false; }
+bool selectedregion(int x, int y, int width, int height) { return false; }
+bool selection_active() { return false; }
+
+// The selection's text, made by getsel(): its length, or -1 with nothing
+// selected. What it was before the call is gone.
+byte seltext[16777216];
+int getsel() { return -1; }
+
+// The selection as a PNG if it is an image: its length, or 0. In selpng.
+byte selpng[16777216];
+int getselimage() { return 0; }

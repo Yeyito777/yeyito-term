@@ -1,0 +1,103 @@
+// Small helpers every part may use.
+
+int imin(int a, int b) { return a < b ? a : b; }
+int imax(int a, int b) { return a > b ? a : b; }
+int iclamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// Milliseconds since the start, for everything that is timed: glides, blinking,
+// timeouts, videos. A test sets clock_set and moves clock_test by hand.
+bool clock_set;
+double clock_test;
+double now_ms() { return clock_set ? clock_test : (double)time_us() / 1000.0d; }
+
+// Text is a byte array with its length beside it, or ends at a zero byte.
+int slen(const byte[] s) {
+    for (int i = 0; i < len(s); i++) { if (try s[i] == 0) { return i; } }
+    return len(s);
+}
+
+// Whether the n bytes of s from `at` are exactly `lit`.
+bool sis(const byte[] s, int at, int n, const byte[] lit) {
+    if (n != len(lit)) { return false; }
+    for (int i = 0; i < n; i++) { if (try s[at + i] != try lit[i]) { return false; } }
+    return true;
+}
+
+// Whether they begin with `lit`.
+bool sbegins(const byte[] s, int at, int n, const byte[] lit) {
+    if (n < len(lit)) { return false; }
+    for (int i = 0; i < len(lit); i++) { if (try s[at + i] != try lit[i]) { return false; } }
+    return true;
+}
+
+// Append to dst at `at`, as much as fits; return where the text ends now.
+int sput(byte[] dst, int at, const byte[] s, int from, int n) {
+    int i = 0;
+    while (i < n && at < len(dst)) { try dst[at] = try s[from + i]; at++; i++; }
+    return at;
+}
+
+int sputs(byte[] dst, int at, const byte[] lit) { return try sput(dst, at, lit, 0, len(lit)); }
+
+int sputi(byte[] dst, int at, int v) {
+    byte digits[12];
+    int n = 0;
+    long left = v;
+    if (v < 0) { left = -left; }
+    while (n == 0 || left > 0L) {
+        try digits[n] = (byte)('0' + (int)(left % 10L));
+        left = left / 10L;
+        n++;
+    }
+    if (v < 0 && at < len(dst)) { try dst[at] = '-'; at++; }
+    while (n > 0 && at < len(dst)) { n--; try dst[at] = try digits[n]; at++; }
+    return at;
+}
+
+// C's atoi() on n bytes: blanks, a sign, digits, and whatever follows ignored.
+int satoi(const byte[] s, int at, int n) {
+    int end = at + n;
+    while (at < end && (try s[at] == ' ' || try s[at] == '\t')) { at++; }
+    bool minus = false;
+    if (at < end && (try s[at] == '-' || try s[at] == '+')) { minus = try s[at] == '-'; at++; }
+    int v = 0;
+    while (at < end && try s[at] >= '0' && try s[at] <= '9') { v = v * 10 + try s[at] - '0'; at++; }
+    return minus ? -v : v;
+}
+
+// One character of UTF-8 from s[at..at+n): its number and how many bytes it
+// takes. len 0: it is not complete. A malformed one is UTF_INVALID, as in st.
+struct Utf8 { int u; int len; }
+Utf8 utf8decode(const byte[] s, int at, int n) {
+    Utf8 r;
+    r.u = UTF_INVALID;
+    if (n <= 0) { return r; }
+    int c = try s[at];
+    int want = 0; int least = 0;
+    if (c < 0x80) { r.u = c; r.len = 1; return r; }
+    if ((c & 0xE0) == 0xC0) { want = 2; least = 0x80; r.u = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { want = 3; least = 0x800; r.u = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { want = 4; least = 0x10000; r.u = c & 0x07; }
+    else { r.len = 1; return r; }
+    for (int i = 1; i < want; i++) {
+        if (i >= n) { r.u = UTF_INVALID; r.len = 0; return r; }
+        int d = try s[at + i];
+        if ((d & 0xC0) != 0x80) { r.u = UTF_INVALID; r.len = i; return r; }
+        r.u = (r.u << 6) | (d & 0x3F);
+    }
+    r.len = want;
+    if (r.u < least || r.u > 0x10FFFF || (r.u >= 0xD800 && r.u <= 0xDFFF)) { r.u = UTF_INVALID; }
+    return r;
+}
+
+// Write u at dst[at]; returns how many bytes it takes (0 if it does not fit).
+int utf8encode(int u, byte[] dst, int at) {
+    if (u < 0 || u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) { u = UTF_INVALID; }
+    int n = u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4;
+    if (at < 0 || at + n > len(dst)) { return 0; }
+    if (n == 1) { try dst[at] = (byte)u; return 1; }
+    int head = n == 2 ? 0xC0 : n == 3 ? 0xE0 : 0xF0;
+    for (int i = n - 1; i > 0; i--) { try dst[at + i] = (byte)(0x80 | (u & 0x3F)); u >>= 6; }
+    try dst[at] = (byte)(head | u);
+    return n;
+}

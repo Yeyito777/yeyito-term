@@ -1,0 +1,42 @@
+// TEXT. Fonts: from a font's name and size to pixels. Knows nothing of the
+// rest of st. STUB.
+
+// A font at one size, in its four styles, with the fonts that stand in for
+// what it lacks.
+const int FONT_REGULAR = 0;
+const int FONT_ITALIC = 1;
+const int FONT_BOLD = 2;
+const int FONT_BOLDITALIC = 3;
+
+// Open one by fontconfig-like name ("JetBrains Mono:pixelsize=14:...", or a
+// path); px > 0 overrides the size in it. scale: real pixels in a point.
+// Fails with FontError if there is none.
+error FontError;
+int font_open(const byte[] pattern, int n, double px, double scale) { fail FontError; }
+void font_close(int font) { }
+
+// height: from one line to the next. width: a cell's, as st measures it (the
+// mean advance of the printable ASCII characters, rounded up as there).
+// Fractions are kept: who draws rounds.
+struct FontMetrics { double px; double ascent; double descent; double height; double width; double underline; double underline_thick; double strike; }
+FontMetrics font_metrics(int font) { FontMetrics m; return m; }
+
+// Whether the font itself, or one standing in for it, has the character.
+// FONT_LATER: not known yet, ask again once font_version() changes.
+const int FONT_NONE = 0;
+const int FONT_HAS = 1;
+const int FONT_LATER = 2;
+int font_has(int font, int style, int rune) { return FONT_NONE; }
+int font_version() { return 0; }
+void font_tick() { }                            // every tick: looks for stand-ins beside the drawing
+
+// Draw a character into glyph_pixels: w * h bytes of coverage, or w * h * 4 of
+// red, green, blue, alpha (premultiplied) when it is a colour picture.
+// left, top: from the pen on the baseline to the picture's top left, y up.
+// fit: the pixels a picture font's glyph is to be scaled into, 0 for none.
+struct GlyphBitmap { int state; int w; int h; int left; int top; double advance; bool color; bool fallback; }
+byte glyph_pixels[4194304];
+GlyphBitmap font_glyph(int font, int style, int rune, int fit_w, int fit_h) { GlyphBitmap b; return b; }
+
+// The advance alone, for measuring lines of text.
+double font_advance(int font, int style, int rune) { return 0.0d; }

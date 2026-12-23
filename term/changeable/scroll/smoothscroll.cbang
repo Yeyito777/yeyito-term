@@ -1,0 +1,28 @@
+// SCROLL. Smooth scrolling: render/smoothscroll.c and smoothscroll_term.c, whose
+// comments in render/smoothscroll.h say what each of these means. STUB.
+// Lines it copies are slots from SLOT_COPY on.
+
+void smoothscroll_configure(bool enabled, double duration_ms, int regions) { }
+bool smoothscroll_enabled() { return false; }
+void smoothscroll_decsclm(int set) { }
+void smoothscroll_app_mode(int set) { }
+int smoothscroll_app_state() { return -1; }
+void smoothscroll_app_osc() { }                             // OSC 2032: strescseq's arguments
+int smoothscroll_copy_row(int line) { return NOROW; }
+void smoothscroll_image(int anchor) { }                     // NOLINE afterwards
+void smoothscroll_region(int top, int bot, int orig, int n) { }
+void smoothscroll_frame() { }
+Point smoothscroll_rows() { Point p; p.y = term.row; return p; }        // x: the first row, y: the end
+void smoothscroll_drawextra() { }                           // calls xdrawline
+double smoothscroll_shift(int x, int y) { return 0.0d; }
+struct GridClip { bool on; int top; int end; int left; int right; }
+GridClip smoothscroll_clip(int x, int y) { GridClip c; return c; }
+GridClip smoothscroll_image_clip(int x, int y) { GridClip c; return c; }
+int smoothscroll_segment(int y, int x, int x2) { return x2; }
+bool smoothscroll_plain() { return false; }
+double smoothscroll_view_shift() { return 0.0d; }
+bool smoothscroll_needs_full() { return false; }
+bool smoothscroll_pending() { return false; }
+double smoothscroll_timeout() { return -1.0d; }
+bool smoothscroll_pixels(double pixels, double cellh, bool held) { return false; }
+void smoothscroll_release() { }

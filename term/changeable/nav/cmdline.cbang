@@ -1,0 +1,10 @@
+// NAV. The command line at the bottom (: / ?): cmdline.c. STUB.
+
+void cmdline_init() { }
+void cmdline_open() { }
+void cmdline_open_search(int forward) { }
+void cmdline_close() { }
+bool cmdline_handle_key(int ksym, int state, const byte[] text, int n) { return false; }
+void cmdline_draw() { }
+void cmdline_resize() { }
+bool cmdline_active() { return false; }

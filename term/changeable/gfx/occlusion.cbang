@@ -1,0 +1,8 @@
+// GFX. Cells drawn again over images above the text: render/image_occlusion.c. STUB.
+
+struct ImageOcclusionClip { bool on; int top; int end; int left; int right; }
+void image_occlusion_begin() { }
+void image_occlusion_end() { }
+void image_occlusion_clear() { }
+// draw: whether cells may be drawn (xoccludecell) or only remembered, as for a selected image.
+void image_occlusion_draw_clipped(GraphicsPlacementView p, int columns, int rows, bool draw, ImageOcclusionClip clip) { }

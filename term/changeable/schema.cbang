@@ -1,0 +1,159 @@
+// The memory every part of the terminal shares. The names are those of the C
+// st (st.h, win.h, st.c, vimnav.h), so the port reads side by side with it.
+//
+// A C `Line` (pointer to a row of Glyphs) is an int here: a slot in `glyphs`.
+// Scrolling and swapping screens moves slot numbers about, never cells, as
+// the C moved pointers. NOLINE is the null Line.
+
+//
+// Rows are 8 KB apart, so one of up to 256 columns takes a single page of
+// memory, and a slot never used takes none.
+
+const int MAXCOL = 512;             // a wider window has blank columns at the right
+const int MAXROW = 320;
+const int HISTSIZE = 32768;
+const int SLOT_COPY = 33408;        // HISTSIZE + 2 * MAXROW: slots from here on are smooth scrolling's
+const int NCOPY = 2048;
+const int NSLOT = 35456;
+const int NOLINE = -1;
+const int NOROW = -2147483648;      // INT_MIN: "not in view"
+
+const int UTF_INVALID = 0xFFFD;
+
+struct Glyph { int u; int mode; int fg; int bg; }
+struct Line { Glyph g[MAXCOL]; }
+Line glyphs[NSLOT];                 // glyphs[line].g[x]
+
+// Glyph.mode
+const int ATTR_NULL = 0;
+const int ATTR_BOLD = 1;
+const int ATTR_FAINT = 2;
+const int ATTR_ITALIC = 4;
+const int ATTR_UNDERLINE = 8;
+const int ATTR_BLINK = 16;
+const int ATTR_REVERSE = 32;
+const int ATTR_INVISIBLE = 64;
+const int ATTR_STRUCK = 128;
+const int ATTR_WRAP = 256;
+const int ATTR_WIDE = 512;
+const int ATTR_WDUMMY = 1024;
+const int ATTR_SELECTED = 2048;
+const int ATTR_MATCH = 4096;
+const int ATTR_EMOJI = 8192;
+const int ATTR_BOLD_FAINT = 3;
+
+// term.mode
+const int MODE_WRAP = 1;
+const int MODE_INSERT = 2;
+const int MODE_ALTSCREEN = 4;
+const int MODE_CRLF = 8;
+const int MODE_ECHO = 16;
+const int MODE_PRINT = 32;
+const int MODE_UTF8 = 64;
+
+const int CURSOR_DEFAULT = 0;
+const int CURSOR_WRAPNEXT = 1;
+const int CURSOR_ORIGIN = 2;
+
+struct TCursor { Glyph attr; int x; int y; int state; }
+
+struct Term {
+    int row; int col; int maxcol;
+    int line[MAXROW];               // screen: slots
+    int alt[MAXROW];                // the other screen: slots
+    int hist[HISTSIZE];             // history ring: slots, NOLINE where none yet
+    int histi; int scr; int histn;
+    bool dirty[MAXROW];
+    TCursor c;
+    int ocx; int ocy;
+    int top; int bot;
+    int mode; int esc;
+    int trantbl[4]; int charset; int icharset;
+    bool tabs[MAXCOL];
+    int lastc;
+}
+Term term;
+
+const int SEL_IDLE = 0;
+const int SEL_EMPTY = 1;
+const int SEL_READY = 2;
+const int SEL_REGULAR = 1;
+const int SEL_RECTANGULAR = 2;
+const int SNAP_WORD = 1;
+const int SNAP_LINE = 2;
+const int DRAW_BG = 1;
+const int DRAW_FG = 2;
+struct Point { int x; int y; }
+struct Selection { int mode; int type; int snap; Point nb; Point ne; Point ob; Point oe; int alt; }
+Selection sel;
+
+// The string sequence being handled (OSC, DCS, APC, title): bytes in strbuf,
+// cut at its semicolons into arguments by strparse().
+const int STR_BUF_MAX = 16777216;
+const int STR_ARG_SIZ = 16;
+struct STREscape {
+    int type;                       // the byte after ESC: ']' 'P' '^' '_' 'k'
+    int len;
+    int narg;
+    int args[STR_ARG_SIZ];          // where in strbuf each begins
+    int argn[STR_ARG_SIZ];          // and its length
+}
+STREscape strescseq;
+byte strbuf[STR_BUF_MAX];
+
+const int VIMNAV_INACTIVE = 0;
+const int VIMNAV_NORMAL = 1;
+const int VIMNAV_VISUAL = 2;
+const int VIMNAV_VISUAL_LINE = 3;
+const int VIMNAV_VISUAL_BLOCK = 4;
+struct VimNav {
+    int mode; int x; int y; int ox; int oy; int savedx; int prompt_y; int scr_at_entry;
+    int anchor_x; int anchor_abs_y; int last_shell_x; int pending_y; int forced;
+    int zsh_cursor; int zsh_visual; int zsh_visual_anchor; int zsh_visual_line;
+    int pending_textobj; int pending_find; int last_find_char; int last_find_forward; int pending_g;
+}
+VimNav vimnav;
+
+// win.mode
+const int MODE_VISIBLE = 1;
+const int MODE_FOCUSED = 2;
+const int MODE_APPKEYPAD = 4;
+const int MODE_MOUSEBTN = 8;
+const int MODE_MOUSEMOTION = 16;
+const int MODE_REVERSE = 32;
+const int MODE_KBDLOCK = 64;
+const int MODE_HIDE = 128;
+const int MODE_APPCURSOR = 256;
+const int MODE_MOUSESGR = 512;
+const int MODE_8BIT = 1024;
+const int MODE_BLINK = 2048;
+const int MODE_FBLINK = 4096;
+const int MODE_FOCUS = 8192;
+const int MODE_MOUSEX10 = 16384;
+const int MODE_MOUSEMANY = 32768;
+const int MODE_BRCKTPASTE = 65536;
+const int MODE_NUMLOCK = 131072;
+const int MODE_KITTYKBD = 262144;
+const int MODE_PASTEEVENT = 524288;
+const int MODE_SYNC = 1048576;
+const int MODE_ONSCREEN = 2097152;
+const int MODE_MODREPORT = 4194304;
+const int MODE_MOUSE = 49176;       // BTN | MOTION | X10 | MANY
+
+struct TermWindow { int tw; int th; int w; int h; int ch; int cw; int mode; int cursor; }
+TermWindow win;
+
+// What x.c calls borderpx, in real pixels (2 points: 4 on a Retina display).
+int borderpx = 2;
+
+int debug_mode;                     // 1 with -d
+
+// Keys reach the program as X11 keysyms plus these modifier bits, on every
+// platform, as in the C (the input module translates).
+const int ShiftMask = 1;
+const int ControlMask = 4;
+const int LockMask = 2;
+const int Mod1Mask = 8;             // alt / option
+const int Mod2Mask = 16;            // num lock
+const int Mod3Mask = 32;
+const int Mod4Mask = 64;            // super / cmd

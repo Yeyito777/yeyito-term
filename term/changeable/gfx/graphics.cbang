@@ -1,0 +1,59 @@
+// GFX. Kitty graphics: graphics.c, and the pictures' GPU textures. STUB.
+
+const int GRAPHICS_STAGE_BELOW_BACKGROUND = 0;
+const int GRAPHICS_STAGE_BELOW_TEXT = 1;
+const int GRAPHICS_STAGE_ABOVE_TEXT = 2;
+
+struct GraphicsPlacementView {
+    long serial;                    // names the image: graphics_texture(serial)
+    int image_id; int placement_id;
+    int image_width; int image_height;
+    int source_x; int source_y; int source_width; int source_height;
+    int anchor;                     // the line it hangs on
+    int column; int row; int alt; int columns; int rows;
+    int pixel_x; int pixel_y;
+    int natural_size; int z; int selected;
+    bool has_text;                  // it copies as text
+    int video;                      // 0, or which player: video_frame(video)
+}
+
+// An APC sequence that begins with G. Its payload can be 85 MB, so it is taken
+// as it arrives and never collected: begin after "ESC _ G", then every piece
+// (n bytes of buf from at) up to the end of the string, then end or abort.
+struct GraphicsCommandResult { int handled; int redraw; int move_cursor; int columns; int rows; int response_len; }
+byte graphics_response[512];
+void graphics_apc_begin() { }
+void graphics_apc_data(const byte[] buf, int at, int n) { }
+GraphicsCommandResult graphics_apc_end(int anchor, int column, int alt, int cell_width, int cell_height, int viewport_rows, bool available) {
+    GraphicsCommandResult r; return r;
+}
+void graphics_apc_abort() { }
+
+// Each image of one layer on rows [first, end), back to front: xdrawimage().
+void graphics_draw_rows(int alt, int stage, int cell_width, int cell_height, int first_row, int end_row) { }
+bool graphics_has_visible_placements(int alt, int viewport_rows) { return false; }
+int graphics_placement_count() { return 0; }
+
+// Lines move and are used again; images hang on them.
+void graphics_recycle_line(int line) { }
+void graphics_reanchor_line(int oldline, int newline) { }
+void graphics_detach_line(int oldline, int newline, int keep_rows) { }
+void graphics_reflow_line(int oldline, int logical_offset, int new_columns, long first_output) { }     // calls treflowline()
+int graphics_line_extent(int line) { return 0; }
+void graphics_clear_buffer(int alt) { }
+void graphics_reset() { }
+
+// For the selection. The PNG goes to selpng; its length, or 0.
+int graphics_selection_png(int alt) { return 0; }
+struct GraphicsTextObject { int column; int row; int columns; int rows; long serial; int text_len; }
+GraphicsTextObject graphics_objects[1024];
+int graphics_text_objects(int alt) { return 0; }                    // fills graphics_objects; how many
+int graphics_object_text(long serial, byte[] dst, int at) { return at; }    // appends its text; where it ends
+bool graphics_row_has_text_object(int alt, int row) { return false; }
+
+// A GPU_RGBA8 texture with the image, made when first asked for; 0 if it cannot be
+// had now. Between graphics_frame_begin and _end, those not asked for can be let go.
+void graphics_frame_begin() { }
+int graphics_texture(long serial) { return 0; }
+void graphics_frame_end() { }
+void graphics_hidden() { }                                          // the window cannot be seen: free what can be made again

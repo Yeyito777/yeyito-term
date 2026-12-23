@@ -1,0 +1,16 @@
+// APP. Saving the terminal and coming back as it was: persist.c. STUB.
+
+void persist_init() { }
+void persist_register() { }
+void persist_save() { }
+bool persist_restore(const byte[] dir, int n) { return false; }
+void persist_cleanup() { }
+bool persist_active() { return false; }
+void persist_set_cwd(const byte[] s, int at, int n) { }
+int persist_get_cwd(byte[] dst) { return 0; }
+void persist_set_altcmd(const byte[] s, int at, int n) { }
+int persist_get_altcmd(byte[] dst) { return 0; }
+void persist_set_save_cmd(const byte[] s, int at, int n) { }
+void persist_set_ephemeral(int v) { }
+bool persist_is_ephemeral() { return false; }
+bool persist_should_reexecute_altcmd(bool from_save) { return false; }

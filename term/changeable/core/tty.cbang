@@ -1,0 +1,16 @@
+// CORE. The pty and the program in it. STUB.
+
+// Start the shell, or the n bytes of `args`: a program and its arguments with
+// a zero byte between them. env and dir as pty_open() takes them.
+void ttynew(const byte[] args, int n, const byte[] env, int m, const byte[] dir) { }
+int ttyread() { return 0; }                     // read and handle what is there; how many bytes
+void ttywrite(const byte[] s, int n, int may_echo) { }
+void ttyresize(int tw, int th) { }              // the text area's size in pixels
+void ttyhangup() { }
+bool ttyended() { return false; }               // the program is over: the window closes
+int ttypid() { return 0; }
+
+void sendbreak() { }
+void toggleprinter() { }
+void printscreen() { }
+void printsel() { }

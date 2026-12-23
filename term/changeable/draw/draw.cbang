@@ -1,0 +1,42 @@
+// DRAW. Everything that reaches the window: what x.c and render/gpu.c draw on
+// Linux and backend.m and renderer.m on macOS. STUB.
+// Colours are 0xRRGGBB, places are the window's real pixels, unless a function
+// says cells.
+
+// Colours by number (config.cbang), as OSC 4, 10, 11, 12 change them.
+void xloadcols() { }
+int xsetcolorname(int i, const byte[] name, int n) { return 1; }    // "#rrggbb", "rgb:rr/gg/bb" or a name; n 0: the default. 0 if done
+int xgetcolor(int i) { return try colorname(i); }                   // -1 for none
+
+// The font and what follows from it: win.cw, win.ch, win.tw, win.th and, through
+// tresize() and ttyresize(), the grid.
+void xloadfonts(const byte[] pattern, int n, double px) { }         // px 0: the pattern's
+void cresize(int width, int height) { }                             // the window changed size; 0: only the grid did
+void zoom(double by) { }
+void zoomabs(double px) { }
+void zoomreset() { }
+void xsetgraphicsmode(int set) { }                                  // cells of another height for pictures made of half blocks
+
+// Only draw() of core/term.cbang calls these, in this order: xstartdraw (false: no
+// frame now), xdrawline for each row that changed, xdrawcursor, xfinishdraw.
+bool xstartdraw() { return false; }
+void xdrawline(int line, int x1, int y, int x2) { }
+void xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og) { }
+void xfinishdraw() { }                      // calls graphics_draw_rows and the overlays' draw functions
+void xneedclear() { }                       // the next frame begins from nothing
+
+int xdrawrowtop(int row) { return borderpx + row * win.ch; }
+int xdrawrowbottom(int row) { return borderpx + (row + 1) * win.ch; }
+
+// Called back by gfx/ while xfinishdraw draws a layer of images.
+void xdrawimage(GraphicsPlacementView p) { }
+void xoccludecell(Glyph g, int x, int y) { }        // draw this cell again over the image
+
+// Overlays (command line, ssh name, notifications) draw with these, only from
+// their *_draw functions. Later ones cover earlier ones.
+int ov_font(double scale) { return 0; }     // the terminal's font at its size times scale; ask each frame, do not keep it
+FontMetrics ov_metrics(int font) { FontMetrics m; return m; }
+int ov_textwidth(int font, const byte[] s, int at, int n) { return 0; }     // UTF-8
+void ov_rect(int x, int y, int w, int h, int color) { }
+void ov_text(int font, int x, int baseline, const byte[] s, int at, int n, int color) { }
+void ov_clip(int x, int y, int w, int h) { }        // until the next ov_clip; w 0: none

@@ -1,0 +1,13 @@
+// GFX. Videos in the terminal (a=v): video.c and the players. STUB.
+
+int graphics_video_count() { return 0; }
+// Every tick with videos open: choose the pictures due now, feed the decoders and
+// the sound. Milliseconds until it is to be called again, or -1.
+double video_tick() { return -1.0d; }
+bool video_changed() { return false; }                              // a picture shown last frame is no longer the one; asking clears it
+void video_begin_frame() { }
+
+// The picture a player shows now, as three GPU_R8 textures (Y, Cb, Cr).
+struct VideoFrameView { bool ok; int width; int height; int y; int cb; int cr; int matrix; bool fullrange; }
+VideoFrameView video_frame(int video) { VideoFrameView v; return v; }
+void video_drawn(int video) { }

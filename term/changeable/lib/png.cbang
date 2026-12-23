@@ -1,0 +1,12 @@
+// GFX owns this; TEXT uses it for picture fonts. Zlib streams and PNG files. STUB.
+
+error BadData;
+
+// Unpack a whole zlib stream, src[at..at+n), into dst; returns how many bytes.
+// BadData when it is broken, OutOfBounds when dst is too short.
+int inflate(const byte[] src, int at, int n, byte[] dst) { fail BadData; }
+
+// A PNG's size, then its pixels as red, green, blue, alpha (not premultiplied).
+struct PngInfo { int width; int height; bool ok; }
+PngInfo png_info(const byte[] src, int at, int n) { PngInfo p; return p; }
+void png_decode(const byte[] src, int at, int n, byte[] rgba) { fail BadData; }

@@ -1,0 +1,73 @@
+// The user's settings: config.h of the C st. The key tables are in
+// app/input.cbang.
+
+const int BORDER_POINTS = 2;
+const double TRIPLECLICK_MS = 600.0d;
+const double DOUBLECLICK_MS = 300.0d;
+const bool ALLOW_ALTSCREEN = true;
+const bool ALLOW_WINDOWOPS = false;
+const double MIN_LATENCY = 2.0d;
+const double MAX_LATENCY = 33.0d;
+const double SYNC_TIMEOUT = 150.0d;     // a DEC 2026 update not ended by then is shown anyway
+const double BLINK_TIMEOUT = 800.0d;
+const double PERSIST_INTERVAL = 30000.0d;
+const int CURSOR_THICKNESS = 2;
+const int TABSPACES = 8;
+const int DEFAULT_COLS = 80;
+const int DEFAULT_ROWS = 24;
+const int CURSOR_SHAPE = 2;             // 2 block, 4 underline, 6 bar, 7 snowman
+const bool BLOCKDRAW = true;            // block elements as exact rectangles
+const bool SMOOTHSCROLL = true;
+const double SMOOTHSCROLL_MS = 100.0d;
+const int SMOOTHSCROLL_REGIONS = 1;     // see scroll/smoothscroll.cbang
+
+// Colour numbers past the 256 of the palette.
+const int defaultfg = 256;
+const int defaultbg = 257;
+const int defaultcs = 258;
+const int defaultrcs = 259;
+const int selectionbg = 260;
+const int vimnav_curline_bg = 261;
+const int debug_prompt_bg = 262;
+const int debug_prompt_fg = 263;
+const int search_match_bg = 264;
+const int NCOLOR = 265;
+
+// The colour each begins as, 0xRRGGBB; 16 to 255 are xterm's cube and greys.
+int colorname(int i) {
+    switch (i) {
+        case 0: return 0x00050f;    // abyssal trench
+        case 1: return 0xff6b6b;    // coral reef
+        case 2: return 0x2ec4b6;    // seafoam teal
+        case 3: return 0xffd166;    // sunlight sand
+        case 4: return 0x005f87;    // teal-blue
+        case 5: return 0x9d4edd;    // purple kelp
+        case 6: return 0x00b4d8;    // aqua splash
+        case 7: return 0xa8dadc;    // pale aqua mist
+        case 8: return 0x1d3557;    // slatey deep blue
+        case 9: return 0xff8787;    // soft coral
+        case 10: return 0x4ddbb7;   // tropical teal
+        case 11: return 0xffe066;   // golden reflection
+        case 12: return 0x5fa8d3;   // shallow wave
+        case 13: return 0xc77dff;   // lavender tide
+        case 14: return 0x48cae4;   // lagoon aqua
+        case 15: return 0xf1faee;   // foamy white
+        case defaultfg: return 0xf1faee;
+        case defaultbg: return 0x00050f;
+        case defaultcs: return 0x48cae4;
+        case defaultrcs: return 0xf1faee;
+        case selectionbg: return 0x4f5258;
+        case vimnav_curline_bg: return 0x090d35;
+        case debug_prompt_bg: return 0x1a1a00;
+        case debug_prompt_fg: return 0xffe066;
+        case search_match_bg: return 0xfce094;
+        default:
+    }
+    if (i >= 16 && i < 232) {
+        int n = i - 16;
+        int r = n / 36; int g = n / 6 % 6; int b = n % 6;
+        return ((r == 0 ? 0 : 55 + 40 * r) << 16) | ((g == 0 ? 0 : 55 + 40 * g) << 8) | (b == 0 ? 0 : 55 + 40 * b);
+    }
+    if (i >= 232 && i < 256) { return (8 + 10 * (i - 232)) * 0x010101; }
+    return -1;
+}

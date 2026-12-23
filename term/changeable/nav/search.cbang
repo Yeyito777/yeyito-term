@@ -1,0 +1,11 @@
+// NAV. Searching the history: search.c. STUB.
+
+void search_execute(const byte[] pattern, int n, int direction) { }
+void search_next(int direction) { }
+void search_clear() { }
+void search_noh() { }
+bool search_active() { return false; }
+bool search_has_pattern() { return false; }
+bool search_matched(int x, int y) { return false; }
+void search_invalidate_cache() { }
+int linelen(int line, int cols) { return 0; }

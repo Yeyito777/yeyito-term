@@ -1,0 +1,16 @@
+// NAV. The ssh name and the notifications in the top right corner: sshind.c
+// and notif.c. STUB.
+
+void sshind_show(const byte[] host, int n) { }
+void sshind_hide() { }
+void sshind_draw() { }
+void sshind_resize() { }
+bool sshind_active() { return false; }
+int sshind_height() { return 0; }
+
+void notif_show(const byte[] msg, int n) { }
+void notif_hide() { }
+void notif_draw() { }
+void notif_resize() { }
+bool notif_active() { return false; }
+int notif_check_timeout() { return -1; }            // drops the old ones; milliseconds to the next, -1 for none

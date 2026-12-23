@@ -1,0 +1,11 @@
+// APP. The clipboard: x.c's selection code and clipboard5522.c. STUB.
+
+void xsetsel(const byte[] s, int n) { }                     // the text just selected
+void xsetimage(const byte[] png, int n) { }
+void xclipcopy() { }                                        // what was selected goes on the clipboard
+void clipcopy() { }
+void clippaste() { }
+void selpaste() { }
+void osc52(const byte[] s, int at, int n) { }               // OSC 52's base64 text, for the clipboard
+void xclip5522read() { }                                    // OSC 5522: strescseq's arguments
+void clip_tick() { }

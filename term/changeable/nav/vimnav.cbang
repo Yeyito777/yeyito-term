@@ -1,0 +1,15 @@
+// NAV. Moving about in the terminal's text like vim: vimnav.c. STUB.
+// In the C these return ints; here what is yes or no is a bool.
+
+void vimnav_enter() { }
+void vimnav_force_enter() { }
+void vimnav_exit() { }
+bool tisvimnav() { return vimnav.mode != VIMNAV_INACTIVE; }
+bool vimnav_terminal_owned() { return false; }
+bool tisvimnav_paste() { return false; }
+void vimnav_paste_done() { }
+bool vimnav_handle_key(int ksym, int state) { return false; }
+int vimnav_curline_y() { return -1; }
+Point vimnav_prompt_line_range() { Point p; p.x = -1; p.y = -1; return p; }     // x: the first row, y: the last
+void vimnav_set_zsh_cursor(int pos) { }
+void vimnav_set_zsh_visual(int active, int anchor, int line_mode) { }

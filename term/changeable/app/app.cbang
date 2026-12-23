@@ -1,0 +1,4 @@
+// APP. The start, the arguments and the loop: main() and run() of x.c. STUB.
+
+void app_init() { }
+void app_tick() { tick_wait(-1); }

@@ -1,0 +1,40 @@
+// CORE. The screen: what st.c does. STUB: signatures the other parts call.
+
+// Characters: how many columns one takes, as wcwidth() (-1 for control characters).
+int runewidth(int u) { return 1; }
+
+void tnew(int col, int row) { }
+void tresize(int col, int row) { }
+void treset() { }
+
+// Bytes from the program in the terminal. What ends in the middle of a UTF-8
+// character is kept for the next call (ttyparse in the C).
+void ttyparse(const byte[] data, int n) { }
+
+int tcol() { return term.col; }
+int trow() { return term.row; }
+int tisaltscreen() { return (term.mode & MODE_ALTSCREEN) != 0 ? 1 : 0; }
+int tscrolled() { return term.scr; }
+int thistlen() { return term.histn; }
+
+// Lines (slots of `glyphs`). Row y counts from the top of what is shown.
+int tlineof(int y) { return NOLINE; }           // the C's TLINE(y)
+int tviewline(int y) { return NOLINE; }         // the same, also above and below the view; NOLINE where nothing is
+int tlineviewline(int row) { return NOLINE; }
+void tlineviewprepare() { }                     // before many tlineviewrow() calls
+int tlineviewrow(int line, int alt) { return NOROW; }       // which row shows it, NOROW for none
+int tlineviewrowslow(int line, int alt) { return NOROW; }   // needs no tlineviewprepare()
+int tlinelen(int y) { return 0; }
+// The idx-th line of the output while tresize() reflows (for graphics_reflow_line).
+int treflowline(long idx) { return NOLINE; }
+
+void tsetdirt(int top, int bot) { }
+void tsetdirtattr(int attr) { }
+void tfulldirt() { }
+int tattrset(int attr) { return 0; }
+
+void kscrollup(int n) { }                       // n < 0: that many pages
+void kscrolldown(int n) { }
+
+void draw() { }                                 // one frame, if anything is to be shown
+void redraw() { }                               // all of it

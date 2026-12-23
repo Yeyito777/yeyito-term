@@ -1,0 +1,4 @@
+// st, in C!. What is where: ../README.md
+
+void init() { try app_init(); }
+void tick() { try app_tick(); }
