@@ -713,12 +713,12 @@ void cmdline_draw() {
     x += win.cw;
     if (cmdline.mode == CMDLINE_VISUAL && cmdline.length > 0) {
         Point s = try cmdline_selection();
-        int from = try ov_textwidth(font, cmdline.input, 0, s.x);
-        int to = try ov_textwidth(font, cmdline.input, 0, try imin(s.y, cmdline.length));
+        int from = try ov_textend(font, cmdline.input, 0, s.x);
+        int to = try ov_textend(font, cmdline.input, 0, try imin(s.y, cmdline.length));
         try ov_rect(x + from, top, to - from, l.content_height, CMDLINE_SEL);
     }
     try ov_text(font, x, base, cmdline.input, 0, cmdline.length, CMDLINE_FG);
-    x += try ov_textwidth(font, cmdline.input, 0, cmdline.cursor);
+    x += try ov_textend(font, cmdline.input, 0, cmdline.cursor);
     if (cmdline.mode == CMDLINE_INSERT) {
         try ov_rect(x, top, 2 * unit, l.content_height, CMDLINE_CURSOR);
         return;

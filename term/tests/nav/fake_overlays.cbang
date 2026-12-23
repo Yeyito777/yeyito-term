@@ -12,5 +12,6 @@ struct FontMetrics { double ascent; double descent; }
 FontMetrics ov_metrics(int font) { FontMetrics m; m.ascent = 8.0d; m.descent = 2.0d; return m; }
 int ov_font(double scale) { return 1; }
 int ov_textwidth(int font, const byte[] s, int at, int n) { return n * 10; }
+int ov_textend(int font, const byte[] s, int at, int n) { return try ov_textwidth(font, s, at, n); }
 void ov_rect(int x, int y, int w, int h, int color) { }
 void ov_text(int font, int x, int baseline, const byte[] s, int at, int n, int color) { }

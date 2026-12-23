@@ -32,6 +32,7 @@ int ov_textwidth(int font, const byte[] s, int at, int n) {
     for (int i = at; i < at + n; i++) { if ((try s[i] & 0xc0) != 0x80) { k++; } }
     return k * try t_advance(font);
 }
+int ov_textend(int font, const byte[] s, int at, int n) { return try ov_textwidth(font, s, at, n); }
 void ov_rect(int x, int y, int w, int h, int color) {
     try t("rect"); try si(x); try si(y); try si(w); try si(h); try t(" "); try t_hex(color, 6); try t("\n");
 }

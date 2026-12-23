@@ -28,7 +28,13 @@ int ov_font(double scale) {
 
 FontMetrics ov_metrics(int font) { return try draw_ov[font - 1].m; }
 
-int ov_textwidth(int font, const byte[] s, int at, int n) {
+// How far the n bytes of s from at on reach: rounded up, for a box around them ...
+int ov_textwidth(int font, const byte[] s, int at, int n) { return (int)ceil(try ov_advance(font, s, at, n) - 0.001d); }
+
+// ... and to the nearest pixel, for what stands right after them.
+int ov_textend(int font, const byte[] s, int at, int n) { return try draw_round(try ov_advance(font, s, at, n)); }
+
+double ov_advance(int font, const byte[] s, int at, int n) {
     int handle = try draw_ov[font - 1].handle;
     int end = at + n;
     double wide = 0.0d;
@@ -38,7 +44,7 @@ int ov_textwidth(int font, const byte[] s, int at, int n) {
         at += c.len;
         wide += try font_advance(handle, 0, c.u);
     }
-    return (int)ceil(wide - 0.001d);
+    return wide;
 }
 
 void draw_dynpush(int x, int y, int w, int h, int u, int v, int d) {
@@ -95,7 +101,7 @@ void draw_composed() {
     if (n <= 0 || try cmdline_active()) { return; }
     int font = try ov_font(1.0d);
     int x = try draw_cellx(term.ocx); int y = try draw_celly(term.ocy);
-    int wide = try ov_textwidth(font, in_compose, 0, n);
+    int wide = try ov_textend(font, in_compose, 0, n);
     try ov_rect(x, y, wide, win.ch, try draw_colour(defaultbg));
     try ov_text(font, x, try draw_baseline(term.ocy), in_compose, 0, n, try draw_colour(defaultfg));
     try ov_rect(x, y + win.ch - draw_pt, wide, draw_pt, try draw_colour(defaultcs));

@@ -18,7 +18,7 @@ const int FONT_NONE = 0; const int FONT_HAS = 1; const int FONT_LATER = 2;
 int font_has(int font, int style, int rune) { return FONT_HAS; }
 int font_version() { return 0; }
 void font_tick() { }
-struct GlyphBitmap { int state; int w; int h; int left; int top; double advance; bool color; bool fallback; }
+struct GlyphBitmap { int state; int w; int h; int left; int top; double advance; bool color; bool fallback; double ink; }
 byte glyph_pixels[4194304];
 GlyphBitmap font_glyph(int font, int style, int rune, int fit_w, int fit_h) {
     GlyphBitmap b;

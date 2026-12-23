@@ -141,7 +141,8 @@ int draw_fitglyph(int which, int cw, int ch) {
         if (draw_mac) {
             // The C drew the character, with 2 pixels of nothing around it,
             // as a picture stretched to its size.
-            double by = fmin((double)cw / b.w, (double)ch / b.h) * 0.94d;
+            double inkw = b.ink > 0.0d ? b.ink : (double)b.w; double inkh = b.ink > 0.0d ? b.ink : (double)b.h;
+            double by = fmin(cw / inkw, ch / inkh) * 0.94d;
             double w = (b.w + 4) * by; double h = (b.h + 4) * by;
             double x = (cw - w) / 2.0d; double y = (ch - h) / 2.0d;
             g.left = (int)floor(x); g.top = (int)floor(y);
