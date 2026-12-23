@@ -85,7 +85,7 @@ groups = {
     'mouse, all motion': ('\x1b[?1003h\x1b[?1006h', mouse),
     'mouse, old codes': ('\x1b[?1000h', mouse),
     'mouse, buttons and modifier reports': ('\x1b[?1002h\x1b[?1006h\x1b[?7778h', mouse),
-    'focus': ('\x1b[?1004h', [['windowfocus', 'root'], ['windowfocus', W]]),
+    'focus': ('\x1b[?1004h', [['windowfocus', 'root'], ['windowfocus', W], ['windowfocus', 'root'], ['windowfocus', W]]),
     'paste': ('', paste),
     'paste, bracketed': ('\x1b[?2004h', paste),
     'paste event': ('\x1b[?5522h', paste + [['key', 'ctrl+v']]),
@@ -149,5 +149,5 @@ print('%d of %d steps differ (%d and %d run)' % (bad, min(map(len, got.values())
 for name, ms in late.items():
     ms.sort()
     if ms:
-        print('%s: the answer to an event came after %.1f ms (median), %.1f (90%%), %.1f (last)' % (name, ms[len(ms) // 2], ms[len(ms) * 9 // 10], ms[-1]))
+        print('%s: %d answers, the first byte after %.1f ms (median), %.1f (90%%), %.1f (last)' % (name, len(ms), ms[len(ms) // 2], ms[len(ms) * 9 // 10], ms[-1]))
 sys.exit(bad > 0)

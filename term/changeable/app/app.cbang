@@ -348,6 +348,7 @@ void app_tick() {
         int left = try notif_check_timeout();
         if (left >= 0) { try sleep_atmost((double)left); }
     }
+    if (overlay_version != app_overlays) { app_overlays = overlay_version; show = true; }
     if (videowait >= 0.0d) { try sleep_atmost(videowait); }
 
     if (show) {
