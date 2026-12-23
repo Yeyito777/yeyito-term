@@ -205,6 +205,7 @@ void start_program(const byte[] dir) {
     ttynew(args, k, env, m, dir) catch (e) {
         print("st: the program cannot be started:", e);
         app_state = 2;
+        try persist_cleanup();
         exit_status(1);
         quit();
         return;
@@ -397,6 +398,7 @@ void app_tick() {
         if (!window_visible() && try now_ms() - app_shown < SHOW_TIMEOUT) { tick_wait(5); return; }
         app_state = 1;
         try app_start();
+        if (app_state == 2) { return; }
     }
     bool inframe = app_inframe;
     app_inframe = false;
