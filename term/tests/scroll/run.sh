@@ -1,6 +1,6 @@
 #!/bin/sh
 # Smooth scrolling, the C and the C! given the same scripts: cases.txt, and
-# three random ones. Usage: run.sh [SEED [STEPS]]
+# three random ones; then real/run.sh, the same with the whole core. Usage: run.sh [SEED [STEPS]]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 st=$(cd "$here/../../.." && pwd)
@@ -47,4 +47,5 @@ pids=
 for n in 0 1 2 3; do one $n & pids="$pids $!"; done
 bad=0
 for p in $pids; do wait "$p" || bad=1; done
+sh "$here/real/run.sh" "$seed" || bad=1
 exit $bad

@@ -1,0 +1,109 @@
+// The C! side of real/ref.c: the terminal's own source, with what would draw
+// printing instead (run.sh renames those functions of draw/).
+
+byte t_script[16777216];
+int t_len; int t_at;
+byte t_out[16777216];
+int t_n; int t_part;
+byte t_bytes[2097152];
+
+void o(const byte[] s) { t_n = try sputs(t_out, t_n, s); }
+void oi(int v) { t_n = try sputs(t_out, t_n, " "); t_n = try sputi(t_out, t_n, v); }
+int b2i(bool b) { return b ? 1 : 0; }
+int nearest(double v) { return v < 0.0d ? -(int)floor(0.5d - v) : (int)floor(v + 0.5d); }
+int micro(double v) { return try nearest(v * 1000000.0d); }
+
+bool xstartdraw() { return true; }
+void xfinishdraw() { }
+int hashof(int l, int a, int b) {
+    int h = 5381;
+    for (int x = a; x < b; x++) {
+        Glyph g = try glyphs[l].g[x];
+        h = (h ^ g.u) * 16777619; h = (h ^ g.mode) * 16777619; h = (h ^ g.fg) * 16777619; h = (h ^ g.bg) * 16777619;
+    }
+    return h;
+}
+void xdrawline(int line, int x1, int y, int x2) {
+    try o("line"); try oi(y); try oi(x1); try oi(x2); try o(" plain"); try oi(try b2i(try smoothscroll_plain()));
+    for (int x = x1; x < x2; ) {
+        int end = try smoothscroll_segment(y, x, x2);
+        GridClip c = try smoothscroll_clip(x, y);
+        if (!c.on) { GridClip none; c = none; }
+        try o(" |"); try oi(end); try oi(try hashof(line, x, end));
+        try o(" shift"); try oi(try micro(try smoothscroll_shift(x, y)));
+        try o(" clip"); try oi(try b2i(c.on)); try oi(c.top); try oi(c.end); try oi(c.left); try oi(c.right);
+        x = end;
+    }
+    try o("\n");
+}
+void xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og) {
+    try o("cursor"); try oi(cx); try oi(cy); try oi(g.u); try oi(win.cursor);
+    try o(" shift"); try oi(try micro(try smoothscroll_shift(cx, cy))); try o(" was"); try oi(ox); try oi(oy); try o("\n");
+}
+
+int hexof(int c) { return c >= 'a' ? c - 'a' + 10 : c - '0'; }
+
+void command(int at, int end) {
+    int c = try t_script[at];
+    int a[3];
+    if (c == 'B') {
+        int n = 0;
+        for (int p = at + 2; p + 1 < end; p += 2) {
+            try t_bytes[n] = (byte)(try hexof(try t_script[p]) * 16 + try hexof(try t_script[p + 1]));
+            n++;
+        }
+        try ttyparse(t_bytes, n);
+        return;
+    }
+    int p = at + 1;
+    for (int i = 0; i < 3; i++) {
+        while (p < end && try t_script[p] == ' ') { p++; }
+        if (p >= end) { break; }
+        try a[i] = satoi(t_script, p, end - p);
+        while (p < end && try t_script[p] != ' ') { p++; }
+    }
+    switch (c) {
+        case 'Z':
+            win.mode = MODE_VISIBLE | MODE_FOCUSED | MODE_ONSCREEN | MODE_NUMLOCK;
+            win.cursor = 2; win.cw = 10; win.ch = 23;
+            try tnew(a[1], a[0]);
+            try smoothscroll_configure(true, 100.0d, a[2]);
+        case 'C': try smoothscroll_configure(true, 100.0d, a[0]);
+        case 'T': clock_set = true; clock_test = a[0] / 1000.0d;
+        case 'U': try kscrollup(a[0]);
+        case 'D': try kscrolldown(a[0]);
+        case 'P': bool did = try smoothscroll_pixels(a[0] / 10.0d, 23.0d, a[1] != 0); try o("pixels"); try oi(try b2i(did)); try o("\n");
+        case 'L': try smoothscroll_release();
+        case 'R': try tresize(a[1], a[0]); try tfulldirt();
+        case 'F':
+            if (try xismode(MODE_SYNC)) { try o("held\n"); return; }
+            try o("frame"); try oi(try nearest(clock_test)); try o(" scr"); try oi(term.scr); try o(" app"); try oi(try smoothscroll_app_state()); try o("\n");
+            try draw();
+            try o("wait"); try oi(try nearest(try smoothscroll_timeout() * 1000.0d)); try o(" full"); try oi(try b2i(try smoothscroll_needs_full()));
+            try o(" view"); try oi(try micro(try smoothscroll_view_shift())); try o("\n");
+        default:
+    }
+}
+
+void flush() {
+    byte name[] = { 'o', 'u', 't', '0', '0' };
+    try name[3] = (byte)('0' + t_part / 10);
+    try name[4] = (byte)('0' + t_part % 10);
+    try file_write(name, t_out, t_n);
+    t_part++;
+    t_n = 0;
+}
+void init() { t_len = try file_read("script", t_script); }
+void tick() {
+    while (t_at < t_len) {
+        if (budget_left() < 8000000) { return; }
+        int end = t_at;
+        while (end < t_len && try t_script[end] != '\n') { end++; }
+        int at = t_at;
+        t_at = end + 1;
+        if (end > at) { command(at, end) catch (e) { print("line at", at, e); try flush(); quit(); return; } }
+        if (t_n > 16000000) { try flush(); }
+    }
+    try flush();
+    quit();
+}
