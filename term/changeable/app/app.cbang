@@ -27,6 +27,9 @@ int arg_n;
 byte opt_font[1024]; int opt_fontn;
 byte opt_save[4096]; int opt_saven;     // --from-save
 bool opt_orphan;                        // --from-orphan
+bool opt_aero;                          // --aerospace, macOS: aerospace.cbang starts the program
+bool opt_inherit;                       // --inherit-cwd, macOS: in the directory of the terminal in front
+byte opt_dir[4096]; int opt_dirn;       // --cwd, macOS: in this one
 int opt_cmd = -1;                       // the argument the command begins with
 int opt_cols; int opt_rows;
 byte opt_name[256]; int opt_namen;      // -n and -c: what window managers know it by
@@ -58,15 +61,20 @@ void app_say(const byte[] lit) { print(lit); app_state = 2; quit(); }
 // one that has a value is the rest of the word or the next one.
 void args_parse() {
     int i = 0;
-    while (i < arg_n) {
+    while (i < arg_n && !try argis(i, "-e") && !try argis(i, "--")) {       // the rest is the command's
         if (try argis(i, "--from-save") && i + 1 < arg_n) {
             opt_saven = try imin(try arg_len[i + 1], len(opt_save));
             try sput(opt_save, 0, arg_all, try arg_at[i + 1], opt_saven);
             try args_drop(i, 2);
-            break;
-        }
-        if (try argis(i, "--from-orphan")) { opt_orphan = true; try args_drop(i, 1); break; }
-        i++;
+        } else if (try argis(i, "--from-orphan")) { opt_orphan = true; try args_drop(i, 1); }
+        else if (app_mac && try argis(i, "--aerospace")) { opt_aero = true; try args_drop(i, 1); }
+        else if (app_mac && try argis(i, "--inherit-cwd")) { opt_inherit = true; try args_drop(i, 1); }
+        else if (app_mac && try argis(i, "--cwd") && i + 1 < arg_n) {
+            opt_dirn = try imin(try arg_len[i + 1], len(opt_dir) - 1);
+            try sput(opt_dir, 0, arg_all, try arg_at[i + 1], opt_dirn);
+            try opt_dir[opt_dirn] = 0;
+            try args_drop(i, 2);
+        } else { i++; }
     }
     i = 0;
     while (i < arg_n && try arg_len[i] >= 2 && try arg_all[try arg_at[i]] == '-') {
@@ -181,8 +189,9 @@ int env_add(byte[] env, int at, const byte[] lit) {
     return at + 1;
 }
 
-// Start the program: the command, or what ttynew() finds for a terminal without one.
-void start_program() {
+// Start the program in a directory, "" for the save's or this one's own: the
+// command, or what ttynew() finds for a terminal without one.
+void start_program(const byte[] dir) {
     byte env[256];
     int m = try sputs(env, 0, "WINDOWID=");
     m = try sputi(env, m, window_id());
@@ -193,82 +202,13 @@ void start_program() {
     if (opt_cmd >= 0) {
         for (int i = opt_cmd; i < arg_n; i++) { k = try sput(args, k, arg_all, try arg_at[i], try arg_len[i] + 1); }
     }
-    ttynew(args, k, env, m, "") catch (e) {
+    ttynew(args, k, env, m, dir) catch (e) {
         print("st: the program cannot be started:", e);
+        app_state = 2;
+        exit_status(1);
         quit();
+        return;
     }
-}
-
-int app_state;                      // 0 a save is being loaded, 3 the window comes on the screen, 1 running, 2 over
-double app_shown;                   // since when it is 3
-bool app_saved;                     // it came from a save
-
-void app_init() {
-    app_mac = try on_mac();
-    try args_read();
-    opt_cols = DEFAULT_COLS;
-    opt_rows = DEFAULT_ROWS;
-    try args_parse();
-    if (app_state == 2) { return; }
-    win.cursor = CURSOR_SHAPE;
-    win.mode = MODE_NUMLOCK | MODE_VISIBLE | MODE_ONSCREEN;
-    if (opt_cmd >= 0) {
-        if (!app_mac || opt_saven > 0) { try persist_set_ephemeral(1); }
-        try save_command();
-    }
-    if (win_namen == 0) {
-        if (opt_cmd >= 0) { win_namen = try sput(win_name, 0, arg_all, try arg_at[opt_cmd], try imin(try arg_len[opt_cmd], len(win_name) - 1)); }
-        else { win_namen = try sputs(win_name, 0, "st"); }
-        try win_name[win_namen] = 0;
-    }
-    try resettitle();
-    mouse_shape(SHAPE_TEXT);
-    if (app_mac) { option_is_alt(true); }
-    if (opt_namen == 0) { opt_namen = try sputs(opt_name, 0, "st-256color"); }
-    if (opt_classn == 0) { opt_classn = try sputs(opt_class, 0, "st-256color"); }
-    window_class(opt_name, opt_class) catch { }
-
-    try tnew(try imax(opt_cols, 1), try imax(opt_rows, 1));
-    if (opt_orphan && opt_saven == 0) { opt_saven = try persist_find_orphan(opt_save); }
-    if (opt_saven > 0) { app_saved = try persist_restore(opt_save, opt_saven); }
-}
-
-// The window, when the save is loaded: as large as the text wants it.
-void app_window() {
-    try xloadcols();
-    if (opt_fontn == 0) {
-        opt_fontn = try sputs(opt_font, 0, app_mac ? "SFMono-Regular:size=11"
-            : "JetBrains Mono:pixelsize=14:antialias=true:autohint=true");
-    }
-    try xloadfonts(opt_font, opt_fontn, 0.0d);
-    window_resize(2 * borderpx + try imax(term.col, 1) * win.cw, 2 * borderpx + try imax(term.row, 1) * win.ch);
-    if (opt_placed) { window_move(opt_x, opt_y); }
-    try leastsize();
-    if (opt_fixed) { window_resizable(false); }
-    window_show(true);
-}
-
-void leastsize() {
-    app_cw = win.cw;
-    app_ch = win.ch;
-    window_min_size(app_cw + 2 * borderpx, app_ch + 2 * borderpx);
-}
-
-// The rest of the start. The window manager has given the window its size, so
-// the program begins with the right one.
-void app_start() {
-    app_w = window_width();
-    app_h = window_height();
-    app_scale = window_scale();
-    try cresize(app_w, app_h);
-    try selinit();
-    try cmdline_init();
-    try smoothscroll_configure(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
-    if (window_focused()) { win.mode |= MODE_FOCUSED; }
-
-    try persist_init();
-    try persist_register();
-    try start_program();
 
     // A program that was on the other screen starts again by its command. One
     // just started with -e is running already.
@@ -282,6 +222,128 @@ void app_start() {
         int n = try sputs(msg, 0, "echo 'st: no orphan save directory found'\n");
         try ttywrite(msg, n, 1);
     }
+}
+
+// 4 started ahead of need, 0 a save is being loaded, 3 the window comes on the screen, 1 running, 2 over
+int app_state;
+double app_shown;                   // since when it is 3
+bool app_saved;                     // it came from a save
+bool app_ready;                     // app_ahead() is done
+
+// cbang's next floor has spare(): whether this copy waits for a start to take it.
+bool app_spare() { return false; }
+
+// A terminal may be started before anybody wants one. Then only what does not
+// depend on who will want it is done, and the rest in the tick that is told.
+void app_init() {
+    app_mac = try on_mac();
+    win.cursor = CURSOR_SHAPE;
+    win.mode = MODE_NUMLOCK | MODE_VISIBLE | MODE_ONSCREEN;
+    mouse_shape(SHAPE_TEXT);
+    if (app_mac) { option_is_alt(true); }
+    try cmdline_init();
+    try smoothscroll_configure(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
+    if (try app_spare()) { app_state = 4; } else { try app_begin(); }
+}
+
+// Colours, font, shaders: everything a first frame takes, by drawing one.
+void app_ahead() {
+    try tnew(DEFAULT_COLS, DEFAULT_ROWS);
+    try app_font();
+    try app_firstframe();
+    app_ready = true;
+}
+
+void app_font() {
+    try xloadcols();
+    if (opt_fontn == 0) {
+        opt_fontn = try sputs(opt_font, 0, app_mac ? "SFMono-Regular:size=11"
+            : "JetBrains Mono:pixelsize=14:antialias=true:autohint=true");
+    }
+    try xloadfonts(opt_font, opt_fontn, 0.0d);
+}
+
+// The window is asked for the size the text wants. While the window manager
+// brings it on the screen, the first frame is made.
+void app_firstframe() {
+    app_w = 2 * borderpx + try imax(term.col, 1) * win.cw;
+    app_h = 2 * borderpx + try imax(term.row, 1) * win.ch;
+    app_scale = window_scale();
+    window_resize(app_w, app_h);
+    if (opt_placed) { window_move(opt_x, opt_y); }
+    try leastsize();
+    if (opt_fixed) { window_resizable(false); }
+    if (app_state == 0) { window_show(true); }
+    try cresize(app_w, app_h);
+    try selinit();
+    try draw();
+}
+
+// The start itself: who wants this terminal, and what for.
+void app_begin() {
+    app_state = 0;
+    int fontn = opt_fontn;
+    opt_fontn = 0;
+    try args_read();
+    opt_cols = DEFAULT_COLS;
+    opt_rows = DEFAULT_ROWS;
+    try args_parse();
+    if (app_state == 2) { return; }
+    if (opt_fontn > 0) { app_ready = false; } else { opt_fontn = fontn; }
+    if (opt_cmd >= 0) {
+        if (!app_mac || opt_saven > 0) { try persist_set_ephemeral(1); }
+        try save_command();
+    }
+    if (win_namen == 0) {
+        if (opt_cmd >= 0) { win_namen = try sput(win_name, 0, arg_all, try arg_at[opt_cmd], try imin(try arg_len[opt_cmd], len(win_name) - 1)); }
+        else { win_namen = try sputs(win_name, 0, "st"); }
+        try win_name[win_namen] = 0;
+    }
+    try resettitle();
+    if (opt_namen == 0) { opt_namen = try sputs(opt_name, 0, "st-256color"); }
+    if (opt_classn == 0) { opt_classn = try sputs(opt_class, 0, "st-256color"); }
+    window_class(opt_name, opt_class) catch { }
+
+    if (term.col == 0) { try tnew(try imax(opt_cols, 1), try imax(opt_rows, 1)); }
+    else { try tresize(try imax(opt_cols, 1), try imax(opt_rows, 1)); }
+    if (opt_orphan && opt_saven == 0) { opt_saven = try persist_find_orphan(opt_save); }
+    if (opt_saven > 0) { app_saved = try persist_restore(opt_save, opt_saven); }
+}
+
+// The window, when the save is loaded.
+void app_window() {
+    if (!app_ready) { try app_font(); }
+    try app_firstframe();
+}
+
+void leastsize() {
+    app_cw = win.cw;
+    app_ch = win.ch;
+    window_min_size(app_cw + 2 * borderpx, app_ch + 2 * borderpx);
+}
+
+// Take the window's size, if it is another.
+bool app_sized() {
+    int w = window_width();
+    int h = window_height();
+    if (w == app_w && h == app_h && window_scale() == app_scale) { return false; }
+    app_w = w;
+    app_h = h;
+    app_scale = window_scale();
+    if (w < 1 || h < 1) { return false; }
+    try cresize(w, h);
+    return true;
+}
+
+// The rest of the start. The window manager has given the window its size, so
+// the program begins with the right one.
+void app_start() {
+    try app_sized();
+    if (window_focused()) { win.mode |= MODE_FOCUSED; }
+
+    try persist_init();
+    try persist_register();
+    if (!opt_aero) { try start_program(opt_dir); }
     app_lastblink = -100000.0d;
     app_lastsave = try now_ms() - PERSIST_INTERVAL;     // the first one at once
     app_unsaved = true;
@@ -319,6 +381,12 @@ void app_tick() {
         app_state = 2;
         return;
     }
+    if (app_state == 4) {
+        if (!app_ready) { try app_ahead(); }
+        if (try app_spare()) { tick_wait(-1); return; }
+        try app_begin();
+        if (app_state == 2) { return; }
+    }
     if (app_state == 0) {
         if (!try persist_load()) { tick_wait(0); return; }
         try app_window();
@@ -333,18 +401,7 @@ void app_tick() {
     bool inframe = app_inframe;
     app_inframe = false;
     if (!inframe || !tick_early()) { app_refresh = frame_us(); }
-    int w = window_width();
-    int h = window_height();
-    bool news = false;
-    if (w != app_w || h != app_h || window_scale() != app_scale) {
-        app_w = w;
-        app_h = h;
-        app_scale = window_scale();
-        if (w > 0 && h > 0) {
-            try cresize(w, h);
-            news = true;
-        }
-    }
+    bool news = try app_sized();
     if (win.cw != app_cw || win.ch != app_ch) { try leastsize(); }
     bool seen = window_visible();
     if (seen != ((win.mode & MODE_VISIBLE) != 0)) {
