@@ -1,6 +1,7 @@
 // What the terminal calls, for the test: every call is noted, and the answers
 // are those of ref.c. It stands in for the directories of the other parts.
 
+bool app_noalt;
 void xbell() { try t_call(1, 0, 0, 0, 0); }
 void xloadcols() { try t_call(4, 0, 0, 0, 0); }
 int xsetcolorname(int i, const byte[] name, int n) {

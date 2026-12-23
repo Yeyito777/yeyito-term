@@ -254,7 +254,23 @@ static void selstate(void) {
 	tdumpsel(); tdump();
 }
 
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+/* bench FILE COLS ROWS TIMES: the best time for the whole file */
+static int bench(char **a) {
+	static char buf[1 << 24];
+	FILE *f = fopen(a[0], "rb");
+	size_t n = f ? fread(buf, 1, sizeof buf, f) : 0;
+	double best = 1e9;
+	tnew(atoi(a[1]), atoi(a[2])); selinit(); cmdfd = 9;
+	for (int i = atoi(a[3]); i--;) { double t = now(); ttyparse(buf, n); t = now() - t; if (t < best) best = t; }
+	printf("C   %-14s %8.2f ms %8.1f MB/s\n", strrchr(a[0], '/') + 1, best, n / best / 1e3);
+	double t = now(); tresize(atoi(a[1]) / 2 + 1, atoi(a[2])); printf("C   resize narrower %.2f ms", now() - t);
+	t = now(); tresize(atoi(a[1]), atoi(a[2])); printf(", back %.2f ms (history %d)\n", now() - t, term.histn);
+	return 0;
+}
+
 int main(int argc, char **argv) {
+	if (argc > 5 && !strcmp(argv[1], "bench")) return loadwidths(argv[6]), bench(argv + 2);
 	FILE *f = fopen(argv[1], "rb"), *o = NULL;
 	long step = 0, want = argc > 4 ? atol(argv[4]) : -1;
 	if (!f || (want < 0 && !(o = fopen(argv[2], "wb")))) { perror("ref"); return 2; }

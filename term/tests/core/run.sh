@@ -6,6 +6,7 @@
 #   sh term/tests/core/run.sh FROM TO [OPS]    those seeds, on both platforms
 #   sh term/tests/core/run.sh show SEED PLATFORM [OPS]   the first difference of one
 #   sh term/tests/core/run.sh file FILE COLS ROWS        a recording
+#   sh term/tests/core/run.sh bench FILE COLS ROWS       how long each takes for it
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); st=$(cd "$here/../../.." && pwd)
 work=${ST_CORE_WORK:-$HOME/.cache/st-core/test}
@@ -50,6 +51,14 @@ case "${1:-}" in
 show) lane show$2; ../gen "$2" "${4:-3000}" "$3" >s; if both s "$3"; then echo same; else first s "$3"; fi; exit ;;
 file) for v in 1 2; do (lane file$v; ../gen file "$2" "$3" "$4" $v >s; if both s $v; then echo "same ($2, platform $v)"; else first s $v; exit 1; fi); done; exit ;;
 esac
+if [ "${1:-}" = bench ]; then
+	lane bench; cp "$2" p/data/script; printf '%-3s %-3s 8  ' "$3" "$4" >p/data/bench
+	for k in 1 2 3; do
+		../ref1 bench "$2" "$3" "$4" 8 "$here/widths1.txt"
+		CBANG_PROFILE_CLOCK=1 CBANG_BUDGET=100000000000 "$cbang" p --headless --fps 0 2>&1 | grep -v ^cbang
+	done
+	exit
+fi
 from=${1:-1}; to=${2:-24}; ops=${3:-3000}; lanes=4
 work1() {
 	lane $1; bad=0; i=$((from + $1))

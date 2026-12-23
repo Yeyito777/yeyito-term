@@ -157,11 +157,37 @@ void t_do() {
     t_step++;
 }
 
+// data/bench holds "COLS ROWS TIMES": time the script as plain output instead.
+void t_bench(int cols, int rows, int times) {
+    core_platform = 1; core_tapped = true;
+    try tnew(cols, rows);
+    long best = 1000000000L;
+    for (int i = 0; i < times; i++) {
+        long start = time_us();
+        int at = 0;
+        while (at < t_size) { at = try core_write(t_script, at, t_size, 0); }
+        long took = time_us() - start;
+        if (took < best) { best = took; }
+    }
+    print("C! ", (double)best / 1000.0d, "ms", (double)t_size / (double)best, "MB/s");
+    long a = time_us();
+    try tresize(cols / 2 + 1, rows);
+    long b = time_us();
+    try tresize(cols, rows);
+    print("C!  resize narrower", (double)(b - a) / 1000.0d, "ms, back", (double)(time_us() - b) / 1000.0d, "ms, history", term.histn);
+}
+
 void init() {
     t_size = try file_read("script", t_script);
     byte s[16];
     int k = file_read("step", s) catch 0;
     if (k > 0) { t_want = try satoi(s, 0, k); }
+    k = file_read("bench", s) catch 0;
+    if (k > 0) {
+        try t_bench(try satoi(s, 0, k), try satoi(s, 4, k - 4), try satoi(s, 8, k - 8));
+        t_at = t_size;
+        quit();
+    }
 }
 
 void tick() {
