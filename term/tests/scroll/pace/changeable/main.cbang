@@ -1,0 +1,23 @@
+// When ticks come, with a window: ten in a row, then a sleep of 200 ms, later
+// of 700 ms. Each line: how long after the tick before it (us), how late
+// tick_us() says it is, and how far apart the refreshes of the two are.
+//   dwm start pace; dwm -e pace run -- sh -c "cbang --fps 0 PATH/pace >/tmp/pace.log 2>&1"; dwm stop pace
+// Every tick should be one refresh after the one before, the one after a "wake" too.
+
+long at[400]; int late[400]; int n; int streak;
+
+void init() { }
+void tick() {
+    if (n < 400) { try at[n] = time_us(); try late[n] = tick_us(); n++; }
+    gpu_begin(GPU_SCREEN, 0xFF000000 | (n * 5)) catch { }
+    gpu_end() catch { }
+    streak++;
+    if (streak == 10) { streak = 0; tick_wait(n < 30 ? 200 : 700); }
+    if (n >= 60) {
+        for (int i = 1; i < n; i++) {
+            print(i % 10 == 0 ? "wake" : "    ", (int)(at[i] - at[i - 1]) catch 0, "late", late[i] catch 0,
+                "refresh step", (int)((at[i] - late[i]) - (at[i - 1] - late[i - 1])) catch 0);
+        }
+        quit();
+    }
+}
