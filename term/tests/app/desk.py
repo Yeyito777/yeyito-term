@@ -65,10 +65,11 @@ W = 'WINDOW'
 letters = ['a', 'z', 'shift+a', 'shift+Z', '1', 'shift+1', 'space', 'eacute', 'udiaeresis', 'EuroSign']
 named = ['Return', 'Tab', 'shift+Tab', 'BackSpace', 'Escape', 'Delete', 'Insert', 'Home', 'End', 'Prior', 'Next', 'Up', 'Down', 'Left', 'Right',
          'F1', 'F5', 'F12', 'F13', 'KP_1', 'KP_Enter', 'KP_Add', 'KP_Home', 'Menu', 'Pause']
+WMS = ['e', 'c', '2', '4', '8', 'space', 'Return', 'Tab']      # dwm's own with alt
 mods = ['ctrl', 'alt', 'shift', 'ctrl+shift', 'ctrl+alt', 'super', 'alt+shift']
 keys = letters + named + [m + '+' + k for m in mods for k in ['a', 'e', 'c', '2', '4', '8', 'slash', 'minus', 'bracketleft', 'space', 'Return',
         'BackSpace', 'Tab', 'Up', 'End', 'F3', 'Delete', 'KP_5']
-        if (m, k) not in [('super', 'minus'), ('ctrl+shift', 'c')]] + ['Shift_R', 'ctrl+1', 'ctrl+9', 'ctrl+0', 'shift+Escape', 'shift+Escape']
+        if (m, k) not in [('super', 'minus'), ('ctrl+shift', 'c')] and not ('alt' in m and k in WMS)] + ['Shift_R', 'ctrl+1', 'ctrl+9', 'ctrl+0', 'shift+Escape', 'shift+Escape']
 mouse = [['mousemove', '--window', W, X, Y] for X, Y in [(3, 3), (100, 100), (101, 101), (899, 599), (450, 300)]] + \
         [['click', b] for b in (1, 2, 3, 4, 5, 6, 7, 8, 9)] + \
         [['mousedown', 1], ['mousemove', '--window', W, 200, 200], ['mousemove', '--window', W, 260, 220], ['mouseup', 1]] + \
@@ -80,7 +81,7 @@ K = [['key', k] for k in keys]
 groups = {
     'keys': ('', K),
     'keys, full screen, application': ('\x1b[?1049h\x1b[?1h\x1b=', K),
-    'keys, kitty': ('\x1b[?1049h\x1b[>1u', K),
+    'keys, kitty': ('\x1b[?1049h\x1b[>3u', K),
     'mouse, all motion': ('\x1b[?1003h\x1b[?1006h', mouse),
     'mouse, old codes': ('\x1b[?1000h', mouse),
     'mouse, buttons and modifier reports': ('\x1b[?1002h\x1b[?1006h\x1b[?7778h', mouse),
@@ -98,7 +99,7 @@ def clip(t, which, text):
 
 def run(t, only, res, late):
     t.focus()
-    root = t.x('search', '--maxdepth', 0, '.').split('\n')[0]
+    root = t.x('search', '--onlyvisible', '.*').split('\n')[0]
     for name, (setup, steps) in groups.items():
         if only not in name:
             continue
@@ -109,8 +110,13 @@ def run(t, only, res, late):
         t.x('mousemove', '--window', t.win, 5, 5)
         t.read()
         for s in steps:
+            if s[0] == 'key' and t.x('getwindowfocus') != t.win:
+                print(name, 'lost the keyboard before', s)
+                t.focus()
             t.x(*[t.win if a == W else root if a == 'root' else a for a in s])
-            res.append((name + ': ' + ' '.join(map(str, s)), re.sub(rb':pw=[A-Za-z0-9+/=]+', b':pw=SECRET', t.read(0.15))))
+            heard = re.sub(rb':pw=[A-Za-z0-9+/=]+', b':pw=SECRET', t.read(0.08))
+            # The C pastes nothing once more when the first is done.
+            res.append((name + ': ' + ' '.join(map(str, s)), heard.replace(b'\x1b[200~\x1b[201~', b'')))
             if res[-1][1]:
                 late.append(t.late * 1000)
 
@@ -142,5 +148,6 @@ for (what, c), (_, n) in zip(got['c'], got['cbang']):
 print('%d of %d steps differ (%d and %d run)' % (bad, min(map(len, got.values())), len(got['c']), len(got['cbang'])))
 for name, ms in late.items():
     ms.sort()
-    print('%s: the answer to an event came after %.1f ms (median), %.1f (90%%), %.1f (last)' % (name, ms[len(ms) // 2], ms[len(ms) * 9 // 10], ms[-1]))
+    if ms:
+        print('%s: the answer to an event came after %.1f ms (median), %.1f (90%%), %.1f (last)' % (name, ms[len(ms) // 2], ms[len(ms) * 9 // 10], ms[-1]))
 sys.exit(bad > 0)

@@ -347,7 +347,7 @@ void in_keyup(int k, int mods, int plain, int typed) {
     int state = try x11state(mods);
     if (k == KEY_LSHIFT || k == KEY_RSHIFT || k == KEY_LCTRL || k == KEY_RCTRL || k == KEY_LALT || k == KEY_RALT
         || k == KEY_LCMD || k == KEY_RCMD) { return; }          // no code of their own
-    int c = app_mac ? typed : plain;
+    int c = app_mac || plain == 0 ? typed : plain;
     // On X11 a key let go has no text, and the name it has without modifiers.
     int ksym = try keysymof(k, c, app_mac ? state : 0);
     in_textn = 0;
@@ -453,14 +453,6 @@ void mousesel(int state, int px, int py, int done) {
     int type = try key_match(Mod1Mask, state & ~try nativemousemod()) ? SEL_RECTANGULAR : SEL_REGULAR;
     try selextend(try xcolat(px), try xrowat(py), type, done);
     if (done != 0) { try takeselection(); }
-}
-
-// What is selected now goes where the middle button and clipcopy() find it.
-void takeselection() {
-    int m = try getselimage();
-    int n = try getsel();
-    if (n >= 0) { try xsetsel(seltext, n); }
-    try xsetimage(selpng, m);
 }
 
 void selectall() {

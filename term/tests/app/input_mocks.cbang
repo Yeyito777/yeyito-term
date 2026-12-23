@@ -8,3 +8,4 @@ void selpaste() { try say("selpaste\n"); }
 void x5522paste(bool primary) { try say("5522"); try sayi(primary ? 1 : 0); try saye(); }
 bool app_mac;
 void persist_set_save_cmd(const byte[] s, int at, int n) { }
+void takeselection() { try getselimage(); try getsel(); }

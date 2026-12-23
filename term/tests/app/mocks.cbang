@@ -98,3 +98,5 @@ int xrowat(int py) {
 bool on_mac() { return false; }
 bool ttywaiting() { return false; }
 bool xneedframe() { return false; }
+int graphics_selection_more() { return 0; }
+void graphics_selection_drop() { }

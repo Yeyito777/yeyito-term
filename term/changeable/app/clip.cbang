@@ -7,6 +7,8 @@ int clip_primaryn = -1;             // -1: none yet
 byte clip_image[16777216];          // and as a picture (PNG)
 int clip_imagen;
 bool clip_fresh;                    // not told to the system yet
+bool clip_making;                   // the picture is still being made (graphics_selection_more),
+bool clip_makecopy;                 // and the clipboard is to have it as well
 
 int clip_job;                       // the paste under way: JOB_...
 int clip_at; int clip_end;          // and how far it is typed
@@ -22,6 +24,7 @@ const int JOB_5522 = 3;             // the slot is OSC 5522's
 
 void xsetsel(const byte[] s, int n) {
     if (n < 0) { return; }
+    if (clip_making) { clip_making = false; try graphics_selection_drop(); }
     clip_primaryn = try imin(n, len(clip_primary));
     try sput(clip_primary, 0, s, 0, clip_primaryn);
     clip_imagen = 0;
@@ -46,7 +49,19 @@ void clip_flush() {
     try clip_offer(CLIP_SELECTED);
 }
 
-void clipcopy() { try clip_offer(CLIP_COPIED); }
+void clipcopy() { try clip_offer(CLIP_COPIED); clip_makecopy = clip_making; }
+
+// What is selected now goes where the middle button and clipcopy() find it. A
+// large picture takes some ticks to make and comes later.
+void takeselection() {
+    int m = try getselimage();
+    int n = try getsel();
+    clip_making = false;
+    if (n >= 0) { try xsetsel(seltext, n); }
+    try xsetimage(selpng, m);
+    clip_making = m < 0;
+    clip_makecopy = false;
+}
 void xclipcopy() { try clipcopy(); }
 
 int b64digit(int c) {
@@ -531,6 +546,14 @@ void c55_macok() {
 
 void clip_tick() {
     clip_more = false;
+    if (clip_making) {
+        int n = try graphics_selection_more();
+        if (n < 0) { clip_more = true; }
+        else {
+            clip_making = false;
+            if (n > 0) { try xsetimage(selpng, n); if (clip_makecopy) { try clip_offer(CLIP_COPIED); } }
+        }
+    }
     if (clip_job == JOB_ASKED) {
         int state = clip_state();
         if (state == CLIP_READY) { try paste_begin(); }
