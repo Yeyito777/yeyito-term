@@ -231,11 +231,11 @@ void draw_segment(int line, int x1, int y, int x2) {
     }
     draw_lanen[DRAW_TEXT] = text;
     if (runbg != draw_clear) { try draw_rect(DRAW_BGS, runx, cy, runw, ch, runbg); }
-    if (debug_mode != 0 && !plain && draw_prompt.x >= 0 && y >= draw_prompt.x && y <= draw_prompt.y) { try draw_promptlabel(x1, y, cy, ch, base); }
+    if (draw_mac && debug_mode != 0 && !plain && draw_prompt.x >= 0 && y >= draw_prompt.x && y <= draw_prompt.y) { try draw_promptlabel(x1, y, cy, ch, base); }
     try draw_endcell();
 }
 
-// With -d the lines taken for the prompt say so, after their text.
+// On macOS with -d the lines taken for the prompt say so, after their text.
 void draw_promptlabel(int x1, int y, int cy, int ch, int base) {
     byte label[16];
     copy(label, "     prompt line");

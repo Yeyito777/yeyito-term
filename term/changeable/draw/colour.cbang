@@ -85,7 +85,7 @@ int xparsecolor(const byte[] name, int at, int n) {
             }
             if (i < want - 1) { if (p >= end) { return -1; } p++; }
         }
-        return p == end ? c : -1;
+        return p == end || (!rgba && try name[p] == '/') ? c : -1;        // X reads three and no further
     }
     return try draw_namedcolor(name, at, n);
 }
@@ -108,7 +108,8 @@ int draw_namedcolor(const byte[] name, int at, int n) {
             if (try key[i] < '0' || try key[i] > '9' || i > 6) { return -1; }
             v = v * 10 + try key[i] - '0';
         }
-        return v > 100 ? -1 : (v * 255 + 50) / 100 * 0x010101;
+        // X's own table has these two rounded down
+        return v > 100 ? -1 : ((v * 255 + 50) / 100 - (v == 50 || v == 90 ? 1 : 0)) * 0x010101;
     }
     int size = asset_read("colors.txt", draw_names) catch 0;
     int p = 0;

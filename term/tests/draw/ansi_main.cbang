@@ -1,7 +1,24 @@
 // The whole way: data/scene.ansi through the terminal's own parser, and what
-// data/do.bin says besides: a selection (from, to, kind), the cursor's shape.
+// data/do.bin says besides: a selection (1, from, to, kind) and, seventh, zoom steps.
 byte sm_buf[4194304]; int sm_do[8]; int sm_ticks;
+// What each line of data/colours.txt is as a colour, to data/out.txt.
+byte cm_buf[4096]; byte cm_out[8192];
+void sm_colours() {
+    int n = try file_read("colours.txt", cm_buf) catch 0; int k = 0; int from = 0;
+    for (int i = 0; i < n; i++) {
+        if (try cm_buf[i] != 10) { continue; }
+        int c = try xparsecolor(cm_buf, from, i - from);
+        for (int j = from; j < i; j++) { try cm_out[k] = try cm_buf[j]; k++; }
+        byte hex[3]; copy(hex, " = "); for (int j = 0; j < 3; j++) { try cm_out[k] = try hex[j]; k++; }
+        if (c < 0) { try cm_out[k] = 'n'; try cm_out[k + 1] = 'o'; k += 2; }
+        else { for (int s = 20; s >= 0; s -= 4) { int d = (c >> s) & 15; try cm_out[k] = (byte)(d < 10 ? '0' + d : 'a' + d - 10); k++; } }
+        try cm_out[k] = 10; k++; from = i + 1;
+    }
+    if (n > 0) { try file_write("out.txt", cm_out, k); }
+}
+
 void init() {
+    try sm_colours();
     int n = try file_read("size.bin", sm_buf);
     int w = try get_int(sm_buf, 0); int h = try get_int(sm_buf, 4);
     win.mode = MODE_VISIBLE | MODE_ONSCREEN | MODE_NUMLOCK | (try get_int(sm_buf, 8) != 0 ? MODE_FOCUSED : 0);
@@ -17,6 +34,7 @@ void init() {
     try ttyparse(sm_buf, n);
     n = file_read("do.bin", sm_buf) catch 0;
     for (int i = 0; i < 8 && n >= 32; i++) { try sm_do[i] = try get_int(sm_buf, i * 4); }
+    for (int i = 0; i < sm_do[6]; i++) { try zoom(1.0d); }
     if (sm_do[0] != 0) {
         try selstart(sm_do[1], sm_do[2], 0);
         try selextend(sm_do[3], sm_do[4], sm_do[5], 0);
@@ -27,5 +45,5 @@ void init() {
 void tick() {
     try font_tick();
     sm_ticks++;
-    if (sm_ticks < 5 || try xneedframe()) { try draw(); }
+    if (sm_ticks < 12 || try xneedframe()) { try draw(); }
 }

@@ -1,0 +1,26 @@
+#fff
+#8a1
+#12ab9f
+#123456789
+#12ab34cd56ef
+#zzz
+#12345
+rgb:f/8/0
+rgb:ff/80/01
+rgb:fff/800/123
+rgb:ffff/8000/1234
+rgb:f/80/123
+rgb:ff/80
+rgb:ff/80/01/22
+red
+Red
+DarkSlateGray
+dark slate gray
+light goldenrod yellow
+peachpuff
+gray50
+grey0
+gray100
+gray101
+rebeccapurple
+nosuch
