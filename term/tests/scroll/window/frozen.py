@@ -22,12 +22,12 @@ for run in range(first, last + 1):
     for f in ('ready', 'col'): sh(f'rm -f {D}/{f}')
     cmd = f'exec env ST_SMOOTHSCROLL_LOG=1 {cbang} --many --allow pty,clipboard,files --class St {term} -- -g 180x48 -e python3 -B {here}/glides.py {D}/ready'
     p = sp.Popen(['systemd-run', '--user', '--quiet', '--collect', f'--unit=st-{n}-{os.getpid()}', '--nice=5', f'--setenv=DISPLAY={d}', f'--setenv=PATH={os.environ["PATH"]}', 'sh', '-c', f'{cmd} > {D}/out 2>&1'])      # lives on when this script ends
-    for i in range(600):
+    for i in range(1200):
         if os.path.exists(f'{D}/ready'): break
         time.sleep(.1)
     else: print(run, 'st never came', open(f'{D}/out').read()[-300:], flush=True); sh(f'dwm stop {n}'); continue
     for i in range(100):
-        w = sh(f"DISPLAY={d} xdotool search --onlyvisible --class '^St$'").stdout.split()
+        w = sh(f"DISPLAY={d} xdotool search --onlyvisible --class '^(St|st-256color)$'").stdout.split()
         if w: break
         time.sleep(.1)
     else: print(run, 'no window', flush=True); end(); sh(f'dwm stop {n}'); continue

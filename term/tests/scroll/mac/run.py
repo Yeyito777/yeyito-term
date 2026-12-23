@@ -30,7 +30,7 @@ else: print('never ready'); print(open(f'{D}/{kind}.out').read()); sys.exit(1)
 time.sleep(1.5); pid = int(open(f'{D}/{kind}.pid').read())
 lib = ctypes.CDLL('/usr/lib/libproc.dylib')
 def cpu():
-    b = (ctypes.c_uint64 * 40)(); lib.proc_pid_rusage(pid, 4, b); return (b[2] + b[3]) * 125 / 3 / 1e6      # ms
+    b = (ctypes.c_uint64 * 40)(); lib.proc_pid_rusage(pid, 4, b); return (b[2] + b[3]) * 125 / 3 / 1e6, b[31] / 1e6, b[32] / 1e6, b[33] / 1e6      # ms, million instructions and cycles, mJ
 marks = sorted({x for p in parts.values() for x in p}); got = {}
 todo = sorted([(a, 'act', b) for a, b in T if kind == 'cb'] + [(m, 'cpu', m) for m in marks], key=lambda x: x[0])
 me = f'{term}@1'; ps = []
@@ -44,7 +44,7 @@ for a, w, b in todo:
         k = 'KEY_PAGEUP' if b == 'pgup' else 'KEY_PAGEDOWN'
         ps.append(sp.Popen(f'{cbang} key {me} KEY_LSHIFT 1; {cbang} key {me} {k} 1; {cbang} key {me} {k} 0; {cbang} key {me} KEY_LSHIFT 0', shell=True, stdout=sp.DEVNULL))
 for p in ps: p.wait()
-out = {n: dict(cpu_ms=got[b][0] - got[a][0], wall_ms=got[b][1] - got[a][1], a=a, b=b) for n, (a, b) in parts.items()}
+out = {n: dict(**{w: got[b][0][i] - got[a][0][i] for i, w in enumerate(('cpu_ms', 'minstr', 'mcycles', 'mj'))}, wall_ms=got[b][1] - got[a][1], a=a, b=b) for n, (a, b) in parts.items()}
 json.dump(out, open(f'{D}/{kind}.cpu', 'w')); print(json.dumps(out)); print(copies)
 if kind == 'cb':
     for c in ('perf', 'gpu'):

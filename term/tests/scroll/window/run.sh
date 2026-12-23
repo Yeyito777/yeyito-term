@@ -19,7 +19,7 @@ begin() {        # begin SCRIPT ARG...: in both; $W is each one's name
 	dwm -e scrollc$n run -- env ST_SMOOTHSCROLL_LOG="$d/c.log" "$st" -e python3 -B "$here/$s" $(echo "$@" | sed 's/WHO/c/') >/dev/null 2>&1 &
 	dwm -e scrollcb$n run -- env ST_SMOOTHSCROLL_LOG=1 "$cbang" --many $fps --allow pty,clipboard,files --class St "$term" -- -e python3 -B "$here/$s" $(echo "$@" | sed 's/WHO/cb/') >"$d/cb.out" 2>&1 &
 	i=0; while [ $i -lt 300 ]; do
-		c=$(DISPLAY=$C xdotool search --onlyvisible --class st 2>/dev/null | head -1); b=$(DISPLAY=$B xdotool search --onlyvisible --class '^St$' 2>/dev/null | head -1)
+		c=$(DISPLAY=$C xdotool search --onlyvisible --class st 2>/dev/null | head -1); b=$(DISPLAY=$B xdotool search --onlyvisible --class '^(St|st-256color)$' 2>/dev/null | head -1)
 		[ -n "$c" ] && [ -n "$b" ] && [ -e "$d/step_ready_c" ] && [ -e "$d/step_ready_cb" ] && break; i=$((i+1)); sleep .1
 	done
 	[ $i -lt 300 ] || { echo "no terminal came: C '$c', C! '$b'"; cat "$d/cb.out"; exit 1; }
