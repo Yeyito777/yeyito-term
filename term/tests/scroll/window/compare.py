@@ -16,11 +16,11 @@ if what == 'still':
 else:
     rests = {}
     for k in ('c', 'cb'):
-        ph = [l.split(None, 1) for l in open(f'{D}/phase_{k}')]; ph = [(float(a), b.strip()) for a, b in ph]
+        ph = [l.split(None, 1) for l in open(f'{D}/phase_{k}')]; ph = [(float(a), b.strip()) for a, b in ph]; at = {n: a for a, n in ph}
         G = [[float(x) for x in l.split()] for l in open(f'{D}/{k}.col')]
         L = np.array([[float(x) for x in l.split()] for l in open(f'{D}/{k}.log')]); t = L[:, 1]
         if k == 'cb': t = t + ph[-1][0] - t[-1]         # its clock starts with the program: tied at the last frame
-        rests[k] = [(int(x[1]), int(x[2])) for x, y in zip(G, G[1:]) if y[0] - x[0] > 180 and x[1] >= 0 and ph[3][0] <= x[0] < ph[4][0]]
+        rests[k] = [(int(x[1]), int(x[2])) for x, y in zip(G, G[1:]) if y[0] - x[0] > 180 and x[1] >= 0 and at['wheel and pages'] <= x[0] < at['app mode']]
         for (a, n), (b, _) in zip(ph, ph[1:]):
             g = [x for x in G if a <= x[0] < b and x[1] >= 0]
             back = sum((q[1] + 1) * 20.3 - q[2] < (p[1] + 1) * 20.3 - p[2] - 2 for p, q in zip(g, g[1:]))
@@ -30,6 +30,15 @@ else:
             f = lambda v: 'ms apart, 5% 50% 95% most: ' + ' '.join(f'{x:5.1f}' for x in np.percentile(v, [5, 50, 95, 100])) if len(v) else '-'
             d = np.diff(t[(t >= a) & (t < b)]); h = np.diff([x[0] for x in g])
             print(f'{k:2} {n:27} back {back if n != "wheel and pages" else "-"}  frames {len(d):4} {f(d[d < 45])}  | shown {len(h):4} {f(h[h < 45])}')
+    # In app mode frames come when the app sends them. Before that, the log's times are the refreshes frames belong to. A glide's first frame comes at once, between two.
+    t = t[t < at['app mode']]; p = np.median(np.diff(t)); one = missed = double = 0
+    for i in range(2, len(t)):
+        if t[i] - t[i - 2] > 60: continue               # a glide's beginning
+        k = (t[i] - t[i - 1]) / p
+        if k < .5: double += 1
+        elif k < 1.5: one += 1
+        else: missed += round(k) - 1
+    print(f'cb: glides of its own: a refresh each {p:.2f} ms; {one} frames one refresh after the last, {missed} refreshes without one, {double} with two')
     same = rests['c'] == rests['cb']; bad += not same
     print('the wheel and pages come to rest', 'at the same places' if same else f'elsewhere: {rests}')
 sys.exit(bad > 0)

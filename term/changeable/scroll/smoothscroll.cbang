@@ -113,8 +113,8 @@ double ss_last;
 double ss_now() {
     if (clock_set) { return clock_test; }
     double t = try now_ms();
-    int late = tick_us();
-    if (late < 50000) { t -= late / 1000.0d; }
+    double refresh = (double)frame_us() / 1000.0d;
+    if (t - refresh < 50.0d) { t = refresh; }
     if (t < ss_last && ss_last - t < 100.0d) { return ss_last; }
     ss_last = t;
     return t;

@@ -19,4 +19,5 @@ int main(int c,char**v){Display*d=XOpenDisplay(v[1]);if(!d)return 1;
    for(int k=e;k<h;k++){int n=num(cur[k]);if(n!=m&&n!=m+1)hole++;m=n;}
    printf("%.3f %d %d %d %.3f\n",t,a,e,hole,t-prev);memcpy(last,cur,h*sizeof*cur);}
   prev=t;struct timespec s={0,400000};nanosleep(&s,0);}
+ printf("%.3f -2 0 0 0\n",now());
 }

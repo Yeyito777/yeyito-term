@@ -390,7 +390,7 @@ int ps_time(const byte[] name, int n) {         // when that save was made, in s
 // The newest save of a terminal that is gone; with sweep, remove the old ones.
 int ps_orphan(byte[] dst, bool sweep) {
     byte names[262144];
-    int n = try file_names(names);
+    int n = file_names(names);
     int now = (int)(utc_ms() / 1000L);
     int best = 0;
     int bestn = 0;
@@ -418,7 +418,7 @@ bool ps_alive(const byte[] name, int n) {
     int dash = n;
     while (dash > 0 && try name[dash - 1] != '-') { dash--; }
     int k = try satoi(name, dash, n - dash);
-    if (!try copy_running(k)) { return false; }
+    if (!copy_running(k)) { return false; }
     byte path[32];
     int p = try sputs(path, 0, "copy-");
     try sputi(path, p, k);

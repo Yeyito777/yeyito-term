@@ -11,6 +11,8 @@ double app_due;                     // and may wait for more until then
 double app_lastblink;
 double app_lastsave;
 bool app_unsaved;                   // something came since the last save
+bool app_inframe;                   // something glides: this tick was to come at the display's next refresh
+long app_refresh;                   // when the last refresh was that a tick came for
 int app_overlays;                   // overlay_version as last drawn
 
 // ---- the arguments ----
@@ -255,6 +257,22 @@ void sleep_atmost(double ms) {
     if (app_sleep == TICK_NOTHING || w < app_sleep) { app_sleep = w; }
 }
 
+// While something glides, output is read in the first half of each refresh: the
+// other is for the frame. Always some, however late it is.
+int frame_readus() { return try imax(1000, refresh_us() / 2 - (int)(time_us() - app_refresh)); }
+
+// While something glides: to the display's next refresh. If the program has more
+// to say it is read meanwhile, not a little at each refresh.
+void frame_wait(bool more) {
+    while (more && time_us() - app_refresh < refresh_us() / 2) {
+        more = try ttyread_for(try frame_readus()) > 0;
+        if (more) { app_drawing = true; app_unsaved = true; }
+        if (try ttywaiting()) { break; }        // this tick can do no more
+    }
+    app_inframe = true;
+    tick_wait_frame();
+}
+
 void app_tick() {
     if (app_state == 2) { return; }
     if (app_state == 0) {
@@ -262,7 +280,10 @@ void app_tick() {
         app_state = 1;
         try app_start();
     }
-    if (try closing()) {                // the window was closed, or the session ends
+    bool inframe = app_inframe;
+    app_inframe = false;
+    if (!inframe || !tick_early()) { app_refresh = frame_us(); }
+    if (closing()) {                // the window was closed, or the session ends
         app_state = 2;
         try persist_save(true);
         try ttyhangup();
@@ -285,26 +306,20 @@ void app_tick() {
     // What is left over is handled in a tick right after this one. Whether there
     // is more in the pty shows only when a read finds nothing.
     bool more = false;
-    if (try ttyread() > 0) { news = true; app_unsaved = true; more = true; }
+    if ((inframe ? try ttyread_for(try frame_readus()) : try ttyread()) > 0) { news = true; app_unsaved = true; more = true; }
     if (try input_tick()) { news = true; }
     try clip_flush();
     if (clip_more) { more = true; }
     if (win_urgent && (win.mode & MODE_FOCUSED) != 0) { win_urgent = false; }
     if (try ttyended()) {
         try persist_cleanup();
-        try exit_status(try ttystatus() != 0 ? 1 : 0);
+        exit_status(try ttystatus() != 0 ? 1 : 0);
         app_state = 2;
         quit();
         return;
     }
 
     double now = try now_ms();
-    bool video = false;
-    double videowait = -1.0d;
-    if (try graphics_video_count() > 0) {
-        videowait = try video_tick();
-        video = try video_changed();
-    }
 
     // New content is given up to 2 ms for the rest of it to come, less the
     // longer it goes on, and none after 33 ms. So a frame shows a program's whole
@@ -314,6 +329,16 @@ void app_tick() {
     if (news) {
         if (!app_drawing) { app_drawing = true; app_trigger = now; }
         app_due = now + (MAX_LATENCY - (now - app_trigger)) / MAX_LATENCY * MIN_LATENCY;
+    }
+    // While something glides there is one frame for each refresh. What comes in
+    // between is taken in, and shows in the frame at the next one.
+    if (gliding && inframe && tick_early()) { try frame_wait(more); return; }
+
+    bool video = false;
+    double videowait = -1.0d;
+    if (try graphics_video_count() > 0) {
+        videowait = try video_tick();
+        video = try video_changed();
     }
     if (app_drawing && !gliding && !video && now < app_due) {
         if (clip_more || try ttywaiting()) { tick_wait(0); return; }
@@ -327,6 +352,7 @@ void app_tick() {
     // A synchronized update shows when it is over; one that never ends, after 150 ms.
     if ((win.mode & MODE_SYNC) != 0) {
         double left = SYNC_TIMEOUT - (now - sync_start);
+        if (left > 0.0d && gliding && inframe) { try frame_wait(more); return; }
         if (left > 0.0d) { tick_wait(more ? 0 : try imax(1, (int)ceil(left))); return; }
         try xsetmode(0, MODE_SYNC);
     }
@@ -371,13 +397,13 @@ void app_tick() {
     }
 
     // draw() is where a new scroll is noticed. While something moves, a frame
-    // each refresh: a tick that does not sleep is followed by one there.
+    // each refresh.
     glide = try smoothscroll_timeout();
     if (glide >= 0.0d) {
-        if (glide < 1.0d) { return; }
+        if (glide < 1.0d) { try frame_wait(more); return; }
         try sleep_atmost(glide);
     }
-    if (videowait >= 0.0d && videowait < 1.0d) { return; }
+    if (videowait >= 0.0d && videowait < 1.0d) { tick_wait_frame(); return; }
     if (try xneedframe()) { try sleep_atmost(1.0d); }
     if (more) { app_sleep = 0; }
     tick_wait(app_sleep);
