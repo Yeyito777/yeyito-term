@@ -954,13 +954,20 @@ evrow(XEvent *e)
 	return y / win.ch;
 }
 
+/* The modifier that keeps the mouse for st itself while an app tracks it. */
+static uint
+nativemousemod(void)
+{
+	return IS_SET(MODE_MODREPORT) ? forcemousemodreport : forcemousemod;
+}
+
 void
 mousesel(XEvent *e, int done)
 {
 	int type, seltype = SEL_REGULAR;
 	unsigned char *png = NULL;
 	size_t png_length = 0;
-	uint state = e->xbutton.state & ~(Button1Mask | forcemousemod);
+	uint state = e->xbutton.state & ~(Button1Mask | nativemousemod());
 
 	for (type = 1; type < LEN(selmasks); ++type) {
 		if (match(selmasks[type], state)) {
@@ -1048,6 +1055,38 @@ mousereport(XEvent *e)
 	ttywrite(buf, len, 0);
 }
 
+/* A modifier pressed or let go (docs/modifier-report.md): with mode 7778 on
+ * and the pointer over the focused window, tell the app the new Shift/Alt/
+ * Control state and the pointer's cell. Never a mouse report: the pointer did
+ * not move. */
+static void
+modifierchange(uint state)
+{
+	static uint previous;
+	uint mods = (state & ShiftMask ? 1 : 0) | (state & Mod1Mask ? 2 : 0)
+	          | (state & ControlMask ? 4 : 0);
+	XEvent at = {0};
+	Window root, child;
+	int rootx, rooty, x, y, len;
+	uint mask;
+	char buf[48];
+
+	if (mods == previous)
+		return;
+	previous = mods;
+	if (!IS_SET(MODE_MODREPORT) || !IS_SET(MODE_FOCUSED))
+		return;
+	if (!XQueryPointer(xw.dpy, xw.win, &root, &child, &rootx, &rooty,
+	                   &x, &y, &mask) ||
+	    x < 0 || y < 0 || x >= win.w || y >= win.h)
+		return;
+	at.xbutton.x = x;
+	at.xbutton.y = y;
+	len = snprintf(buf, sizeof(buf), "\033[?7778;%u;%d;%d~",
+	               mods, evcol(&at) + 1, evrow(&at) + 1);
+	ttywrite(buf, len, 0);
+}
+
 uint
 buttonmask(uint button)
 {
@@ -1071,7 +1110,7 @@ mouseaction(XEvent *e, uint release)
 		if (ms->release == release &&
 		    ms->button == e->xbutton.button &&
 		    (match(ms->mod, state) ||  /* exact or forced */
-		     match(ms->mod, state & ~forcemousemod))) {
+		     match(ms->mod, state & ~nativemousemod()))) {
 			ms->func(&(ms->arg));
 			return 1;
 		}
@@ -1090,7 +1129,7 @@ bpress(XEvent *e)
 	if (1 <= btn && btn <= 11)
 		buttons |= 1 << (btn-1);
 
-	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & nativemousemod())) {
 		mousereport(e);
 		return;
 	}
@@ -1456,7 +1495,7 @@ brelease(XEvent *e)
 	if (1 <= btn && btn <= 11)
 		buttons &= ~(1 << (btn-1));
 
-	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & nativemousemod())) {
 		mousereport(e);
 		return;
 	}
@@ -1470,7 +1509,7 @@ brelease(XEvent *e)
 void
 bmotion(XEvent *e)
 {
-	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & nativemousemod())) {
 		mousereport(e);
 		return;
 	}
@@ -2042,6 +2081,14 @@ xinit(int cols, int rows)
 	/* colors */
 	xw.cmap = XDefaultColormap(xw.dpy, xw.scr);
 	xloadcols();
+
+	/* Modifier changes, for mode 7778: XKB reports the state after the
+	 * change, to every client, also when a grab takes the key itself. */
+	if (XkbQueryExtension(xw.dpy, NULL, &xw.xkbevent, NULL, NULL, NULL))
+		XkbSelectEventDetails(xw.dpy, XkbUseCoreKbd, XkbStateNotify,
+		                      XkbModifierStateMask, XkbModifierStateMask);
+	else
+		xw.xkbevent = -1;
 
 	/* adjust fixed window geometry */
 	win.w = 2 * borderpx + cols * win.cw;
@@ -3488,6 +3535,12 @@ run(void)
 		while (XPending(xw.dpy)) {
 			xev = 1;
 			XNextEvent(xw.dpy, &ev);
+			if (ev.type == xw.xkbevent) {
+				XkbEvent *xkb = (XkbEvent *)&ev;
+				if (xkb->any.xkb_type == XkbStateNotify)
+					modifierchange(xkb->state.mods);
+				continue;
+			}
 			if (xisautorepeatrelease(&ev))
 				continue;
 			/* XIM may filter KeyRelease even though the kitty keyboard

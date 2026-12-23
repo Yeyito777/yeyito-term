@@ -26,6 +26,7 @@ typedef struct {
 	Drawable buf;
 	XftGlyphFontSpec *specbuf;
 	Atom xembed, wmdeletewin, netwmname, netwmiconname, netwmpid;
+	int xkbevent;		/* event type of XKB events, -1 without XKB */
 	Atom stcwd, stnotify, stsavecmd, clip5522;
 	struct {
 		XIM xim;

@@ -219,6 +219,10 @@ static uint forcemousemod = Mod1Mask;
 #else
 /* Shift: dwm's MODKEY is Alt, and dwm takes Alt+click before st sees it. */
 static uint forcemousemod = ShiftMask;
+/* Instead of it while an app has modifier reports on (mode 7778): the app
+ * uses Shift with the mouse itself (Exocortex's Shift+hover and Shift+click),
+ * so Super+drag selects natively there. */
+static uint forcemousemodreport = Mod4Mask;
 #endif
 
 /*

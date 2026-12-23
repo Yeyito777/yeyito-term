@@ -467,6 +467,7 @@ test_gpu_regressions: st
 	@./tests/test_image_occlusion.sh
 ifneq ($(UNAME_S),Darwin)
 	@./tests/test_video_e2e.sh
+	@./tests/test_shift_mouse.sh
 endif
 
 test_aerospace_launcher: $(LAUNCHER)

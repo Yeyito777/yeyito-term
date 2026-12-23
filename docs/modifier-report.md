@@ -20,7 +20,7 @@ CSI ? 7778 ; MODS ; COL ; ROW ~
   Caps Lock, Command and fn are not reported, and a change to only those
   sends nothing.
 - `COL`, `ROW` are the 1-based cell under the pointer.
-- Only when the pointer is over the terminal in the key window. A change
+- Only when the pointer is over the terminal in the focused window. A change
   while it is elsewhere sends nothing.
 
 It is not a mouse report: the pointer did not move, so st sends no mouse
@@ -31,8 +31,13 @@ The mode is an application mode: st clears it with the other app modes when
 an application boundary is lost (`MODE_APPRESET`), so a TUI should set it
 alongside its mouse modes and reset it on exit and suspend.
 
-macOS only for now (`flagsChanged:` in `macos/backend.m`). On Linux the mode
-can be set and queried but sends nothing.
+macOS: `flagsChanged:` in `macos/backend.m`. Linux: XKB state events,
+`modifierchange()` in `x.c`.
+
+On Linux, st normally keeps Shift+mouse for its own selection (dwm takes Alt).
+While an app has this mode on, Shift+mouse goes to the app and Super+drag
+selects natively instead (`forcemousemodreport` in `config.h`). On macOS that
+is always Option.
 
 Exocortex uses it to show its task panel's Shift+hover highlight as soon as
 Shift goes down or up.
