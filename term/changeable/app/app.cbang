@@ -158,49 +158,28 @@ int env_add(byte[] env, int at, const byte[] lit) {
     return at + 1;
 }
 
-// What execsh() does: the program, its environment and where it starts.
-void start_program(const byte[] cwd) {
-    byte env[4096];
-    int m = try env_add(env, 0, "TERM=st-256color");
-    m = try env_add(env, m, "COLUMNS");
-    m = try env_add(env, m, "LINES");
-    m = try env_add(env, m, "TERMCAP");
-    m = try env_add(env, m, "SDL_VIDEO_X11_WMCLASS");       // cbang's own
+// Start the program: the command, or what ttynew() finds for a terminal without one.
+void start_program() {
+    byte env[256];
+    int m = try env_add(env, 0, "SDL_VIDEO_X11_WMCLASS");       // cbang's own, not for the shell
     m = try env_add(env, m, "SDL_VIDEO_WAYLAND_WMCLASS");
     m = try sputs(env, m, "WINDOWID=");
     m = try sputi(env, m, window_id());
     try env[m] = 0;
     m++;
-    byte home[1024];
-    int n = env_read("SHELL", home);
-    if (n == 0) { m = try env_add(env, m, app_mac ? "SHELL=/bin/zsh" : "SHELL=/bin/sh"); }
-
     byte args[262144];
     int k = 0;
     if (opt_cmd >= 0) {
-        for (int i = opt_cmd; i < arg_n; i++) {
-            k = try sput(args, k, arg_all, try arg_at[i], try arg_len[i] + 1);
-        }
-    } else if (try persist_is_ephemeral()) {
-        byte cmd[4096];
-        int c = try persist_get_altcmd(cmd);
-        if (c > 0) {
-            k = n > 0 ? try sput(args, 0, home, 0, n) : try sputs(args, 0, app_mac ? "/bin/zsh" : "/bin/sh");
-            try args[k] = 0;
-            k = try env_add(args, k + 1, "-ic");
-            k = try sput(args, k, cmd, 0, c);
-            try args[k] = 0;
-            k++;
-        }
+        for (int i = opt_cmd; i < arg_n; i++) { k = try sput(args, k, arg_all, try arg_at[i], try arg_len[i] + 1); }
     }
-    try ttynew(args, k, env, m, cwd);
+    ttynew(args, k, env, m, "") catch (e) {
+        print("st: the program cannot be started:", e);
+        quit();
+    }
 }
 
 void app_init() {
-    app_mac = gpu_backend() == GPU_METAL;
-    long size = disk_size("/System/Library/CoreServices/SystemVersion.plist") catch { size = 0L; }
-    if (size > 0L) { app_mac = true; }
-
+    app_mac = try on_mac();
     try args_read();
     opt_cols = DEFAULT_COLS;
     opt_rows = DEFAULT_ROWS;
@@ -241,20 +220,19 @@ void app_init() {
 
     try persist_init();
     try persist_register();
-    byte cwd[4097];
-    int n = try persist_get_cwd(cwd);
-    try cwd[n] = 0;
-    try start_program(cwd);
+    try start_program();
 
     // A program that was on the other screen starts again by its command. One
     // just started with -e is running already.
     if (try persist_should_reexecute_altcmd(saved)) {
-        n = try persist_get_altcmd(cwd);
-        try ttywrite(cwd, n, 1);
+        byte cmd[4096];
+        int n = try persist_get_altcmd(cmd);
+        try ttywrite(cmd, n, 1);
         try ttywrite("\n", 1, 1);
     } else if (opt_orphan && opt_saven == 0) {
-        n = try sputs(cwd, 0, "echo 'st: no orphan save directory found'\n");
-        try ttywrite(cwd, n, 1);
+        byte msg[64];
+        int n = try sputs(msg, 0, "echo 'st: no orphan save directory found'\n");
+        try ttywrite(msg, n, 1);
     }
     app_lastblink = -100000.0d;
     app_lastsave = try now_ms();
@@ -287,8 +265,13 @@ void app_tick() {
     }
     try props_tick();
     try clip_tick();
-    if (try ttyread() > 0) { news = true; app_unsaved = true; }
+    // What is left over is handled in a tick right after this one. Whether there
+    // is more in the pty shows only when a read finds nothing.
+    bool more = false;
+    if (try ttyread() > 0) { news = true; app_unsaved = true; more = true; }
     if (try input_tick()) { news = true; }
+    try clip_flush();
+    if (clip_more) { more = true; }
     if (win_urgent && (win.mode & MODE_FOCUSED) != 0) { win_urgent = false; }
     if (try ttyended()) {
         try persist_cleanup();
@@ -314,6 +297,7 @@ void app_tick() {
         app_due = now + (MAX_LATENCY - (now - app_trigger)) / MAX_LATENCY * MIN_LATENCY;
     }
     if (app_drawing && !gliding && !video && now < app_due) {
+        if (clip_more || try ttywaiting()) { tick_wait(0); return; }
         app_sleep = TICK_NOTHING;
         try sleep_atmost(app_due - now);
         if (videowait >= 0.0d) { try sleep_atmost(videowait); }
@@ -324,7 +308,7 @@ void app_tick() {
     // A synchronized update shows when it is over; one that never ends, after 150 ms.
     if ((win.mode & MODE_SYNC) != 0) {
         double left = SYNC_TIMEOUT - (now - sync_start);
-        if (left > 0.0d) { tick_wait(try imax(1, (int)ceil(left))); return; }
+        if (left > 0.0d) { tick_wait(more ? 0 : try imax(1, (int)ceil(left))); return; }
         try xsetmode(0, MODE_SYNC);
     }
 
@@ -373,5 +357,6 @@ void app_tick() {
         try sleep_atmost(glide);
     }
     if (videowait >= 0.0d && videowait < 1.0d) { return; }
+    if (more) { app_sleep = 0; }
     tick_wait(app_sleep);
 }

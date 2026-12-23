@@ -842,7 +842,7 @@ void tsetmode(bool set) {
             case 1006: try xsetmode(on, MODE_MOUSESGR);         // extended reporting mode
             case 1034: try xsetmode(on, MODE_8BIT);             // 8-bit mode for keyboard input
             case 1049, 47, 1047:                                // swap screen; 1049 with the cursor
-                if (!ALLOW_ALTSCREEN) { continue; }
+                if (!ALLOW_ALTSCREEN || app_noalt) { continue; }
                 if (a == 1049) { try tcursor(set); }
                 bool alt = (term.mode & MODE_ALTSCREEN) != 0;
                 // 1049 enters a freshly cleared alternate screen, and leaving it

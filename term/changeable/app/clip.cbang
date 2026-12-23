@@ -125,7 +125,7 @@ void paste_bracket(const byte[] code) {
 // Type the text, a piece each tick if it is long. Lines end in a carriage
 // return, as Enter does.
 void paste_type() {
-    byte piece[65536];
+    byte piece[16384];
     int spare = budget_left() - CLIP_STEPS;
     while (clip_at < clip_end) {
         if (budget_left() < spare) { clip_more = true; return; }
@@ -135,6 +135,8 @@ void paste_type() {
         for (int i = 0; i < n; i++) { if (try piece[i] == '\n') { try piece[i] = 13; } }
         try ttywrite(piece, n, 1);
         clip_at += n;
+        // what is echoed (mode 12) is kept until the next ttyread()
+        if ((term.mode & MODE_ECHO) != 0 && clip_at < clip_end) { clip_more = true; return; }
     }
     try paste_bracket("1");
     clip_job = JOB_NONE;
