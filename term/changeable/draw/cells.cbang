@@ -105,7 +105,9 @@ void draw_loadfonts(double px) {
     usedfontsize = own ? draw_basem.px / draw_scale : px;
     if (own) { defaultfontsize = usedfontsize; }
     double high = !draw_mac && draw_graphicsmode ? 0.8d : 1.0d;
-    win.cw = try imax(1, (int)ceil(draw_basem.width / draw_scale)) * draw_pt;
+    // The C gives the font it takes by itself on macOS a hair more room.
+    double wide = draw_mac && try sis(usedfont, 0, usedfont_len, "SFMono-Regular:size=11") ? 1.004032258064516d : 1.0d;
+    win.cw = try imax(1, (int)ceil(try draw_dmax(1.0d, draw_basem.width / draw_scale) * wide)) * draw_pt;
     win.ch = try imax(1, (int)ceil(draw_basem.height * high / draw_scale)) * draw_pt;
     draw_fontpx = usedfontsize;
     try draw_opencellfont();
