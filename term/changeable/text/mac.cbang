@@ -11,6 +11,7 @@ float cg_cover[270000];                     // per pixel: how much more is cover
 int cg_w; int cg_h;
 CgPoint cg_first; CgPoint cg_last; bool cg_begun;       // the contour being filled
 double cg_ox; double cg_oy; double cg_scale;
+double cg_turn;                             // CG_THICKER for outlines with ink on their left (CFF), less than 0 on their right (TrueType)
 
 // One edge of what is filled; y up. Cover is counted by its sign, so what is
 // covered twice counts twice.
@@ -53,9 +54,9 @@ void cg_to(double x, double y) {
     cg_last = p;
 }
 
-// Which way an edge going by d is moved: x by the sign of its y, y against the
-// sign of its x.
-double cg_sign(double d) { return d > 1.0e-9d ? CG_THICKER : d < -1.0e-9d ? -CG_THICKER : 0.0d; }
+// Which way an edge going by d is moved, away from the ink: x by the sign of
+// its y, y against the sign of its x.
+double cg_sign(double d) { return d > 1.0e-9d ? cg_turn : d < -1.0e-9d ? -cg_turn : 0.0d; }
 
 // A straight piece of outline.
 void cg_line(CgPoint a, CgPoint b) {
@@ -182,6 +183,7 @@ void cg_fill() {
 // whole pixels. low: how far under a whole pixel the baseline is.
 GlyphBitmap mac_draw(int face, int glyph, double px, double low) {
     GlyphBitmap b;
+    if (try font_faces[face].kind == FACE_SBIX) { return try mac_picture(face, glyph, px); }
     // The outline in eighths of font units: finer than any font is made.
     ft_np = 0; ft_nc = 0;
     int upem = try font_faces[face].upem;
@@ -200,6 +202,7 @@ GlyphBitmap mac_draw(int face, int glyph, double px, double low) {
     }
     if (x1 <= x0 || y1 <= y0) { return b; }
     cg_scale = px / upem / 8.0d;
+    cg_turn = try font_faces[face].kind == FACE_CFF ? CG_THICKER : -CG_THICKER;
     double left = x0 * cg_scale; double bottom = y0 * cg_scale;
     double tall = (y1 - y0) * cg_scale;
     cg_w = (int)ceil((x1 - x0) * cg_scale) + 2 * CG_PAD;
@@ -255,6 +258,79 @@ GlyphBitmap mac_place(GlyphBitmap b, double x, double y) {
 float mac_at(int x, int y) {
     if (x < 0 || y < 0 || x >= cg_w || y >= cg_h) { return 0.0; }
     return try cg_cover[y * (cg_w + 2) + x];
+}
+
+// ---- colour pictures (sbix: PNGs of several sizes) ----
+
+float mac_wide[262144];         // the picture made narrower, not yet lower: [row * w + x] * 4
+
+// How much a point x away counts, in the smooth curve CoreGraphics is nearest to.
+float mac_weight(float x) {
+    if (x < 0.0) { x = -x; }
+    if (x < 1.0) { return (1.5 * x - 2.5) * x * x + 1.0; }
+    if (x < 2.0) { return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0; }
+    return 0.0;
+}
+
+GlyphBitmap mac_picture(int face, int glyph, double px) {
+    GlyphBitmap b;
+    b.color = true;
+    // CoreText draws small emoji larger than they are, and has the box of the
+    // others a trace larger, which makes the picture a pixel bigger.
+    double size = px < 16.0d ? px * 1.25d : px < 24.0d ? 12.0d + px * 0.5d : px + 0.0001d;
+    b.advance = size;
+    int f = try font_faces[face].file; int table = try font_faces[face].sbix.at;
+    int count = try font_u32(f, table + 4);
+    int at = 0; int n = 0; int best = 0;
+    for (int i = 0; i < count; i++) {
+        int strike = table + try font_u32(f, table + 8 + 4 * i);
+        int ppem = try font_u16(f, strike);
+        bool better = best == 0 || (best < size ? ppem > best : ppem < best && ppem >= size);
+        if (!better) { continue; }
+        int from = try font_u32(f, strike + 4 + 4 * glyph); int to = try font_u32(f, strike + 8 + 4 * glyph);
+        if (to - from <= 8) { continue; }
+        best = ppem; at = strike + from + 8; n = to - from - 8;
+    }
+    if (n == 0 || try font_u32(f, at - 4) != try font_tag("png ")) { return b; }
+    PngInfo info = try pic_png(f, at, n);
+    int w = try imax(1, (int)ceil(size));
+    if (w * info.height * 4 > len(mac_wide) || w * w * 4 > len(glyph_pixels)) { return b; }
+    double by = info.width / size;
+    float r = (float)fmax(1.0d, by);
+    for (int x = 0; x < w; x++) {
+        float mid = (float)((x + 0.5d) * by - 0.5d);
+        int j0 = try imax(0, (int)ceil(mid - 2.0 * r)); int j1 = try imin(info.width - 1, (int)floor(mid + 2.0 * r));
+        float all = 0.0;
+        for (int j = (int)ceil(mid - 2.0 * r); j <= (int)floor(mid + 2.0 * r); j++) { all += try mac_weight((j - mid) / r); }
+        for (int y = 0; y < info.height; y++) {
+            for (int c = 0; c < 4; c++) {
+                float sum = 0.0;
+                for (int j = j0; j <= j1; j++) { sum += try mac_weight((j - mid) / r) * try glyph_pixels[(y * info.width + j) * 4 + c]; }
+                try mac_wide[(y * w + x) * 4 + c] = sum / all;
+            }
+        }
+    }
+    // It stands on the bottom of the picture, whose height is rounded up.
+    by = info.height / size; r = (float)fmax(1.0d, by);
+    for (int y = 0; y < w; y++) {
+        float mid = (float)((y + 0.5d - (w - size)) * by - 0.5d);
+        int j0 = try imax(0, (int)ceil(mid - 2.0 * r)); int j1 = try imin(info.height - 1, (int)floor(mid + 2.0 * r));
+        float all = 0.0;
+        for (int j = (int)ceil(mid - 2.0 * r); j <= (int)floor(mid + 2.0 * r); j++) { all += try mac_weight((j - mid) / r); }
+        for (int x = 0; x < w; x++) {
+            int alpha = 0;
+            for (int c = 3; c >= 0; c--) {
+                float sum = 0.0;
+                for (int j = j0; j <= j1; j++) { sum += try mac_weight((j - mid) / r) * try mac_wide[(j * w + x) * 4 + c]; }
+                int v = try imax(0, try imin(c == 3 ? 255 : alpha, (int)(sum / all + 0.5)));
+                if (c == 3) { alpha = v; }
+                try glyph_pixels[(y * w + x) * 4 + c] = (byte)v;
+            }
+        }
+    }
+    b.w = w; b.h = w; b.top = w;
+    b.ink = size;
+    return b;
 }
 
 // ---- which font ----

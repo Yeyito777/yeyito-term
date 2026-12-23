@@ -185,7 +185,8 @@ FontPick font_pick(int f, int style, int rune) {
 // a colour picture, which is the font's own and not scaled. A character no font
 // has gets the empty box of the last font asked, as in the C.
 // left, top: from the pen on the baseline to the picture's top left, y up.
-struct GlyphBitmap { int state; int w; int h; int left; int top; double advance; bool color; bool fallback; }
+// ink: a colour picture's true size on macOS, which w and h are rounded up from.
+struct GlyphBitmap { int state; int w; int h; int left; int top; double advance; bool color; bool fallback; double ink; }
 byte glyph_pixels[4194304];
 GlyphBitmap font_glyph(int font, int style, int rune, int fit_w, int fit_h) {
     int f = font - 1;
