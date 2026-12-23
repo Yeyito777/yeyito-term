@@ -390,6 +390,10 @@ int ps_time(const byte[] name, int n) {         // when that save was made, in s
 int ps_orphan(byte[] dst, bool sweep) {
     byte names[262144];
     int n = file_names(names);
+    if (n > len(names)) {           // the last name may be cut off
+        n = len(names);
+        while (n > 0 && try names[n - 1] != '\n') { n--; }
+    }
     int now = (int)(utc_ms() / 1000L);
     int best = 0;
     int bestn = 0;
@@ -418,6 +422,11 @@ bool ps_alive(const byte[] name, int n) {
     while (dash > 0 && try name[dash - 1] != '-') { dash--; }
     int k = try satoi(name, dash, n - dash);
     if (!copy_running(k)) { return false; }
+    if (k == copy_number()) {           // that is this one, and a dead one may have had its number
+        if (n != ps_namen) { return false; }
+        for (int i = 0; i < n; i++) { if (try ps_name[i] != try name[i]) { return false; } }
+        return true;
+    }
     byte path[32];
     int p = try sputs(path, 0, "copy-");
     try sputi(path, p, k);

@@ -97,6 +97,6 @@ for i in range(count):
         key = rnd.randint(0, 1)
     if mac and what == 7:
         what = 6
-    shift = 0 if mac else rnd.choice([0, 0, 0, rnd.randint(-3000, 3000)])
+    shift = 1000000 * rnd.choice([0, 0, 1, 2]) if mac else rnd.choice([0, 0, 0, rnd.randint(-3000, 3000)])
     out += struct.pack('<16i', what, mode, flags | 32 * mac, key, state, x, y, shift, now, len(text), *(list(text) + [0] * 6)[:6])
 open(path, 'wb').write(out)

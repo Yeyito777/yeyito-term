@@ -1,6 +1,7 @@
 // APP. The start, the arguments and the loop: main() and run() of x.c.
 
 const int TICK_NOTHING = -1;
+const double SHOW_TIMEOUT = 300.0d; // so long the program waits at most for its window
 
 bool app_mac;                       // what macos/backend.m does, not x.c
 bool app_noalt;                     // -a: no other screen
@@ -9,6 +10,7 @@ bool app_drawing;                   // something may have changed and is not dra
 double app_trigger;                 // since then,
 double app_due;                     // and may wait for more until then
 double app_lastblink;
+int app_cw; int app_ch;             // the cell the window's least size was made for
 double app_lastsave;
 bool app_unsaved;                   // something came since the last save
 bool app_inframe;                   // something glides: this tick was to come at the display's next refresh
@@ -27,6 +29,10 @@ byte opt_save[4096]; int opt_saven;     // --from-save
 bool opt_orphan;                        // --from-orphan
 int opt_cmd = -1;                       // the argument the command begins with
 int opt_cols; int opt_rows;
+byte opt_name[256]; int opt_namen;      // -n and -c: what window managers know it by
+byte opt_class[256]; int opt_classn;
+bool opt_fixed;                         // -i: a window of fixed size
+bool opt_placed; int opt_x; int opt_y;  // -g's place
 
 void args_read() {
     int at = 0;
@@ -75,7 +81,7 @@ void args_parse() {
             switch (o) {
                 case 'a': app_noalt = true;
                 case 'd': debug_mode = 1;
-                case 'i': // a window of fixed size: not in cbang
+                case 'i': opt_fixed = true;
                 case 'e': run = true; c = end;
                 case 'v': try app_say("st 0.9.3"); return;
                 case 'c', 'f', 'g', 'o', 'l', 'n', 't', 'T', 'w':
@@ -108,27 +114,41 @@ void app_option(int o, int at, int n) {
         case 't', 'T':
             win_namen = try sput(win_name, 0, arg_all, at, try imin(n, len(win_name) - 1));
             try win_name[win_namen] = 0;
-        case 'g':
-            int k = 0;
-            int v[2];
-            int which = 0;
-            if (n > 0 && try arg_all[at] == '=') { k++; }
-            while (k < n) {
-                int c = try arg_all[at + k];
-                if (c >= '0' && c <= '9') { try v[which] = try imin(try v[which] * 10 + c - '0', 10000); }
-                else if (c == 'x' && which == 0) { which = 1; }
-                else { break; }
-                k++;
-            }
-            if (v[0] > 0) { opt_cols = v[0]; }
-            if (v[1] > 0) { opt_rows = v[1]; }
+        case 'n': opt_namen = try sput(opt_name, 0, arg_all, at, try imin(n, len(opt_name) - 1));
+        case 'c': opt_classn = try sput(opt_class, 0, arg_all, at, try imin(n, len(opt_class) - 1));
+        case 'g': try geometry_option(at, n);
         case 'o': try ttyprintto(arg_all, at, n);
-        default:                    // -c -n -w -l: cbang has nothing to do them with
+        default:                    // -w, -l: cbang has no windows inside others and no serial lines
     }
 }
 
+// COLSxROWS+X+Y, any part of it.
+void geometry_option(int at, int n) {
+    int v[4];
+    int which = 0;
+    int k = n > 0 && try arg_all[at] == '=' ? 1 : 0;
+    bool minus = false;
+    int places = 0;
+    while (k < n) {
+        int c = try arg_all[at + k];
+        if (c >= '0' && c <= '9') {
+            int d = minus ? '0' - c : c - '0';
+            try v[which] = try iclamp(try v[which] * 10 + d, -100000, 100000);
+        } else if (c == 'x' && which == 0) { which = 1; }
+        else if ((c == '+' || c == '-') && places < 2) {
+            which = 2 + places;
+            places++;
+            minus = c == '-';
+        } else { break; }
+        k++;
+    }
+    if (v[0] > 0) { opt_cols = v[0]; }
+    if (v[1] > 0) { opt_rows = v[1]; }
+    if (places == 2) { opt_placed = true; opt_x = v[2]; opt_y = v[3]; }
+}
+
 void app_usage() {
-    try app_say("usage: st [-adiv] [-c class] [-f font] [-g geometry] [-n name] [-o file]\n          [-T title] [-t title] [-w windowid] [--from-save dir] [[-e] command [args ...]]");
+    try app_say("usage: st [-adiv] [-c class] [-f font] [-g geometry] [-n name] [-o file]\n          [-T title] [-t title] [--from-save dir] [--from-orphan]\n          [[-e] command [args ...]]");
 }
 
 // ---- the start ----
@@ -164,9 +184,7 @@ int env_add(byte[] env, int at, const byte[] lit) {
 // Start the program: the command, or what ttynew() finds for a terminal without one.
 void start_program() {
     byte env[256];
-    int m = try env_add(env, 0, "SDL_VIDEO_X11_WMCLASS");       // cbang's own, not for the shell
-    m = try env_add(env, m, "SDL_VIDEO_WAYLAND_WMCLASS");
-    m = try sputs(env, m, "WINDOWID=");
+    int m = try sputs(env, 0, "WINDOWID=");
     m = try sputi(env, m, window_id());
     try env[m] = 0;
     m++;
@@ -181,7 +199,8 @@ void start_program() {
     }
 }
 
-int app_state;                      // 0 a save is being loaded, 1 running, 2 over
+int app_state;                      // 0 a save is being loaded, 3 the window comes on the screen, 1 running, 2 over
+double app_shown;                   // since when it is 3
 bool app_saved;                     // it came from a save
 
 void app_init() {
@@ -194,7 +213,7 @@ void app_init() {
     win.cursor = CURSOR_SHAPE;
     win.mode = MODE_NUMLOCK | MODE_VISIBLE | MODE_ONSCREEN;
     if (opt_cmd >= 0) {
-        if (!app_mac) { try persist_set_ephemeral(1); }
+        if (!app_mac || opt_saven > 0) { try persist_set_ephemeral(1); }
         try save_command();
     }
     if (win_namen == 0) {
@@ -204,20 +223,40 @@ void app_init() {
     }
     try resettitle();
     mouse_shape(SHAPE_TEXT);
+    if (app_mac) { option_is_alt(true); }
+    if (opt_namen == 0) { opt_namen = try sputs(opt_name, 0, "st-256color"); }
+    if (opt_classn == 0) { opt_classn = try sputs(opt_class, 0, "st-256color"); }
+    window_class(opt_name, opt_class) catch { }
 
     try tnew(try imax(opt_cols, 1), try imax(opt_rows, 1));
     if (opt_orphan && opt_saven == 0) { opt_saven = try persist_find_orphan(opt_save); }
     if (opt_saven > 0) { app_saved = try persist_restore(opt_save, opt_saven); }
 }
 
-// The rest of the start, when the save is loaded.
-void app_start() {
+// The window, when the save is loaded: as large as the text wants it.
+void app_window() {
     try xloadcols();
     if (opt_fontn == 0) {
         opt_fontn = try sputs(opt_font, 0, app_mac ? "SFMono-Regular:size=11"
             : "JetBrains Mono:pixelsize=14:antialias=true:autohint=true");
     }
     try xloadfonts(opt_font, opt_fontn, 0.0d);
+    window_resize(2 * borderpx + try imax(term.col, 1) * win.cw, 2 * borderpx + try imax(term.row, 1) * win.ch);
+    if (opt_placed) { window_move(opt_x, opt_y); }
+    try leastsize();
+    if (opt_fixed) { window_resizable(false); }
+    window_show(true);
+}
+
+void leastsize() {
+    app_cw = win.cw;
+    app_ch = win.ch;
+    window_min_size(app_cw + 2 * borderpx, app_ch + 2 * borderpx);
+}
+
+// The rest of the start. The window manager has given the window its size, so
+// the program begins with the right one.
+void app_start() {
     app_w = window_width();
     app_h = window_height();
     app_scale = window_scale();
@@ -275,20 +314,25 @@ void frame_wait(bool more) {
 
 void app_tick() {
     if (app_state == 2) { return; }
+    if (closing()) {                    // the window was closed, or the session ends
+        if (app_state == 1) { try persist_save(true); try ttyhangup(); }
+        app_state = 2;
+        return;
+    }
     if (app_state == 0) {
         if (!try persist_load()) { tick_wait(0); return; }
+        try app_window();
+        app_state = 3;
+        app_shown = try now_ms();
+    }
+    if (app_state == 3) {
+        if (!window_visible() && try now_ms() - app_shown < SHOW_TIMEOUT) { tick_wait(5); return; }
         app_state = 1;
         try app_start();
     }
     bool inframe = app_inframe;
     app_inframe = false;
     if (!inframe || !tick_early()) { app_refresh = frame_us(); }
-    if (closing()) {                // the window was closed, or the session ends
-        app_state = 2;
-        try persist_save(true);
-        try ttyhangup();
-        return;
-    }
     int w = window_width();
     int h = window_height();
     bool news = false;
@@ -300,6 +344,12 @@ void app_tick() {
             try cresize(w, h);
             news = true;
         }
+    }
+    if (win.cw != app_cw || win.ch != app_ch) { try leastsize(); }
+    bool seen = window_visible();
+    if (seen != ((win.mode & MODE_VISIBLE) != 0)) {
+        if (seen) { win.mode |= MODE_VISIBLE; news = true; }
+        else { win.mode &= ~MODE_VISIBLE; try graphics_hidden(); }
     }
     try props_tick();
     try clip_tick();
@@ -342,10 +392,9 @@ void app_tick() {
     }
     if (app_drawing && !gliding && !video && now < app_due) {
         if (clip_more || try ttywaiting()) { tick_wait(0); return; }
-        app_sleep = TICK_NOTHING;
-        try sleep_atmost(app_due - now);
-        if (videowait >= 0.0d) { try sleep_atmost(videowait); }
-        tick_wait(app_sleep);
+        double left = app_due - now;
+        if (videowait >= 0.0d && videowait < left) { left = videowait; }
+        tick_wait_us(try imax(1, (int)(left * 1000.0d)));
         return;
     }
 

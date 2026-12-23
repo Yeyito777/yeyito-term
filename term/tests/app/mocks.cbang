@@ -102,3 +102,7 @@ bool ttywaiting() { return false; }
 bool xneedframe() { return false; }
 int graphics_selection_more() { return 0; }
 void graphics_selection_drop() { }
+int xdrawcolleft(int col) { return 0; }
+int xdrawrowtop(int row) { return 0; }
+int xdrawrowbottom(int row) { return 0; }
+void graphics_hidden() { }

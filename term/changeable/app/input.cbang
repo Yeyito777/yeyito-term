@@ -26,7 +26,6 @@ int in_x; int in_y;                 // the pointer, in the window's pixels
 int in_ox; int in_oy;               // the cell last reported
 double in_click1 = -100000.0d;      // when the last press was, and the one before
 double in_click2 = -100000.0d;
-int in_clicks; int in_clickx; int in_clicky;    // macOS counts them
 int in_wheelx; int in_wheely;       // thousandths of a click not yet acted on
 
 // Write a text, ^ in it standing for Escape and ` for the bell.
@@ -484,7 +483,8 @@ bool mouseaction(int button, int state, bool release) {
     return true;
 }
 
-void bpress(int button, int state, int px, int py) {
+// clicks: which click in a row it is, by the system's count.
+void bpress(int button, int state, int px, int py, int clicks) {
     if (button >= 1 && button <= 11) { in_buttons |= 1 << (button - 1); }
     if (try appgetsmouse(state)) { try mousereport(0, button, state, px, py); return; }
     if (try mouseaction(button, state, false)) { return; }
@@ -494,11 +494,7 @@ void bpress(int button, int state, int px, int py) {
     double now = try now_ms();
     int snap = 0;
     if (app_mac) {
-        bool near = abs(px - in_clickx) <= 8 && abs(py - in_clicky) <= 8;
-        in_clicks = near && now - in_click1 <= 500.0d ? in_clicks + 1 : 1;
-        in_clickx = px;
-        in_clicky = py;
-        snap = in_clicks >= 3 ? SNAP_LINE : in_clicks == 2 ? SNAP_WORD : 0;
+        snap = clicks >= 3 ? SNAP_LINE : clicks == 2 ? SNAP_WORD : 0;
     } else if (now - in_click2 <= TRIPLECLICK_MS) { snap = SNAP_LINE; }
     else if (now - in_click1 <= DOUBLECLICK_MS) { snap = SNAP_WORD; }
     in_click2 = in_click1;
@@ -528,7 +524,7 @@ void wheelclicks(int thousandths, int back, int forth, int state, int px, int py
     while (abs(thousandths) >= 1000) {
         int button = thousandths > 0 ? forth : back;
         thousandths += thousandths > 0 ? -1000 : 1000;
-        try bpress(button, state, px, py);
+        try bpress(button, state, px, py, 1);
         try brelease(button, state, px, py);
     }
 }
@@ -589,7 +585,7 @@ bool input_tick() {
             case INPUT_MOUSE: in_x = ev[5]; in_y = ev[6]; if (try bmotion(state, ev[5], ev[6])) { any = true; }
             case INPUT_BUTTON:
                 any = true; in_x = ev[5]; in_y = ev[6];
-                try bpress(ev[1] >= 4 ? ev[1] + 4 : ev[1], state, ev[5], ev[6]);
+                try bpress(ev[1] >= 4 ? ev[1] + 4 : ev[1], state, ev[5], ev[6], ev[4]);
             case INPUT_BUTTON_UP:
                 any = true; in_x = ev[5]; in_y = ev[6];
                 try brelease(ev[1] >= 4 ? ev[1] + 4 : ev[1], state, ev[5], ev[6]);

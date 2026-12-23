@@ -44,8 +44,11 @@ void xsettitle(const byte[] s, int at, int n) {
     window_title(win_text);
 }
 
-// cbang has no name for a window's icon.
-void xseticontitle(const byte[] s, int at, int n) { }
+void xseticontitle(const byte[] s, int at, int n) {
+    if (n <= 0) { prop_set("_NET_WM_ICON_NAME", win_name) catch { } return; }
+    try zerocut(s, at, n);
+    prop_set("_NET_WM_ICON_NAME", win_text) catch { }
+}
 
 void resettitle() { try xsettitle(win_name, 0, 0); }
 
@@ -68,8 +71,12 @@ int xsetcursor(int shape) {
 
 void xsetpointermotion(int set) { in_motion = set != 0; }
 void xsetmousecursor(int shape) { mouse_shape(shape); }
-// Where an input method shows its window; cbang has nothing to say it with.
-void xximspot(int x, int y) { }
+// Where the cursor is, for an input method to put its window beside it.
+void xximspot(int x, int y) {
+    int left = try xdrawcolleft(x);
+    int top = try xdrawrowtop(y);
+    window_text_area(left, top, try imax(1, try xdrawcolleft(x + 1) - left), try imax(1, try xdrawrowbottom(y) - top));
+}
 bool xgraphicsavailable() { return gpu_ok(); }
 
 // Properties other programs set: st-notify's message and st-save-cmd's command.

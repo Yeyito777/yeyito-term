@@ -6,8 +6,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 seed=${1:-1}
 cbang=${CBANG:-$HOME/Workspace/active-development/cbang/cbang}
-top=${APP_TEST_DIR:-${TMPDIR:-/tmp}/st-app-test-$(id -u)}
-mkdir -p "$top/c"
+top=${APP_TEST_DIR:-$HOME/.cache/st-app-test}      # not /tmp: that is memory, and small
+mkdir -p "$top/c" "$top/tmp"
+export TMPDIR=$top/tmp
 export CBANG_BUDGET=2000000000
 
 # app/ and the memory it shares, without the other parts

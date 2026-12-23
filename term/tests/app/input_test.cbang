@@ -17,7 +17,7 @@ void init() {
         vimnav.forced = (r[2] >> 2) & 1;
         t_navtakes = (r[2] & 8) != 0;
         t_line = (r[2] & 16) != 0;
-        t_shift = (double)r[7] / 1000.0d;
+        t_shift = (double)(r[7] % 1000000) / 1000.0d;
         clock_test = (double)r[8] + 10000000.0d;
         in_textn = r[9];
         for (int i = 0; i < 6; i++) { try in_text[i] = (byte)try r[10 + i]; }
@@ -26,7 +26,7 @@ void init() {
         switch (r[0]) {
             case 1: try kpress(r[3], r[4], app_mac && (r[8] & 1) != 0);
             case 2: try krelease(r[3], r[4]);
-            case 3: try bpress(r[3], r[4], r[5], r[6]);
+            case 3: try bpress(r[3], r[4], r[5], r[6], r[7] / 1000000 + 1);
             case 4: try brelease(r[3], r[4], r[5], r[6]);
             case 5: in_motion = true; sel.mode = SEL_READY; try bmotion(r[4], r[5], r[6]);
             case 6: try modifierchange(r[4], true);

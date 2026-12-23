@@ -191,6 +191,7 @@ int c55_total;
 bool c55_token;                     // a password is out, good for one read
 byte c55_pw[33];                    // it: 24 random bytes in base64
 bool c55_pwprimary;
+int c55_version;                     // macOS: the clipboard the password is for
 double c55_pwend;
 
 byte c55_out[8192];
@@ -389,6 +390,7 @@ void xclip5522read() {
         try c55_status("EPERM", false, false);
         return;
     }
+    if (app_mac && clip_version() != c55_version) { try c55_status("EPERM", false, false); return; }
     c55_token = false;
     c55_op = C55_READ;
     c55_next = 0;
@@ -453,6 +455,7 @@ void c55_targets(bool any) {
         try b64put(c55_pw, 0, raw, 0, 24);
         c55_token = true;
         c55_pwprimary = c55_primary;
+        c55_version = clip_version();
         c55_pwend = try now_ms() + C55_SECONDS * 1000.0d;
     }
     try c55_status("OK", event && c55_primary, event);
@@ -493,6 +496,11 @@ void c55_tick() {
         bool any = state == CLIP_READY;
         clip_job = JOB_NONE;
         if (c55_op != C55_READ) { try c55_targets(any); return; }
+        if (app_mac && !c55_ok && clip_version() != c55_version) {   // copied anew since the paste
+            try c55_status("EPERM", false, false);
+            try c55_done();
+            return;
+        }
         if (any && clip_size() > 0) {
             c55_size = clip_size();
             if (c55_size > C55_MAX - (app_mac ? c55_total : 0)) {

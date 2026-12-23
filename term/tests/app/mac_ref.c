@@ -91,7 +91,7 @@ int main(int argc, char **argv)
 		case 3:
 			pressedButtons |= 1U << (button - 1);
 			if (appGetsMouse(state)) mouseReport(0, button, state, x, y);
-			else if (!mouseAction(button, state, 0) && button == 1) printf("selstart %d %d 0\n", x, y);
+			else if (!mouseAction(button, state, 0) && button == 1) printf("selstart %d %d %d\n", x, y, r[7] >= 2000000 ? SNAP_LINE : r[7] >= 1000000 ? SNAP_WORD : 0);
 			break;
 		case 4:
 			pressedButtons &= ~(1U << (button - 1));
