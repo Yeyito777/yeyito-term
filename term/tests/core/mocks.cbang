@@ -2,6 +2,7 @@
 // are those of ref.c. It stands in for the directories of the other parts.
 
 bool app_noalt;
+bool ps_touched[32];
 void xbell() { try t_call(1, 0, 0, 0, 0); }
 void xloadcols() { try t_call(4, 0, 0, 0, 0); }
 int xsetcolorname(int i, const byte[] name, int n) {
@@ -104,6 +105,15 @@ GraphicsCommandResult graphics_apc_end(int anchor, int column, int alt, int cell
     r.rows = try imax(t_apc[2] & 15, 1);
     r.move_cursor = t_apc[3] & 1;
     r.redraw = 1;
+    t_end = r;
+    t_busy = t_apc[1] & 3;                      // some pictures take a few ticks
+    return try graphics_apc_continue(anchor, column, alt, cell_width, cell_height, viewport_rows, available);
+}
+GraphicsCommandResult t_end;
+int t_busy;
+GraphicsCommandResult graphics_apc_continue(int anchor, int column, int alt, int cell_width, int cell_height, int viewport_rows, bool available) {
+    GraphicsCommandResult r = t_end;
+    if (t_busy > 0) { t_busy--; r.busy = 1; return r; }
     for (int i = 0; i < T_NPLACE; i++) {
         if (try t_place[i].on) { continue; }
         TPlace p;
@@ -118,9 +128,6 @@ GraphicsCommandResult graphics_apc_end(int anchor, int column, int alt, int cell
         r.response_len = 7;
     }
     return r;
-}
-GraphicsCommandResult graphics_apc_continue(int anchor, int column, int alt, int cell_width, int cell_height, int viewport_rows, bool available) {
-    GraphicsCommandResult r; return r;
 }
 void graphics_recycle_line(int line) {
     for (int i = 0; i < T_NPLACE; i++) { if (line != NOLINE && try t_place[i].anchor == line) { try t_place[i].on = false; } }

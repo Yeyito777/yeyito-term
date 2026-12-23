@@ -57,11 +57,13 @@ int core_npart;
 int core_pos;
 
 // Handle buf[from] up to buf[end], or up to where less than `reserve` of the
-// tick's budget is left; returns where it stopped.
+// tick's budget is left, or up to a picture that takes longer than this tick;
+// returns where it stopped.
 int core_write(const byte[] buf, int from, int end, int reserve) {
     int at = from;
     core_pos = at;
-    while (core_npart > 0 && at < end) {
+    if (core_busy) { try core_graphics(); }
+    while (core_npart > 0 && at < end && !core_busy) {
         try core_part[core_npart] = buf[at];
         core_npart++;
         at++;
@@ -72,10 +74,10 @@ int core_write(const byte[] buf, int from, int end, int reserve) {
         core_pos = at;
         try tputc(r.u);
     }
-    while (at < end && budget_left() >= reserve) {
+    while (at < end && !core_busy && budget_left() >= reserve) {
         int ch = try buf[at];
         if (term.esc == 0) {
-            if (ch >= 0x20 && ch < 0x7f) {
+            if (ch >= 0x20 && ch != 0x7f) {
                 int next = try core_run(buf, at, end, reserve);
                 if (next > at) { at = next; core_pos = at; continue; }
             } else if (ch == 27) {
@@ -113,21 +115,24 @@ int core_write(const byte[] buf, int from, int end, int reserve) {
     return at;
 }
 
-// A run of printable ASCII, written at the cursor and on over the next lines:
-// what tputc() would do for each, without asking everything again for each.
-// Returns where the run ends, or `from` if it is not that simple.
+// A run of characters one column wide, written at the cursor and on over the
+// next lines: what tputc() would do for each, without asking everything again
+// for each. Returns where the run ends, or `from` if it is not that simple.
 int core_run(const byte[] buf, int from, int end, int reserve) {
     if ((term.mode & (MODE_PRINT | MODE_INSERT)) != 0 || sel.ob.x != -1 || try term.trantbl[term.charset] != CS_USA) { return from; }
     int at = from;
     int ch = try buf[at];
+    if (ch >= 0x80) { ch = try core_narrow(buf, at, end); }
     int col = term.col;
-    while (true) {
+    if (col > MAXCOL) { return from; }          // with this said, the compiler leaves out a check a cell
+    while (ch != 0) {
         if ((term.c.state & CURSOR_WRAPNEXT) != 0 && (term.mode & MODE_WRAP) != 0) {
             try glyphs[term.line[term.c.y]].g[term.c.x].mode |= ATTR_WRAP;
             try tnewline(true);
         }
         int line = try term.line[term.c.y];
         int x = term.c.x;
+        if (x < 0) { return at; }
         try term.dirty[term.c.y] = true;
         Glyph g = term.c.attr;
         while (true) {
@@ -136,20 +141,38 @@ int core_run(const byte[] buf, int from, int end, int reserve) {
             g.u = ch;
             try glyphs[line].g[x] = g;
             x++;
-            at++;
-            if (x >= col || at >= end) { break; }
+            at += ch < 0x80 ? 1 : ch < 0x800 ? 2 : 3;
+            if (at >= end) { ch = 0; break; }
             ch = try buf[at];
-            if (ch < 0x20 || ch > 0x7e) { break; }
+            if (ch < 0x20 || ch == 0x7f) { ch = 0; break; }
+            if (ch >= 0x80) { ch = try core_narrow(buf, at, end); if (ch == 0) { break; } }
+            if (x >= col) { break; }
         }
         term.lastc = g.u;
         core_pos = at;
         if (x < col) { term.c.x = x; term.c.state &= ~CURSOR_WRAPNEXT; }
         else { term.c.x = col - 1; term.c.state |= CURSOR_WRAPNEXT; }
-        if (at >= end || budget_left() < reserve) { return at; }
-        ch = try buf[at];
-        if (ch < 0x20 || ch > 0x7e) { return at; }
+        if (budget_left() < reserve) { return at; }
     }
     return at;
+}
+
+// The character of two or three bytes at buf[at], if it is an ordinary one, one
+// column wide; 0 if tputc() is to look at it.
+int core_narrow(const byte[] buf, int at, int end) {
+    if ((term.mode & MODE_UTF8) == 0 || at + 3 > end || core_widthver % 100 != CORE_WIDTHS) { return 0; }
+    int a = try buf[at];
+    int b = try buf[at + 1];
+    if ((b & 0xC0) != 0x80) { return 0; }
+    int u = 0;
+    if ((a & 0xE0) == 0xC0) { u = (a & 0x1F) << 6 | (b & 0x3F); }
+    else if ((a & 0xF0) == 0xE0) {
+        int c = try buf[at + 2];
+        if ((c & 0xC0) != 0x80) { return 0; }
+        u = (a & 0x0F) << 12 | (b & 0x3F) << 6 | (c & 0x3F);
+        if (u < 0x800 || (u >= 0xD800 && u <= 0xDFFF)) { return 0; }
+    }
+    return u >= 0xA0 && try core_width[u] == 1 ? u : 0;
 }
 
 // The cell at x is written over and was half of a wide character: the other
@@ -175,6 +198,7 @@ int core_fastcsi(const byte[] buf, int from, int end) {
     bool priv = false;
     if (try buf[at] == '?') { priv = true; at++; }
     int n = 0; int v = 0; int digits = 0;
+    fill(core_csiarg, 0);
     while (at < end) {
         int ch = try buf[at];
         at++;
@@ -188,7 +212,6 @@ int core_fastcsi(const byte[] buf, int from, int end) {
         try core_csiarg[n] = v;
         n++;
         if (ch == ';') { v = 0; digits = 0; continue; }
-        for (int i = n; i < CSI_ARGS; i++) { try core_csiarg[i] = 0; }
         core_csinarg = n;
         core_csipriv = priv;
         core_csimode = ch;
@@ -938,10 +961,21 @@ bool core_setcolor(int j, int i) {
     return try xsetcolorname(j, core_text, n) == 0;
 }
 
+// gfx/ is not through with the last picture it was sent: nothing that follows
+// it is looked at before core_write() has asked it to finish.
+bool core_busy;
+
 void core_graphics() {
+    int line = try term.line[term.c.y];
+    int alt = try tisaltscreen();
+    bool available = try xgraphicsavailable();
+    bool more = core_busy;
     core_apc = false;
-    GraphicsCommandResult r = try graphics_apc_end(try term.line[term.c.y], term.c.x, try tisaltscreen(),
-        win.cw, win.ch, term.row, try xgraphicsavailable());
+    core_busy = false;
+    GraphicsCommandResult r = more
+        ? try graphics_apc_continue(line, term.c.x, alt, win.cw, win.ch, term.row, available)
+        : try graphics_apc_end(line, term.c.x, alt, win.cw, win.ch, term.row, available);
+    if (r.busy != 0) { core_busy = true; return; }
     if (r.response_len > 0) { try ttywrite(graphics_response, r.response_len, 0); }
     if (r.move_cursor != 0) {
         // Kitty placements advance like a cell rectangle: preserve the starting

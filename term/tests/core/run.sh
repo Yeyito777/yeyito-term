@@ -20,7 +20,11 @@ if old gen "$here/gen.c"; then cc -O2 -w -o gen.new "$here/gen.c"; mv gen.new ge
 for v in 1 2; do
 	old ref$v "$here/ref.c" "$st"/*.c "$st"/*.h "$st"/macos/emoji.c "$st"/render || continue
 	f=; [ $v = 2 ] && f=-DST_NATIVE_MACOS
-	cc -O2 -fwrapv -w -I"$st" $f "$here/ref.c" "$st/macos/emoji.c" -o ref$v.new; mv ref$v.new ref$v
+	# getsel() looks at the cell before a line when a wrapped row is all blanks:
+	# what is there depends on the heap, so here it is said to be no wrapped one.
+	sed 's/(!(last->mode & ATTR_WRAP) ||/(last < TLINE(y) || !(last->mode \& ATTR_WRAP) ||/' "$st/st.c" >st.c
+	grep -q 'last < TLINE(y)' st.c || { echo "core tests: st.c has another getsel()"; exit 1; }
+	cc -O2 -fwrapv -w -I. -I"$st" $f "$here/ref.c" "$st/macos/emoji.c" -o ref$v.new; mv ref$v.new ref$v
 done
 rm -rf p/changeable; mkdir p/changeable
 cp -R "$st/term/changeable/core" p/changeable/
@@ -52,14 +56,16 @@ show) lane show$2; ../gen "$2" "${4:-3000}" "$3" >s; if both s "$3"; then echo s
 file) for v in 1 2; do (lane file$v; ../gen file "$2" "$3" "$4" $v >s; if both s $v; then echo "same ($2, platform $v)"; else first s $v; exit 1; fi); done; exit ;;
 esac
 if [ "${1:-}" = bench ]; then
+	# As config.mk builds it.
+	cc -O3 -march=native -flto -w -I"$st" "$here/ref.c" "$st/macos/emoji.c" -o refb
 	lane bench; cp "$2" p/data/script; printf '%-3s %-3s 8  ' "$3" "$4" >p/data/bench
 	for k in 1 2 3; do
-		../ref1 bench "$2" "$3" "$4" 8 "$here/widths1.txt"
+		../refb bench "$2" "$3" "$4" 8 "$here/widths1.txt"
 		CBANG_PROFILE_CLOCK=1 CBANG_BUDGET=100000000000 "$cbang" p --headless --fps 0 2>&1 | grep -v ^cbang
 	done
 	exit
 fi
-from=${1:-1}; to=${2:-24}; ops=${3:-3000}; lanes=4
+from=${1:-1}; to=${2:-24}; ops=${3:-3000}; lanes=${CBANG_JOBS:-4}
 work1() {
 	lane $1; bad=0; i=$((from + $1))
 	while [ "$i" -le "$to" ]; do

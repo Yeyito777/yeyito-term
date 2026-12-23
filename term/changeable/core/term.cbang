@@ -23,6 +23,7 @@ void core_linesmake() {
 // large terminal's worth of them does not eat the tick's budget.
 void core_fillcells(int line, int x1, int x2, Glyph g) {
     int x = x1;
+    if (x < 0 || x2 > MAXCOL) { return; }       // with this said, the compiler leaves out a check a cell
     while (x + 8 <= x2) {
         try glyphs[line].g[x] = g; try glyphs[line].g[x + 1] = g;
         try glyphs[line].g[x + 2] = g; try glyphs[line].g[x + 3] = g;

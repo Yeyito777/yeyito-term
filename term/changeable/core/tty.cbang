@@ -66,7 +66,7 @@ int ttyread() {
     int handled = 0;
     try core_echoflush();
     while (true) {
-        if (core_inat >= core_inend) {
+        if (core_inat >= core_inend && !core_busy) {
             if (core_pty == 0 || core_ptyended) { break; }
             int n = pty_read(core_pty, core_in) catch -1;
             if (n < 0) { core_ptyended = true; }
@@ -83,19 +83,20 @@ int ttyread() {
         core_inat = core_pos;
         handled += core_inat - from;
         try core_echoflush();
-        if (core_inat < core_inend || time_us() - start > CORE_READ_US) { break; }
+        if (core_busy || core_inat < core_inend || time_us() - start > CORE_READ_US) { break; }
     }
     return handled;
 }
 
 // Whether there is output that was read and not handled: another ttyread() is
 // due without waiting for anything.
-bool ttywaiting() { return core_inat < core_inend; }
+bool ttywaiting() { return core_busy || core_inat < core_inend; }
 
 // Bytes as if the program had written them. What ends in the middle of a UTF-8
 // character is kept for the next call.
 void ttyparse(const byte[] data, int n) {
-    try core_write(data, 0, n, 0);
+    int at = 0;
+    while (at < n || core_busy) { at = try core_write(data, at, n, 0); }
     try core_echoflush();
 }
 
@@ -139,7 +140,7 @@ byte core_echo[65536];
 int core_necho;
 
 void core_echoflush() {
-    if (core_necho == 0) { return; }
+    if (core_necho == 0 || core_busy) { return; }
     int n = core_necho;
     core_necho = 0;
     int at = 0;

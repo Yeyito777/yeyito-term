@@ -165,7 +165,7 @@ void t_bench(int cols, int rows, int times) {
     for (int i = 0; i < times; i++) {
         long start = time_us();
         int at = 0;
-        while (at < t_size) { at = try core_write(t_script, at, t_size, 0); }
+        while (at < t_size || core_busy) { at = try core_write(t_script, at, t_size, 0); }
         long took = time_us() - start;
         if (took < best) { best = took; }
     }
