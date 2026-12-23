@@ -1,0 +1,302 @@
+// APP. What each key sends: config.h's table of special keys and kmap(). The
+// order of a key's lines matters: the first that fits is taken.
+//
+// In the texts ^ is Escape, ! is Return and # is byte 127.
+
+const int ANY_MOD = -1;             // whatever modifiers are held
+
+byte key_seq[32];                   // what the key sends
+int key_seqn;
+int key_state;
+bool key_found;
+
+// One line of the table. appkey: 1 only with the application keypad, 2 the
+// same but not with num lock, -1 only without. appcursor: likewise for the
+// application cursor keys.
+void ks(int mask, const byte[] s, int appkey, int appcursor) {
+    if (key_found || !try key_match(mask, key_state)) { return; }
+    if ((win.mode & MODE_APPKEYPAD) != 0 ? appkey < 0 : appkey > 0) { return; }
+    if ((win.mode & MODE_NUMLOCK) != 0 && appkey == 2) { return; }
+    if ((win.mode & MODE_APPCURSOR) != 0 ? appcursor < 0 : appcursor > 0) { return; }
+    key_found = true;
+    key_seqn = len(s);
+    for (int i = 0; i < len(s); i++) {
+        int c = try s[i];
+        try key_seq[i] = (byte)(c == '^' ? 27 : c == '!' ? 13 : c == '#' ? 127 : c);
+    }
+}
+
+// Num lock and the layout switches never matter to a shortcut; caps lock does, as in the C.
+bool key_match(int mask, int state) { return mask == ANY_MOD || mask == (state & ~Mod2Mask); }
+
+// Whether the key has a sequence of its own, then in key_seq.
+bool kmap(int ksym, int state) {
+    key_found = false;
+    key_state = state;
+    switch (ksym) {
+        case XK_1: try ks(ControlMask, "^[1;2Q", 0, 0);
+        case XK_2: try ks(ControlMask, "^[1;2R", 0, 0);
+        case XK_3: try ks(ControlMask, "^[1;2S", 0, 0);
+        case XK_4: try ks(ControlMask, "^[15;2~", 0, 0);
+        case XK_5: try ks(ControlMask, "^[17;2~", 0, 0);
+        case XK_6: try ks(ControlMask, "^[18;2~", 0, 0);
+        case XK_7: try ks(ControlMask, "^[19;2~", 0, 0);
+        case XK_8: try ks(ControlMask, "^[20;2~", 0, 0);
+        case XK_9: try ks(ControlMask, "^[21;2~", 0, 0);
+        case XK_0: try ks(ControlMask, "^[23;2~", 0, 0);
+        case XK_minus: try ks(ControlMask, "^[24;2~", 0, 0);
+        case XK_KP_Home:
+            try ks(ShiftMask, "^[2J", 0, -1);
+            try ks(ShiftMask, "^[1;2H", 0, 1);
+            try ks(ANY_MOD, "^[H", 0, -1);
+            try ks(ANY_MOD, "^[1~", 0, 1);
+        case XK_KP_Up:
+            try ks(ANY_MOD, "^Ox", 1, 0);
+            try ks(ANY_MOD, "^[A", 0, -1);
+            try ks(ANY_MOD, "^OA", 0, 1);
+        case XK_KP_Down:
+            try ks(ANY_MOD, "^Or", 1, 0);
+            try ks(ANY_MOD, "^[B", 0, -1);
+            try ks(ANY_MOD, "^OB", 0, 1);
+        case XK_KP_Left:
+            try ks(ANY_MOD, "^Ot", 1, 0);
+            try ks(ANY_MOD, "^[D", 0, -1);
+            try ks(ANY_MOD, "^OD", 0, 1);
+        case XK_KP_Right:
+            try ks(ANY_MOD, "^Ov", 1, 0);
+            try ks(ANY_MOD, "^[C", 0, -1);
+            try ks(ANY_MOD, "^OC", 0, 1);
+        case XK_KP_Prior:
+            try ks(ShiftMask, "^[5;2~", 0, 0);
+            try ks(ANY_MOD, "^[5~", 0, 0);
+        case XK_KP_Begin: try ks(ANY_MOD, "^[E", 0, 0);
+        case XK_KP_End:
+            try ks(ControlMask, "^[J", -1, 0);
+            try ks(ControlMask, "^[1;5F", 1, 0);
+            try ks(ShiftMask, "^[K", -1, 0);
+            try ks(ShiftMask, "^[1;2F", 1, 0);
+            try ks(ANY_MOD, "^[4~", 0, 0);
+        case XK_KP_Next:
+            try ks(ShiftMask, "^[6;2~", 0, 0);
+            try ks(ANY_MOD, "^[6~", 0, 0);
+        case XK_KP_Insert:
+            try ks(ShiftMask, "^[2;2~", 1, 0);
+            try ks(ShiftMask, "^[4l", -1, 0);
+            try ks(ControlMask, "^[L", -1, 0);
+            try ks(ControlMask, "^[2;5~", 1, 0);
+            try ks(ANY_MOD, "^[4h", -1, 0);
+            try ks(ANY_MOD, "^[2~", 1, 0);
+        case XK_KP_Delete:
+            try ks(ControlMask, "^[M", -1, 0);
+            try ks(ControlMask, "^[3;5~", 1, 0);
+            try ks(ShiftMask, "^[2K", -1, 0);
+            try ks(ShiftMask, "^[3;2~", 1, 0);
+            try ks(ANY_MOD, "^[P", -1, 0);
+            try ks(ANY_MOD, "^[3~", 1, 0);
+        case XK_KP_Multiply: try ks(ANY_MOD, "^Oj", 2, 0);
+        case XK_KP_Add: try ks(ANY_MOD, "^Ok", 2, 0);
+        case XK_KP_Enter:
+            try ks(ANY_MOD, "^OM", 2, 0);
+            try ks(ANY_MOD, "!", -1, 0);
+        case XK_KP_Subtract: try ks(ANY_MOD, "^Om", 2, 0);
+        case XK_KP_Decimal: try ks(ANY_MOD, "^On", 2, 0);
+        case XK_KP_Divide: try ks(ANY_MOD, "^Oo", 2, 0);
+        case XK_KP_0: try ks(ANY_MOD, "^Op", 2, 0);
+        case XK_KP_1: try ks(ANY_MOD, "^Oq", 2, 0);
+        case XK_KP_2: try ks(ANY_MOD, "^Or", 2, 0);
+        case XK_KP_3: try ks(ANY_MOD, "^Os", 2, 0);
+        case XK_KP_4: try ks(ANY_MOD, "^Ot", 2, 0);
+        case XK_KP_5: try ks(ANY_MOD, "^Ou", 2, 0);
+        case XK_KP_6: try ks(ANY_MOD, "^Ov", 2, 0);
+        case XK_KP_7: try ks(ANY_MOD, "^Ow", 2, 0);
+        case XK_KP_8: try ks(ANY_MOD, "^Ox", 2, 0);
+        case XK_KP_9: try ks(ANY_MOD, "^Oy", 2, 0);
+        case XK_Up:
+            try ks(ShiftMask, "^[1;2A", 0, 0);
+            try ks(Mod1Mask, "^[1;3A", 0, 0);
+            try ks(ShiftMask | Mod1Mask, "^[1;4A", 0, 0);
+            try ks(ControlMask, "^[1;5A", 0, 0);
+            try ks(ShiftMask | ControlMask, "^[1;6A", 0, 0);
+            try ks(ControlMask | Mod1Mask, "^[1;7A", 0, 0);
+            try ks(ShiftMask | ControlMask | Mod1Mask, "^[1;8A", 0, 0);
+            try ks(ANY_MOD, "^[A", 0, -1);
+            try ks(ANY_MOD, "^OA", 0, 1);
+        case XK_Down:
+            try ks(ShiftMask, "^[1;2B", 0, 0);
+            try ks(Mod1Mask, "^[1;3B", 0, 0);
+            try ks(ShiftMask | Mod1Mask, "^[1;4B", 0, 0);
+            try ks(ControlMask, "^[1;5B", 0, 0);
+            try ks(ShiftMask | ControlMask, "^[1;6B", 0, 0);
+            try ks(ControlMask | Mod1Mask, "^[1;7B", 0, 0);
+            try ks(ShiftMask | ControlMask | Mod1Mask, "^[1;8B", 0, 0);
+            try ks(ANY_MOD, "^[B", 0, -1);
+            try ks(ANY_MOD, "^OB", 0, 1);
+        case XK_Left:
+            try ks(ShiftMask, "^[1;2D", 0, 0);
+            try ks(Mod1Mask, "^[1;3D", 0, 0);
+            try ks(ShiftMask | Mod1Mask, "^[1;4D", 0, 0);
+            try ks(ControlMask, "^[1;5D", 0, 0);
+            try ks(ShiftMask | ControlMask, "^[1;6D", 0, 0);
+            try ks(ControlMask | Mod1Mask, "^[1;7D", 0, 0);
+            try ks(ShiftMask | ControlMask | Mod1Mask, "^[1;8D", 0, 0);
+            try ks(ANY_MOD, "^[D", 0, -1);
+            try ks(ANY_MOD, "^OD", 0, 1);
+        case XK_Right:
+            try ks(ShiftMask, "^[1;2C", 0, 0);
+            try ks(Mod1Mask, "^[1;3C", 0, 0);
+            try ks(ShiftMask | Mod1Mask, "^[1;4C", 0, 0);
+            try ks(ControlMask, "^[1;5C", 0, 0);
+            try ks(ShiftMask | ControlMask, "^[1;6C", 0, 0);
+            try ks(ControlMask | Mod1Mask, "^[1;7C", 0, 0);
+            try ks(ShiftMask | ControlMask | Mod1Mask, "^[1;8C", 0, 0);
+            try ks(ANY_MOD, "^[C", 0, -1);
+            try ks(ANY_MOD, "^OC", 0, 1);
+        case XK_ISO_Left_Tab: try ks(ShiftMask, "^[Z", 0, 0);
+        case XK_m: try ks(ControlMask, "^[109;5u", 0, 0);
+        case XK_E: try ks(ControlMask | ShiftMask, "^[101;6u", 0, 0);
+        case XK_O: try ks(ControlMask | ShiftMask, "^[111;6u", 0, 0);
+        case XK_bracketleft: try ks(ControlMask, "^[91;5u", 0, 0);
+        case XK_bracketright: try ks(ControlMask, "^[93;5u", 0, 0);
+        case XK_semicolon: try ks(ControlMask, "^[59;5u", 0, 0);
+        case XK_Return:
+            try ks(ShiftMask, "^[13;2u", 0, 0);
+            try ks(Mod1Mask, "^!", 0, 0);
+            try ks(ANY_MOD, "!", 0, 0);
+        case XK_Insert:
+            try ks(ShiftMask, "^[4l", -1, 0);
+            try ks(ShiftMask, "^[2;2~", 1, 0);
+            try ks(ControlMask, "^[L", -1, 0);
+            try ks(ControlMask, "^[2;5~", 1, 0);
+            try ks(ANY_MOD, "^[4h", -1, 0);
+            try ks(ANY_MOD, "^[2~", 1, 0);
+        case XK_Delete:
+            try ks(ControlMask, "^[M", -1, 0);
+            try ks(ControlMask, "^[3;5~", 1, 0);
+            try ks(ShiftMask, "^[2K", -1, 0);
+            try ks(ShiftMask, "^[3;2~", 1, 0);
+            try ks(ANY_MOD, "^[P", -1, 0);
+            try ks(ANY_MOD, "^[3~", 1, 0);
+        case XK_BackSpace:
+            try ks(0, "#", 0, 0);
+            try ks(Mod1Mask, "^#", 0, 0);
+        case XK_Home:
+            try ks(ShiftMask, "^[2J", 0, -1);
+            try ks(ShiftMask, "^[1;2H", 0, 1);
+            try ks(ANY_MOD, "^[H", 0, -1);
+            try ks(ANY_MOD, "^[1~", 0, 1);
+        case XK_End:
+            try ks(ControlMask, "^[J", -1, 0);
+            try ks(ControlMask, "^[1;5F", 1, 0);
+            try ks(ShiftMask, "^[K", -1, 0);
+            try ks(ShiftMask, "^[1;2F", 1, 0);
+            try ks(ANY_MOD, "^[4~", 0, 0);
+        case XK_Prior:
+            try ks(ControlMask, "^[5;5~", 0, 0);
+            try ks(ShiftMask, "^[5;2~", 0, 0);
+            try ks(ANY_MOD, "^[5~", 0, 0);
+        case XK_Next:
+            try ks(ControlMask, "^[6;5~", 0, 0);
+            try ks(ShiftMask, "^[6;2~", 0, 0);
+            try ks(ANY_MOD, "^[6~", 0, 0);
+        case XK_F1:
+            try ks(0, "^OP", 0, 0);
+            try ks(ShiftMask, "^[1;2P", 0, 0);
+            try ks(ControlMask, "^[1;5P", 0, 0);
+            try ks(Mod4Mask, "^[1;6P", 0, 0);
+            try ks(Mod1Mask, "^[1;3P", 0, 0);
+            try ks(Mod3Mask, "^[1;4P", 0, 0);
+        case XK_F2:
+            try ks(0, "^OQ", 0, 0);
+            try ks(ShiftMask, "^[1;2Q", 0, 0);
+            try ks(ControlMask, "^[1;5Q", 0, 0);
+            try ks(Mod4Mask, "^[1;6Q", 0, 0);
+            try ks(Mod1Mask, "^[1;3Q", 0, 0);
+            try ks(Mod3Mask, "^[1;4Q", 0, 0);
+        case XK_F3:
+            try ks(0, "^OR", 0, 0);
+            try ks(ShiftMask, "^[1;2R", 0, 0);
+            try ks(ControlMask, "^[1;5R", 0, 0);
+            try ks(Mod4Mask, "^[1;6R", 0, 0);
+            try ks(Mod1Mask, "^[1;3R", 0, 0);
+            try ks(Mod3Mask, "^[1;4R", 0, 0);
+        case XK_F4:
+            try ks(0, "^OS", 0, 0);
+            try ks(ShiftMask, "^[1;2S", 0, 0);
+            try ks(ControlMask, "^[1;5S", 0, 0);
+            try ks(Mod4Mask, "^[1;6S", 0, 0);
+            try ks(Mod1Mask, "^[1;3S", 0, 0);
+        case XK_F5:
+            try ks(0, "^[15~", 0, 0);
+            try ks(ShiftMask, "^[15;2~", 0, 0);
+            try ks(ControlMask, "^[15;5~", 0, 0);
+            try ks(Mod4Mask, "^[15;6~", 0, 0);
+            try ks(Mod1Mask, "^[15;3~", 0, 0);
+        case XK_F6:
+            try ks(0, "^[17~", 0, 0);
+            try ks(ShiftMask, "^[17;2~", 0, 0);
+            try ks(ControlMask, "^[17;5~", 0, 0);
+            try ks(Mod4Mask, "^[17;6~", 0, 0);
+            try ks(Mod1Mask, "^[17;3~", 0, 0);
+        case XK_F7:
+            try ks(0, "^[18~", 0, 0);
+            try ks(ShiftMask, "^[18;2~", 0, 0);
+            try ks(ControlMask, "^[18;5~", 0, 0);
+            try ks(Mod4Mask, "^[18;6~", 0, 0);
+            try ks(Mod1Mask, "^[18;3~", 0, 0);
+        case XK_F8:
+            try ks(0, "^[19~", 0, 0);
+            try ks(ShiftMask, "^[19;2~", 0, 0);
+            try ks(ControlMask, "^[19;5~", 0, 0);
+            try ks(Mod4Mask, "^[19;6~", 0, 0);
+            try ks(Mod1Mask, "^[19;3~", 0, 0);
+        case XK_F9:
+            try ks(0, "^[20~", 0, 0);
+            try ks(ShiftMask, "^[20;2~", 0, 0);
+            try ks(ControlMask, "^[20;5~", 0, 0);
+            try ks(Mod4Mask, "^[20;6~", 0, 0);
+            try ks(Mod1Mask, "^[20;3~", 0, 0);
+        case XK_F10:
+            try ks(0, "^[21~", 0, 0);
+            try ks(ShiftMask, "^[21;2~", 0, 0);
+            try ks(ControlMask, "^[21;5~", 0, 0);
+            try ks(Mod4Mask, "^[21;6~", 0, 0);
+            try ks(Mod1Mask, "^[21;3~", 0, 0);
+        case XK_F11:
+            try ks(0, "^[23~", 0, 0);
+            try ks(ShiftMask, "^[23;2~", 0, 0);
+            try ks(ControlMask, "^[23;5~", 0, 0);
+            try ks(Mod4Mask, "^[23;6~", 0, 0);
+            try ks(Mod1Mask, "^[23;3~", 0, 0);
+        case XK_F12:
+            try ks(0, "^[24~", 0, 0);
+            try ks(ShiftMask, "^[24;2~", 0, 0);
+            try ks(ControlMask, "^[24;5~", 0, 0);
+            try ks(Mod4Mask, "^[24;6~", 0, 0);
+            try ks(Mod1Mask, "^[24;3~", 0, 0);
+        case XK_F13: try ks(0, "^[1;2P", 0, 0);
+        case XK_F14: try ks(0, "^[1;2Q", 0, 0);
+        case XK_F15: try ks(0, "^[1;2R", 0, 0);
+        case XK_F16: try ks(0, "^[1;2S", 0, 0);
+        case XK_F17: try ks(0, "^[15;2~", 0, 0);
+        case XK_F18: try ks(0, "^[17;2~", 0, 0);
+        case XK_F19: try ks(0, "^[18;2~", 0, 0);
+        case XK_F20: try ks(0, "^[19;2~", 0, 0);
+        case XK_F21: try ks(0, "^[20;2~", 0, 0);
+        case XK_F22: try ks(0, "^[21;2~", 0, 0);
+        case XK_F23: try ks(0, "^[23;2~", 0, 0);
+        case XK_F24: try ks(0, "^[24;2~", 0, 0);
+        case XK_F25: try ks(0, "^[1;5P", 0, 0);
+        case XK_F26: try ks(0, "^[1;5Q", 0, 0);
+        case XK_F27: try ks(0, "^[1;5R", 0, 0);
+        case XK_F28: try ks(0, "^[1;5S", 0, 0);
+        case XK_F29: try ks(0, "^[15;5~", 0, 0);
+        case XK_F30: try ks(0, "^[17;5~", 0, 0);
+        case XK_F31: try ks(0, "^[18;5~", 0, 0);
+        case XK_F32: try ks(0, "^[19;5~", 0, 0);
+        case XK_F33: try ks(0, "^[20;5~", 0, 0);
+        case XK_F34: try ks(0, "^[21;5~", 0, 0);
+        case XK_F35: try ks(0, "^[23;5~", 0, 0);
+        default:
+    }
+    return key_found;
+}

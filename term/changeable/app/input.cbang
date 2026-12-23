@@ -1,4 +1,619 @@
 // APP. Keys and the mouse, from input_next(): kpress(), bpress() and the rest of
-// x.c, with config.h's tables. STUB.
+// x.c, and what macos/backend.m does differently. What each key sends is in
+// keymap.cbang.
 
-void input_tick() { }                                       // handle what this tick brought
+// Which modifier keeps the mouse for the terminal itself while a program
+// tracks it. On macOS Option, so that Shift+click reaches programs that want
+// it. On Linux Shift, as dwm takes Alt+click for itself; and Super once the
+// program has modifier reports on (mode 7778), as it uses Shift with the mouse.
+int nativemousemod() {
+    if (app_mac) { return Mod1Mask; }
+    return (win.mode & MODE_MODREPORT) != 0 ? Mod4Mask : ShiftMask;
+}
+
+byte in_text[64];                   // what the key types: the C's buf and len
+int in_textn;
+int in_state;                       // the modifiers held after the last event
+int in_reported;                    // Shift 1, Alt 2, Control 4, as mode 7778 last had them
+int in_eat;                         // the character of a key already handled, whose INPUT_TEXT is still to come
+bool in_eatall;                     // the same on macOS, where it may be another character
+bool in_wait;                       // macOS: a key that acts once its text is here, as an accent before it may change that
+int in_waitsym; int in_waitstate; int in_waitchar; bool in_waitrepeat;
+
+int in_buttons;                     // bit field of pressed buttons, 1 << (button - 1)
+bool in_motion;                     // the program wants motion with no button held (mode 1003)
+int in_x; int in_y;                 // the pointer, in the window's pixels
+int in_ox; int in_oy;               // the cell last reported
+double in_click1 = -100000.0d;      // when the last press was, and the one before
+double in_click2 = -100000.0d;
+int in_clicks; int in_clickx; int in_clicky;    // macOS counts them
+int in_wheelx; int in_wheely;       // thousandths of a click not yet acted on
+
+// Write a text, ^ in it standing for Escape.
+void ttysend(const byte[] lit) {
+    byte s[64];
+    for (int i = 0; i < len(lit); i++) { try s[i] = try lit[i] == '^' ? (byte)27 : try lit[i]; }
+    try ttywrite(s, len(lit), 1);
+}
+
+int x11state(int mods) {
+    return ((mods & MOD_SHIFT) != 0 ? ShiftMask : 0) | ((mods & MOD_CAPS) != 0 ? LockMask : 0)
+        | ((mods & MOD_CTRL) != 0 ? ControlMask : 0) | ((mods & MOD_ALT) != 0 ? Mod1Mask : 0)
+        | ((mods & MOD_NUM) != 0 ? Mod2Mask : 0) | ((mods & MOD_CMD) != 0 ? Mod4Mask : 0);
+}
+
+// ---- keys ----
+
+// The keysym of a key as input_next() names it. typed: the character it types
+// with the modifiers held.
+int keysymof(int k, int typed, int state) {
+    if (k >= KEY_F1 && k <= KEY_F24) { return XK_F1 + k - KEY_F1; }
+    // The keypad's digits are arrows and such without num lock, or with it and Shift. macOS has only digits.
+    bool digits = app_mac || ((state & Mod2Mask) != 0) != ((state & ShiftMask) != 0);
+    if (k >= KEY_KP_0 && k <= KEY_KP_9) {
+        if (digits) { return XK_KP_0 + k - KEY_KP_0; }
+        switch (k - KEY_KP_0) {
+            case 0: return XK_KP_Insert;
+            case 1: return XK_KP_End;
+            case 2: return XK_KP_Down;
+            case 3: return XK_KP_Next;
+            case 4: return XK_KP_Left;
+            case 5: return XK_KP_Begin;
+            case 6: return XK_KP_Right;
+            case 7: return XK_KP_Home;
+            case 8: return XK_KP_Up;
+            default: return XK_KP_Prior;
+        }
+    }
+    switch (k) {
+        case KEY_KP_PERIOD: return digits ? XK_KP_Decimal : XK_KP_Delete;
+        case KEY_KP_ENTER: return XK_KP_Enter;
+        case KEY_KP_PLUS: return XK_KP_Add;
+        case KEY_KP_MINUS: return XK_KP_Subtract;
+        case KEY_KP_MULTIPLY: return XK_KP_Multiply;
+        case KEY_KP_DIVIDE: return XK_KP_Divide;
+        case KEY_KP_EQUALS: return XK_KP_Equal;
+        case KEY_ENTER: return XK_Return;
+        case KEY_ESCAPE: return XK_Escape;
+        case KEY_TAB: return (state & ShiftMask) != 0 ? XK_ISO_Left_Tab : XK_Tab;
+        case KEY_BACKSPACE: return XK_BackSpace;
+        case KEY_DELETE: return XK_Delete;
+        case KEY_LEFT: return XK_Left;
+        case KEY_RIGHT: return XK_Right;
+        case KEY_UP: return XK_Up;
+        case KEY_DOWN: return XK_Down;
+        case KEY_HOME: return XK_Home;
+        case KEY_END: return XK_End;
+        case KEY_PAGEUP: return XK_Prior;
+        case KEY_PAGEDOWN: return XK_Next;
+        case KEY_INSERT: return XK_Insert;
+        case KEY_CAPSLOCK: return XK_Caps_Lock;
+        case KEY_LSHIFT: return XK_Shift_L;
+        case KEY_RSHIFT: return XK_Shift_R;
+        case KEY_LCTRL: return XK_Control_L;
+        case KEY_RCTRL: return XK_Control_R;
+        case KEY_LALT: return XK_Alt_L;
+        case KEY_RALT: return XK_Alt_R;
+        case KEY_LCMD: return XK_Super_L;
+        case KEY_RCMD: return XK_Super_R;
+        case KEY_PRINTSCREEN: return XK_Print;
+        case KEY_SCROLLLOCK: return XK_Scroll_Lock;
+        case KEY_PAUSE: return (state & ControlMask) != 0 ? XK_Break : XK_Pause;
+        case KEY_MENU: return XK_Menu;
+        case KEY_NUMLOCK: return XK_Num_Lock;
+        default:
+    }
+    return typed >= 0x100 ? 0x01000000 | typed : typed;
+}
+
+void settext(int u) { in_textn = try utf8encode(u, in_text, 0); }
+
+// What Control makes of an ASCII character.
+int controlchar(int c) {
+    if ((c >= '@' && c < 127) || c == ' ') { return c & 0x1F; }
+    if (c == '/') { return 0x1F; }
+    if (app_mac) { return c; }
+    if (c == '2') { return 0; }
+    if (c >= '3' && c <= '7') { return c - '3' + 27; }
+    if (c == '8') { return 127; }
+    return c;
+}
+
+// The text of a key, into in_text: what XmbLookupString() gave, and on macOS
+// the event's characters.
+void keytext(int ksym, int typed, int state) {
+    int c = typed;
+    switch (ksym) {
+        case XK_Return, XK_KP_Enter: c = 13;
+        case XK_Tab: c = 9;
+        case XK_BackSpace: c = app_mac ? 127 : 8;
+        case XK_Escape: c = 27;
+        case XK_Delete: c = 127;
+        default:
+            if (ksym == XK_KP_Equal || (ksym >= XK_KP_Multiply && ksym <= XK_KP_9)) { c = ksym & 0x7F; }
+            else if (ksym >= 0xfd00 && ksym <= 0xffff) { c = 0; }
+    }
+    in_textn = 0;
+    if (c == 0) { return; }
+    bool control = (state & ControlMask) != 0 && !(app_mac && (state & Mod1Mask) != 0);
+    if (control && c < 128) { in_text[0] = (byte)try controlchar(c); in_textn = 1; return; }
+    try settext(c);
+}
+
+int kittykbd_modifier(int state) {
+    return 1 + ((state & ShiftMask) != 0 ? 1 : 0) + ((state & Mod1Mask) != 0 ? 2 : 0)
+        + ((state & ControlMask) != 0 ? 4 : 0) + ((state & Mod4Mask) != 0 ? 8 : 0);
+}
+
+int kittykbd_keycode(int ksym, int state) {
+    if ((state & ControlMask) != 0 && ksym >= 'A' && ksym <= 'Z') { return ksym + 32; }
+    if ((state & ControlMask) != 0 && ksym >= 'a' && ksym <= 'z') { return ksym; }
+    if (in_textn > 0) {
+        Utf8 c = try utf8decode(in_text, 0, in_textn);
+        if (c.u != 0) { return c.u; }
+    }
+    switch (ksym) {
+        case XK_Return: return 13;
+        case XK_Tab: return 9;
+        case XK_BackSpace: return 127;
+        case XK_Escape: return 27;
+        default:
+    }
+    if (!app_mac && (ksym & 0xff000000) == 0x01000000) { return ksym & 0x00ffffff; }
+    return ksym >= 0x20 && ksym <= 0xff ? ksym : 0;
+}
+
+// The key as the kitty keyboard protocol has it. kind: 1 pressed, 2 repeated, 3 let go.
+bool kittykbd_write(int ksym, int state, int kind) {
+    int code = try kittykbd_keycode(ksym, state);
+    if (code == 0) { return false; }
+    byte s[64];
+    s[0] = 27; s[1] = '[';
+    int n = try sputi(s, 2, code);
+    n = try sputs(s, n, ";");
+    n = try sputi(s, n, try kittykbd_modifier(state));
+    n = try sputs(s, n, ":");
+    n = try sputi(s, n, kind);
+    n = try sputs(s, n, "u");
+    try ttywrite(s, n, 1);
+    return true;
+}
+
+// config.h's shortcuts[].
+bool shortcut(int ksym, int state) {
+    int held = state & ~Mod2Mask;
+    int termmod = ControlMask | ShiftMask;
+    switch (ksym) {
+        case XK_Break: try sendbreak(); return true;
+        case XK_Print:
+            if (held == ControlMask) { try toggleprinter(); }
+            else if (held == ShiftMask) { try printscreen(); }
+            else { try printsel(); }
+            return true;
+        case XK_equal: if (held == Mod4Mask) { try zoom(1.0d); return true; }
+        case XK_minus: if (held == Mod4Mask) { try zoom(-1.0d); return true; }
+        case XK_0: if (held == Mod4Mask) { try zoomreset(); return true; }
+        case XK_C: if (held == termmod) { try clipcopy(); return true; }
+        case XK_V: if (held == termmod) { try clippaste(); return true; }
+        case XK_Y: if (held == termmod) { try selpaste(); return true; }
+        case XK_Insert: if (held == ShiftMask) { try selpaste(); return true; }
+        case XK_Num_Lock: if (held == termmod) { win.mode ^= MODE_NUMLOCK; return true; }
+        case XK_Page_Up: if (held == ShiftMask) { try kscrollup(-1); return true; }
+        case XK_Page_Down: if (held == ShiftMask) { try kscrolldown(-1); return true; }
+        default:
+    }
+    return false;
+}
+
+// Ctrl and the number row type characters in the shell; full-screen programs
+// get the sequences of F14 to F24 (reference/function-keys.md).
+bool numberrow(int ksym) {
+    switch (ksym) {
+        case XK_1: try ttysend("←");
+        case XK_2: try ttysend("•");
+        case XK_3: try ttysend("→");
+        case XK_4: try ttysend("<F17>");
+        case XK_5: try ttysend("<F18>");
+        case XK_6: try ttysend("<F19>");
+        case XK_7: try ttysend("<F20>");
+        case XK_8: try ttysend("<F21>");
+        case XK_9: try ttysend("…");
+        case XK_0: try ttysend("–");
+        case XK_minus: try ttysend("—");
+        default: return false;
+    }
+    return true;
+}
+
+// Ctrl and a letter scroll through the history outside full-screen programs.
+bool scrollkey(int c) {
+    switch (c) {
+        case 'e': try kscrolldown(1);
+        case 'y': try kscrollup(1);
+        case 'u': try kscrollup(26);
+        case 'd': try kscrolldown(26);
+        case 'b': try kscrollup(52);
+        case 'f': try kscrolldown(52);
+        default: return false;
+    }
+    return true;
+}
+
+// A key was pressed; its text is in in_text.
+void kpress(int ksym, int state, bool repeat) {
+    if ((win.mode & MODE_KBDLOCK) != 0) { return; }
+    if (try cmdline_active()) {
+        try cmdline_handle_key(ksym, state, in_text, in_textn);
+        return;
+    }
+    if (ksym == XK_Shift_R && (state & ~(LockMask | Mod2Mask)) == 0) {
+        try ttysend("^]777;right-shift");
+        byte bel[1]; bel[0] = 7;
+        try ttywrite(bel, 1, 1);
+        return;
+    }
+
+    // Shift+Escape: vim navigation, whatever the shell says
+    if (ksym == XK_Escape && (state & ShiftMask) != 0) {
+        if (vimnav.forced != 0) { try vimnav_exit(); }
+        else if (!try tisvimnav()) { try vimnav_force_enter(); }
+        else { vimnav.forced = 1; try tfulldirt(); }
+        return;
+    }
+    // A key it does not know goes on to the shell; zsh says when it leaves its command mode.
+    if (try tisvimnav()) { if (try vimnav_handle_key(ksym, state)) { return; } }
+
+    bool alt = try tisaltscreen() != 0;
+    if (!alt && (state & ControlMask) != 0) { if (try numberrow(ksym)) { return; } }
+
+    // Ctrl+V stays the shell's, but a program with paste events on (mode 5522) gets one.
+    if ((win.mode & MODE_PASTEEVENT) != 0 && (ksym == XK_v || ksym == XK_V)
+        && (state & ~(LockMask | Mod2Mask)) == ControlMask) {
+        try x5522paste(false);
+        return;
+    }
+    if (app_mac && (state & Mod4Mask) != 0) {
+        if (ksym == 'c' || ksym == 'C') { try clipcopy(); return; }
+        if (ksym == 'v' || ksym == 'V') { try clippaste(); return; }
+        if (ksym == 'a') { try selectall(); return; }
+    }
+    if (try shortcut(ksym, state)) { return; }
+    if (try kmap(ksym, state)) { try ttywrite(key_seq, key_seqn, 1); return; }
+    if ((win.mode & MODE_KITTYKBD) != 0) {
+        if (try kittykbd_write(ksym, state, app_mac && repeat ? 2 : 1)) { return; }
+    }
+
+    if (app_mac) {
+        if (!alt && (state & ControlMask) != 0) {
+            int c = ksym >= 'A' && ksym <= 'Z' ? ksym + 32 : ksym;
+            if (try scrollkey(c)) { return; }
+        }
+        // Cocoa does nothing with these; cmd and a letter is a menu's.
+        if ((state & Mod4Mask) != 0 || (ksym == XK_BackSpace && (state & (ControlMask | Mod1Mask)) == 0)) { return; }
+    } else if (!alt && (state & (ControlMask | ShiftMask | Mod1Mask | Mod4Mask)) == ControlMask) {
+        if (try scrollkey(ksym)) { return; }
+    }
+    if (in_textn == 0) { return; }
+    if ((state & Mod1Mask) != 0 && in_textn == 1) {
+        if ((win.mode & MODE_8BIT) == 0) {
+            in_text[1] = in_text[0];
+            in_text[0] = 27;
+            in_textn = 2;
+        } else if (in_text[0] < 127) { try settext(in_text[0] | 0x80); }
+    } else if (app_mac && (state & Mod1Mask) != 0 && (win.mode & MODE_8BIT) == 0) {
+        byte esc[1]; esc[0] = 27;
+        try ttywrite(esc, 1, 1);
+    }
+    try ttywrite(in_text, in_textn, 1);
+}
+
+void krelease(int ksym, int state) {
+    if ((win.mode & MODE_KBDLOCK) != 0 || (win.mode & MODE_KITTYKBD) == 0) { return; }
+    try kittykbd_write(ksym, state, 3);
+}
+
+void in_keydown(int k, int place, int mods, bool repeat, int plain, int typed) {
+    int state = try x11state(mods);
+    int ksym = try keysymof(k, typed, state);
+    // X11 gives a key the modifiers held before it
+    if (k == KEY_LSHIFT || k == KEY_RSHIFT || k == KEY_LCTRL || k == KEY_RCTRL || k == KEY_LALT || k == KEY_RALT
+        || k == KEY_LCMD || k == KEY_RCMD) { state = in_state; }
+    in_wait = false;
+    in_eat = 0;
+    in_eatall = false;
+    if (ksym == 0) { return; }              // it types nothing, or says so by itself (an accent)
+    try keytext(ksym, typed, state);
+    if (app_mac) {
+        bool nav = try tisvimnav();
+        bool line = try cmdline_active();
+        if (typed >= 32 && !nav && !line && (state & (ControlMask | Mod1Mask | Mod4Mask)) == 0 && ksym == typed) {
+            in_wait = true;
+            in_waitsym = ksym; in_waitstate = state; in_waitchar = typed; in_waitrepeat = repeat;
+            return;
+        }
+        in_eatall = true;
+        if (place == KEY_MINUS && (state & (ShiftMask | Mod1Mask | ControlMask | Mod4Mask)) == (ShiftMask | Mod1Mask)) {
+            try ttysend("—");
+            return;
+        }
+    } else if (in_textn > 0 && in_text[0] >= 32 && in_text[0] != 127) {
+        Utf8 c = try utf8decode(in_text, 0, in_textn);
+        in_eat = c.u;
+    }
+    try kpress(ksym, state, repeat);
+}
+
+void in_keyup(int k, int mods, int plain, int typed) {
+    int state = try x11state(mods);
+    if (k == KEY_LSHIFT || k == KEY_RSHIFT || k == KEY_LCTRL || k == KEY_RCTRL || k == KEY_LALT || k == KEY_RALT
+        || k == KEY_LCMD || k == KEY_RCMD) { return; }          // no code of their own
+    int c = app_mac ? typed : plain;
+    // On X11 a key let go has no text, and the name it has without modifiers.
+    int ksym = try keysymof(k, c, app_mac ? state : 0);
+    in_textn = 0;
+    if (app_mac) { try keytext(ksym, c, state); }
+    if (ksym != 0) { try krelease(ksym, state); }
+}
+
+// Typed text: mostly of the key just handled. The rest is composed (accents,
+// input methods), typed by a program, or a character no key has.
+void in_typed(int u, int mods) {
+    int state = try x11state(mods);
+    if (in_wait) {
+        in_wait = false;
+        if (u == in_waitchar) { try settext(u); try kpress(in_waitsym, in_waitstate, in_waitrepeat); return; }
+        in_eat = 0;
+        if ((win.mode & MODE_KBDLOCK) != 0) { return; }
+        try settext(u);
+        try ttywrite(in_text, in_textn, 1);
+        return;
+    }
+    if (in_eatall) { return; }
+    if (in_eat != 0 && in_eat == u) { in_eat = 0; return; }
+    in_eat = 0;
+    try settext(u);
+    try kpress(u < 0x100 ? u : 0x01000000 | u, state, false);
+}
+
+// ---- the mouse ----
+
+// The cell under a point of the window. Cells are stretched to fill the window
+// and rows sit where a smooth scroll draws them right now.
+int evcol(int px) {
+    double scale = !app_mac && win.tw > 0 ? (double)(win.w - 2 * borderpx) / win.tw : 1.0d;
+    int x = (int)((double)(px - borderpx) / scale);
+    return try (try iclamp(x, 0, win.tw - 1) / try imax(1, win.cw));
+}
+
+int evrow(int py) {
+    double scale = !app_mac && win.th > 0 ? (double)(win.h - 2 * borderpx) / win.th : 1.0d;
+    double shift = try smoothscroll_view_shift() * win.ch * scale;
+    int y = py - borderpx - (int)floor(shift + 0.5d);
+    return try (try iclamp((int)((double)y / scale), 0, win.th - 1) / try imax(1, win.ch));
+}
+
+bool appgetsmouse(int state) { return (win.mode & MODE_MOUSE) != 0 && (state & try nativemousemod()) == 0; }
+
+// Tell the program about the mouse. kind: 0 a button pressed, 1 let go, 2 motion.
+void mousereport(int kind, int button, int state, int px, int py) {
+    int x = try evcol(px);
+    int y = try evrow(py);
+    int code = 0;
+    if (kind == 2) {
+        if (x == in_ox && y == in_oy) { return; }
+        if ((win.mode & (MODE_MOUSEMOTION | MODE_MOUSEMANY)) == 0) { return; }
+        if ((win.mode & MODE_MOUSEMOTION) != 0 && in_buttons == 0) { return; }
+        button = 1;                     // the lowest one held, 12 for none
+        while (button <= 11 && (in_buttons & (1 << (button - 1))) == 0) { button++; }
+        code = 32;
+    } else {
+        if (button < 1 || button > 11) { return; }
+        if (kind == 1 && ((win.mode & MODE_MOUSEX10) != 0 || button == 4 || button == 5)) { return; }
+    }
+    in_ox = x;
+    in_oy = y;
+
+    if (((win.mode & MODE_MOUSESGR) == 0 && kind == 1) || button == 12) { code += 3; }
+    else if (button >= 8) { code += 128 + button - 8; }
+    else if (button >= 4) { code += 64 + button - 4; }
+    else { code += button - 1; }
+    if ((win.mode & MODE_MOUSEX10) == 0) {
+        code += ((state & ShiftMask) != 0 ? 4 : 0) + ((state & Mod1Mask) != 0 ? 8 : 0) + ((state & ControlMask) != 0 ? 16 : 0);
+    }
+
+    byte s[64];
+    int n = 0;
+    s[0] = 27; s[1] = '[';
+    if ((win.mode & MODE_MOUSESGR) != 0) {
+        s[2] = '<';
+        n = try sputi(s, 3, code);
+        n = try sputs(s, n, ";");
+        n = try sputi(s, n, x + 1);
+        n = try sputs(s, n, ";");
+        n = try sputi(s, n, y + 1);
+        n = try sputs(s, n, kind == 1 ? "m" : "M");
+    } else if (x < 223 && y < 223) {
+        s[2] = 'M';
+        s[3] = (byte)(32 + code);
+        s[4] = (byte)(32 + x + 1);
+        s[5] = (byte)(32 + y + 1);
+        n = 6;
+    } else { return; }
+    try ttywrite(s, n, 0);
+}
+
+// A modifier pressed or let go, for a program that asked (mode 7778,
+// docs/modifier-report.md): the new state and the pointer's cell, if the pointer
+// is over the window. Never a mouse report, as the pointer did not move.
+void modifierchange(int state, bool tell) {
+    int mods = ((state & ShiftMask) != 0 ? 1 : 0) | ((state & Mod1Mask) != 0 ? 2 : 0) | ((state & ControlMask) != 0 ? 4 : 0);
+    if (mods == in_reported) { return; }
+    in_reported = mods;
+    if (!tell || (win.mode & MODE_MODREPORT) == 0 || (win.mode & MODE_FOCUSED) == 0) { return; }
+    if (!mouse_inside() || in_x < 0 || in_y < 0 || in_x >= win.w || in_y >= win.h) { return; }
+    byte s[64];
+    s[0] = 27;
+    int n = try sputs(s, 1, "[?7778;");
+    n = try sputi(s, n, mods);
+    n = try sputs(s, n, ";");
+    n = try sputi(s, n, try evcol(in_x) + 1);
+    n = try sputs(s, n, ";");
+    n = try sputi(s, n, try evrow(in_y) + 1);
+    n = try sputs(s, n, "~");
+    try ttywrite(s, n, 0);
+}
+
+// Select from where the button went down to the pointer; done: it was let go.
+void mousesel(int state, int px, int py, int done) {
+    int type = try key_match(Mod1Mask, state & ~try nativemousemod()) ? SEL_RECTANGULAR : SEL_REGULAR;
+    try selextend(try evcol(px), try evrow(py), type, done);
+    if (done != 0) { try takeselection(); }
+}
+
+// What is selected now goes where the middle button and clipcopy() find it.
+void takeselection() {
+    int m = try getselimage();
+    int n = try getsel();
+    if (n >= 0) { try xsetsel(seltext, n); }
+    try xsetimage(selpng, m);
+}
+
+void selectall() {
+    try selstart(0, 0, SNAP_LINE);
+    try selextend(try imax(0, try tcol() - 1), try imax(0, try trow() - 1), SEL_REGULAR, 1);
+    try takeselection();
+    try clipcopy();
+}
+
+// config.h's mshortcuts[]: the middle button pastes when it is let go, the
+// wheel scrolls three lines, or with Shift sends Shift+Page Up and Down.
+bool mouseaction(int button, int state, bool release) {
+    if (release) {
+        if (button != 2) { return false; }
+        try selpaste();
+        return true;
+    }
+    if (button != 4 && button != 5) { return false; }
+    bool shift = (state & ~Mod2Mask) == ShiftMask || (state & ~Mod2Mask & ~try nativemousemod()) == ShiftMask;
+    if (button == 4) { if (shift) { try ttysend("^[5;2~"); } else { try kscrollup(3); } }
+    else { if (shift) { try ttysend("^[6;2~"); } else { try kscrolldown(3); } }
+    return true;
+}
+
+void bpress(int button, int state, int px, int py) {
+    if (button >= 1 && button <= 11) { in_buttons |= 1 << (button - 1); }
+    if (try appgetsmouse(state)) { try mousereport(0, button, state, px, py); return; }
+    if (try mouseaction(button, state, false)) { return; }
+    if (button != 1) { return; }
+
+    // two clicks take a word, three a line
+    double now = try now_ms();
+    int snap = 0;
+    if (app_mac) {
+        bool near = abs(px - in_clickx) <= 8 && abs(py - in_clicky) <= 8;
+        in_clicks = near && now - in_click1 <= 500.0d ? in_clicks + 1 : 1;
+        in_clickx = px;
+        in_clicky = py;
+        snap = in_clicks >= 3 ? SNAP_LINE : in_clicks == 2 ? SNAP_WORD : 0;
+    } else if (now - in_click2 <= TRIPLECLICK_MS) { snap = SNAP_LINE; }
+    else if (now - in_click1 <= DOUBLECLICK_MS) { snap = SNAP_WORD; }
+    in_click2 = in_click1;
+    in_click1 = now;
+    try selstart(try evcol(px), try evrow(py), snap);
+}
+
+void brelease(int button, int state, int px, int py) {
+    if (button >= 1 && button <= 11) { in_buttons &= ~(1 << (button - 1)); }
+    if (try appgetsmouse(state)) { try mousereport(1, button, state, px, py); return; }
+    if (try mouseaction(button, state, true)) { return; }
+    if (button == 1) { try mousesel(state, px, py, 1); }
+}
+
+// Whether anything came of it.
+bool bmotion(int state, int px, int py) {
+    if (in_buttons == 0 && !in_motion) { return false; }
+    if (try appgetsmouse(state)) { try mousereport(2, 0, state, px, py); return false; }
+    if (sel.mode == SEL_IDLE || (app_mac && (in_buttons & 1) == 0)) { return false; }
+    try mousesel(state, px, py, 0);
+    return true;
+}
+
+// One click of the wheel is a press and a release of button 4 or 5, or 6 or 7 sideways.
+void wheelclicks(int thousandths, int back, int forth, int state, int px, int py) {
+    while (abs(thousandths) >= 1000) {
+        int button = thousandths > 0 ? forth : back;
+        thousandths += thousandths > 0 ? -1000 : 1000;
+        try bpress(button, state, px, py);
+        try brelease(button, state, px, py);
+    }
+}
+
+void wheelmoved(int dx, int dy, int how, int state, int px, int py) {
+    if (!app_mac) {
+        in_wheely += dy;
+        try wheelclicks(in_wheely, 5, 4, state, px, py);
+        in_wheely %= 1000;
+        in_wheelx += dx;
+        try wheelclicks(in_wheelx, 6, 7, state, px, py);
+        in_wheelx %= 1000;
+        return;
+    }
+    // A touchpad scrolls the history by pixels and keeps the system's momentum. A
+    // program, the other screen and Shift get steps.
+    bool app = try appgetsmouse(state);
+    bool fine = how != WHEEL_STEPS;
+    if (!app && fine && (state & ShiftMask) == 0) {
+        if (try smoothscroll_pixels((double)dy / 1000.0d, win.ch, how == WHEEL_TOUCH)) {
+            if (how == WHEEL_END) { try smoothscroll_release(); }
+            return;
+        }
+    }
+    double delta = (double)dy / 1000.0d;
+    if (fine) { delta = delta / fmax(1.0d, window_scale()); }
+    if (fabs(delta) < 0.01d) { return; }
+    int steps = try iclamp((int)ceil(fabs(delta) / (fine ? 8.0d : 1.0d)), 1, 8);
+    int button = delta > 0.0d ? 4 : 5;
+    for (int i = 0; i < steps; i++) {
+        if (app) { try mousereport(0, button, state, px, py); }
+        else { try mouseaction(button, state, false); }
+    }
+}
+
+void focuschange(bool on) {
+    if (on) { win.mode |= MODE_FOCUSED; } else { win.mode &= ~MODE_FOCUSED; }
+    if (!on) { in_buttons = 0; }
+    if ((win.mode & MODE_FOCUS) != 0) {
+        byte s[] = { 27, '[', 'I' };
+        if (!on) { s[2] = 'O'; }
+        try ttywrite(s, 3, 0);
+    }
+    if (app_mac) { try tfulldirt(); }
+}
+
+// Handle what this tick brought. Whether there was anything the picture may
+// change by.
+bool input_tick() {
+    int ev[8];
+    bool any = false;
+    while (input_next(ev)) {
+        int state = try x11state(ev[3]);
+        switch (ev[0]) {
+            case INPUT_KEY: any = true; try in_keydown(ev[1], ev[2], ev[3], ev[4] != 0, ev[5], ev[6]);
+            case INPUT_KEY_UP: try in_keyup(ev[1], ev[3], ev[5], ev[6]);
+            case INPUT_TEXT: any = true; try in_typed(ev[1], ev[3]);
+            case INPUT_MOUSE: in_x = ev[5]; in_y = ev[6]; if (try bmotion(state, ev[5], ev[6])) { any = true; }
+            case INPUT_BUTTON:
+                any = true; in_x = ev[5]; in_y = ev[6];
+                try bpress(ev[1] >= 4 ? ev[1] + 4 : ev[1], state, ev[5], ev[6]);
+            case INPUT_BUTTON_UP:
+                any = true; in_x = ev[5]; in_y = ev[6];
+                try brelease(ev[1] >= 4 ? ev[1] + 4 : ev[1], state, ev[5], ev[6]);
+            case INPUT_WHEEL: any = true; try wheelmoved(ev[1], ev[2], ev[4], state, ev[5], ev[6]);
+            case INPUT_FOCUS: any = true; try focuschange(ev[1] != 0);
+            default:
+        }
+        try modifierchange(state, ev[0] == INPUT_KEY || ev[0] == INPUT_KEY_UP);
+        in_state = state;
+    }
+    return any;
+}

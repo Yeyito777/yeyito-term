@@ -1,11 +1,549 @@
-// APP. The clipboard: x.c's selection code and clipboard5522.c. STUB.
+// APP. The clipboard: the selection code of x.c and OSC 5522 (clipboard5522.c).
 
-void xsetsel(const byte[] s, int n) { }                     // the text just selected
-void xsetimage(const byte[] png, int n) { }
-void xclipcopy() { }                                        // what was selected goes on the clipboard
-void clipcopy() { }
-void clippaste() { }
-void selpaste() { }
-void osc52(const byte[] s, int at, int n) { }               // OSC 52's base64 text, for the clipboard
-void xclip5522read() { }                                    // OSC 5522: strescseq's arguments
-void clip_tick() { }
+const int CLIP_STEPS = 5000000;     // what a tick may spend on a big paste
+
+byte clip_primary[16777216];        // the text last selected
+int clip_primaryn = -1;             // -1: none yet
+byte clip_image[16777216];          // and as a picture (PNG)
+int clip_imagen;
+bool clip_fresh;                    // not told to the system yet
+
+int clip_job;                       // the paste under way: JOB_...
+int clip_at; int clip_end;          // and how far it is typed
+int clip_queue[8]; int clip_queued; // pastes that wait for it
+bool clip_more;                     // there is more to do at once: do not sleep
+
+const int JOB_NONE = 0;
+const int JOB_ASKED = 1;            // a paste, waiting for the text
+const int JOB_TYPING = 2;
+const int JOB_5522 = 3;             // the slot is OSC 5522's
+
+// ---- copying ----
+
+void xsetsel(const byte[] s, int n) {
+    if (n < 0) { return; }
+    clip_primaryn = try imin(n, len(clip_primary));
+    try sput(clip_primary, 0, s, 0, clip_primaryn);
+    clip_imagen = 0;
+    clip_fresh = true;
+}
+
+void xsetimage(const byte[] png, int n) {
+    clip_imagen = try iclamp(n, 0, len(clip_image));
+    try sput(clip_image, 0, png, 0, clip_imagen);
+    if (n > 0) { clip_fresh = true; }
+}
+
+void clip_offer(int which) {
+    if (clip_primaryn >= 0) { clip_write(which, "text/plain", clip_primary, clip_primaryn) catch { } }
+    if (clip_imagen > 0) { clip_write(which, "image/png", clip_image, clip_imagen) catch { } }
+}
+
+// The selection is told once a tick, so its text and its picture are one offer.
+void clip_flush() {
+    if (!clip_fresh) { return; }
+    clip_fresh = false;
+    try clip_offer(CLIP_SELECTED);
+}
+
+void clipcopy() { try clip_offer(CLIP_COPIED); }
+void xclipcopy() { try clipcopy(); }
+
+int b64digit(int c) {
+    if (c >= 'A' && c <= 'Z') { return c - 'A'; }
+    if (c >= 'a' && c <= 'z') { return c - 'a' + 26; }
+    if (c >= '0' && c <= '9') { return c - '0' + 52; }
+    if (c == '+') { return 62; }
+    if (c == '/') { return 63; }
+    return -1;
+}
+
+int osc52_at; int osc52_end;
+// The next digit, passing over what cannot be printed: -1 for '=' and past the end, 0 for what is none.
+int osc52_digit(const byte[] s) {
+    while (osc52_at < osc52_end) {
+        int c = try s[osc52_at];
+        osc52_at++;
+        if (c >= 32 && c < 127) { int d = try b64digit(c); return c == '=' ? -1 : d < 0 ? 0 : d; }
+    }
+    return -1;
+}
+
+void osc52(const byte[] s, int at, int n) {
+    osc52_at = at;
+    osc52_end = at + n;
+    int k = 0;
+    while (osc52_at < osc52_end && k + 3 <= len(clip_primary)) {
+        int a = try osc52_digit(s);
+        int b = try osc52_digit(s);
+        int c = try osc52_digit(s);
+        int d = try osc52_digit(s);
+        if (a < 0 || b < 0) { break; }
+        try clip_primary[k] = (byte)((a << 2) | (b >> 4));
+        k++;
+        if (c < 0) { break; }
+        try clip_primary[k] = (byte)(((b & 15) << 4) | (c >> 2));
+        k++;
+        if (d < 0) { break; }
+        try clip_primary[k] = (byte)(((c & 3) << 6) | d);
+        k++;
+    }
+    int end = 0;                    // it is a text: it ends at a zero
+    while (end < k && try clip_primary[end] != 0) { end++; }
+    clip_primaryn = end;
+    clip_imagen = 0;
+    clip_fresh = true;
+    try clipcopy();
+}
+
+// ---- pasting ----
+
+void clip_paste(int which) {
+    if (clip_queued < len(clip_queue)) { try clip_queue[clip_queued] = which; clip_queued++; }
+    clip_more = true;
+}
+
+void clippaste() {
+    if ((win.mode & MODE_PASTEEVENT) != 0) { try x5522paste(false); return; }
+    try clip_paste(CLIP_COPIED);
+}
+
+void selpaste() {
+    // macOS has no such clipboard: it is what was selected here
+    if ((win.mode & MODE_PASTEEVENT) != 0 && !app_mac) { try x5522paste(true); return; }
+    try clip_flush();
+    try clip_paste(CLIP_SELECTED);
+}
+
+void paste_bracket(const byte[] code) {
+    if ((win.mode & MODE_BRCKTPASTE) == 0) { return; }
+    byte s[] = { 27, '[', '2', '0', '0', '~' };
+    s[4] = try code[0];
+    try ttywrite(s, 6, 0);
+}
+
+// Type the text, a piece each tick if it is long. Lines end in a carriage
+// return, as Enter does.
+void paste_type() {
+    byte piece[65536];
+    int spare = budget_left() - CLIP_STEPS;
+    while (clip_at < clip_end) {
+        if (budget_left() < spare) { clip_more = true; return; }
+        int n = clip_read(clip_at, piece);
+        n = try imin(n, clip_end - clip_at);
+        if (n <= 0) { break; }
+        for (int i = 0; i < n; i++) { if (try piece[i] == '\n') { try piece[i] = 13; } }
+        try ttywrite(piece, n, 1);
+        clip_at += n;
+    }
+    try paste_bracket("1");
+    clip_job = JOB_NONE;
+    try vimnav_paste_done();
+}
+
+void paste_begin() {
+    clip_job = JOB_TYPING;
+    clip_at = 0;
+    clip_end = clip_size();
+    if (try tisvimnav_paste()) {            // without the last line's end
+        byte one[1];
+        while (clip_end > 0 && clip_read(clip_end - 1, one) == 1 && (one[0] == '\n' || one[0] == 13)) { clip_end--; }
+    }
+    try paste_bracket("0");
+}
+
+// ---- OSC 5522: a program asks for the clipboard's types and contents ----
+
+const int C55_RAW = 4096;           // bytes in one message
+const int C55_MAX = 33554432;       // and in one answer
+const double C55_SECONDS = 15.0d;   // how long a paste event's password holds
+const int C55_IDLE = 0;
+const int C55_EVENT = 1;            // the user pasted: tell the types there are
+const int C55_LIST = 2;             // the program asked for them
+const int C55_READ = 3;             // it asked for their contents
+
+int c55_op;
+bool c55_primary;
+byte c55_mimes[33000];              // the types asked for or found, a zero after each
+int c55_mimesn; int c55_count;
+int c55_next;                       // where in c55_mimes the one now read begins
+bool c55_sending; int c55_at; int c55_size;
+bool c55_ok;                        // OK was sent
+int c55_total;
+
+bool c55_token;                     // a password is out, good for one read
+byte c55_pw[33];                    // it: 24 random bytes in base64
+bool c55_pwprimary;
+double c55_pwend;
+
+byte c55_out[8192];
+
+byte b64digits[64];
+int b64put(byte[] dst, int at, const byte[] src, int from, int n) {
+    if (b64digits[0] == 0) { try copy(b64digits, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"); }
+    int end = from + n;
+    for (int i = from; i < end; i += 3) {
+        int a = try src[i];
+        int b = i + 1 < end ? (int)try src[i + 1] : 0;
+        int c = i + 2 < end ? (int)try src[i + 2] : 0;
+        try dst[at] = try b64digits[a >> 2];
+        try dst[at + 1] = try b64digits[((a & 3) << 4) | (b >> 4)];
+        try dst[at + 2] = i + 1 < end ? try b64digits[((b & 15) << 2) | (c >> 6)] : (byte)'=';
+        try dst[at + 3] = i + 2 < end ? try b64digits[c & 63] : (byte)'=';
+        at += 4;
+    }
+    return at;
+}
+
+// Strict base64 into dst: how many bytes, -1 if it is not that.
+int b64get(byte[] dst, const byte[] s, int at, int n) {
+    if (n == 0 || n % 4 != 0 || n > 4096) { return -1; }
+    int k = 0;
+    for (int i = at; i < at + n; i += 4) {
+        bool last = i + 4 == at + n;
+        int a = try b64digit(try s[i]);
+        int b = try b64digit(try s[i + 1]);
+        int c = try b64digit(try s[i + 2]);
+        int d = try b64digit(try s[i + 3]);
+        bool nod = last && try s[i + 3] == '=';
+        bool noc = nod && try s[i + 2] == '=';
+        if (a < 0 || b < 0 || (c < 0 && !noc) || (d < 0 && !nod)) { return -1; }
+        try dst[k] = (byte)((a << 2) | (b >> 4));
+        k++;
+        if (noc) { continue; }
+        try dst[k] = (byte)(((b & 15) << 4) | (c >> 2));
+        k++;
+        if (nod) { continue; }
+        try dst[k] = (byte)(((c & 3) << 6) | d);
+        k++;
+    }
+    return k;
+}
+
+int c55_head() {
+    c55_out[0] = 27;
+    return try sputs(c55_out, 1, "]5522;type=read:status=");
+}
+
+int c55_putpw(int n) {
+    n = try sputs(c55_out, n, ":pw=");
+    return try sput(c55_out, n, c55_pw, 0, 32);
+}
+
+void c55_send(int n) {
+    try c55_out[n] = 27;
+    try c55_out[n + 1] = '\\';
+    try ttywrite(c55_out, n + 2, 0);
+}
+
+void c55_status(const byte[] status, bool primary, bool password) {
+    int n = try c55_head();
+    n = try sputs(c55_out, n, status);
+    if (primary) { n = try sputs(c55_out, n, ":loc=primary"); }
+    if (password) { n = try c55_putpw(n); }
+    try c55_send(n);
+}
+
+// One message of data: n bytes of src, C55_RAW at most, of the type at mime in mimes.
+void c55_data(const byte[] mimes, int mime, int mimen, const byte[] src, int at, int n, bool password) {
+    int k = try c55_head();
+    k = try sputs(c55_out, k, "DATA:mime=");
+    k = try b64put(c55_out, k, mimes, mime, mimen);
+    if (password) { k = try c55_putpw(k); }
+    k = try sputs(c55_out, k, ";");
+    k = try b64put(c55_out, k, src, at, n);
+    try c55_send(k);
+}
+
+void c55_done() {
+    c55_op = C55_IDLE;
+    c55_sending = false;
+    if (clip_job == JOB_5522) { clip_job = JOB_NONE; }
+}
+
+int c55_mimelen(int at) {
+    int n = 0;
+    while (at + n < c55_mimesn && try c55_mimes[at + n] != 0) { n++; }
+    return n;
+}
+
+bool c55_mimeok(const byte[] s, int at, int n) {
+    if (n <= 0 || n > 255) { return false; }
+    if (n == 1 && try s[at] == '.') { return true; }
+    bool slash = false;
+    for (int i = at; i < at + n; i++) {
+        int c = try s[i];
+        if (c == '/') {
+            if (i == at || i == at + n - 1 || slash) { return false; }
+            slash = true;
+        } else if (c <= 32 || c >= 127) { return false; }
+    }
+    return slash;
+}
+
+// Add a type to the list unless it is there. False if there are max already.
+bool c55_add(const byte[] s, int at, int n, int max) {
+    for (int k = 0; k < c55_mimesn; k += try c55_mimelen(k) + 1) {
+        if (try c55_mimelen(k) != n) { continue; }
+        int i = 0;
+        while (i < n && try c55_mimes[k + i] == try s[at + i]) { i++; }
+        if (i == n) { return true; }
+    }
+    if (c55_count >= max || c55_mimesn + n + 1 > len(c55_mimes)) { return false; }
+    c55_mimesn = try sput(c55_mimes, c55_mimesn, s, at, n);
+    try c55_mimes[c55_mimesn] = 0;
+    c55_mimesn++;
+    c55_count++;
+    return true;
+}
+
+bool c55_has(const byte[] lit) {
+    for (int k = 0; k < c55_mimesn; k += try c55_mimelen(k) + 1) {
+        if (try sis(c55_mimes, k, try c55_mimelen(k), lit)) { return true; }
+    }
+    return false;
+}
+
+struct C55Request { bool ok; bool primary; bool paste; bool known; }
+
+// OSC 5522's metadata and payload. The types it asks for go into c55_mimes, so
+// only while no other answer is under way.
+C55Request c55_parse(const byte[] s, int at, int n, int pay, int payn, bool keep) {
+    C55Request r;
+    byte text[3073];
+    if (n > 1024) { return r; }
+    bool read = false;
+    bool pw = false;
+    int end = at + n;
+    while (at <= end) {
+        int to = at;
+        while (to < end && try s[to] != ':') { to++; }
+        int f = to - at;
+        if (try sis(s, at, f, "type=read")) { read = true; }
+        else if (try sis(s, at, f, "loc=primary")) { r.primary = true; }
+        else if (try sbegins(s, at, f, "pw=") && !pw) {
+            if (f == 3 || f > 259) { return r; }
+            pw = true;
+            r.known = c55_token && f == 35;
+            for (int i = 0; r.known && i < 32; i++) { r.known = try s[at + 3 + i] == try c55_pw[i]; }
+        } else if (try sbegins(s, at, f, "name=")) {
+            int k = try b64get(text, s, at + 5, f - 5);
+            if (k < 0) { return r; }
+            r.paste = try sis(text, 0, k, "Paste event");
+        }
+        at = to + 1;
+    }
+    int k = try b64get(text, s, pay, payn);
+    if (!read || k < 0) { return r; }
+    if (keep) { c55_mimesn = 0; c55_count = 0; }
+    int seen = 0;
+    int i = 0;
+    for (int j = 0; j < k; j++) { if (try text[j] == 0) { return r; } }
+    while (i < k) {
+        int c = try text[i];
+        if (c == ' ' || (c >= 9 && c <= 13)) { i++; continue; }
+        int to = i;
+        while (to < k && try text[to] > 32) { to++; }
+        if (to == i || !try c55_mimeok(text, i, to - i)) { return r; }
+        seen++;
+        if (keep && !try c55_add(text, i, to - i, 32)) { return r; }
+        i = to;
+    }
+    r.ok = seen > 0;
+    return r;
+}
+
+void xclip5522read() {
+    C55Request r;
+    bool idle = c55_op == C55_IDLE;
+    if (strescseq.narg == 3) {
+        r = try c55_parse(strbuf, strescseq.args[1], strescseq.argn[1], strescseq.args[2], strescseq.argn[2], idle);
+    }
+    if (!r.ok) { try c55_status("EPERM", false, false); return; }
+    if (!idle) { try c55_status("EBUSY", false, false); return; }
+    c55_primary = r.primary;
+    clip_more = true;
+    if (c55_count == 1 && c55_mimes[0] == '.') {
+        if (app_mac && r.primary) { try c55_status("ENOSYS", false, false); return; }
+        c55_op = C55_LIST;
+        return;
+    }
+    if (!r.known || !r.paste || c55_pwprimary != r.primary || try now_ms() > c55_pwend) {
+        try c55_status("EPERM", false, false);
+        return;
+    }
+    c55_token = false;
+    c55_op = C55_READ;
+    c55_next = 0;
+    c55_total = 0;
+    c55_sending = false;
+    c55_ok = !app_mac;
+    if (c55_ok) { try c55_status("OK", false, false); }
+}
+
+// The user pasted into a program with paste events on.
+void x5522paste(bool primary) {
+    if (c55_op != C55_IDLE) {
+        if (!app_mac) { return; }
+        try c55_done();
+    }
+    c55_op = C55_EVENT;
+    c55_primary = primary;
+    clip_more = true;
+}
+
+// The types there are, for the event or the program that asked.
+void c55_targets(bool any) {
+    if (c55_op == C55_LIST && !any && !app_mac) {
+        try c55_status("ENOSYS", false, false);
+        try c55_done();
+        return;
+    }
+    c55_mimesn = 0;
+    c55_count = 0;
+    byte types[32768];
+    int n = any ? clip_read(0, types) : 0;
+    byte found[32768];
+    for (int pass = 0; pass < 2; pass++) {
+        int i = 0;
+        while (i < n) {
+            int to = i;
+            while (to < n && try types[to] != '\n') { to++; }
+            bool text = try sis(types, i, to - i, "text/plain");
+            // macOS tells pictures first, and nothing but them and text
+            bool wanted = app_mac ? (pass == 0 ? try sbegins(types, i, to - i, "image/") : text) : pass == 0;
+            if (wanted && try c55_mimeok(types, i, to - i)) { try c55_add(types, i, to - i, 128); }
+            i = to + 1;
+        }
+    }
+    int k = 0;
+    for (int i = 0; i + 1 < c55_mimesn; i++) {
+        int c = try c55_mimes[i];
+        try found[k] = c == 0 ? (byte)' ' : (byte)c;
+        k++;
+    }
+
+    bool event = c55_op == C55_EVENT;
+    if (event) {
+        byte raw[24];
+        bool ok = true;
+        random_bytes(raw) catch { ok = false; }
+        if (!ok) {
+            if (app_mac) { try c55_status("EIO", false, false); }
+            try c55_done();
+            return;
+        }
+        try b64put(c55_pw, 0, raw, 0, 24);
+        c55_token = true;
+        c55_pwprimary = c55_primary;
+        c55_pwend = try now_ms() + C55_SECONDS * 1000.0d;
+    }
+    try c55_status("OK", event && c55_primary, event);
+    int at = 0;
+    while (true) {
+        int m = try imin(C55_RAW, k - at);
+        try c55_data(".", 0, 1, found, at, m, event);
+        at += m;
+        if (at >= k) { break; }
+    }
+    try c55_status("DONE", false, event);
+    try c55_done();
+}
+
+// Send what the clipboard answered with, a piece each tick if it is long.
+void c55_sendmore() {
+    byte raw[C55_RAW];
+    int n = try c55_mimelen(c55_next);
+    int spare = budget_left() - CLIP_STEPS;
+    while (true) {
+        if (budget_left() < spare) { clip_more = true; return; }
+        int m = clip_read(c55_at, raw);
+        try c55_data(c55_mimes, c55_next, n, raw, 0, m, false);
+        c55_at += m;
+        if (m <= 0 || c55_at >= c55_size) { break; }
+    }
+    c55_sending = false;
+    c55_next += n + 1;
+}
+
+void c55_tick() {
+    if (c55_token && try now_ms() > c55_pwend) { c55_token = false; }
+    if (c55_op == C55_IDLE) { return; }
+    int which = c55_primary ? CLIP_SELECTED : CLIP_COPIED;
+    if (clip_job == JOB_5522 && !c55_sending) {
+        int state = clip_state();
+        if (state == CLIP_WAITING) { return; }
+        bool any = state == CLIP_READY;
+        clip_job = JOB_NONE;
+        if (c55_op != C55_READ) { try c55_targets(any); return; }
+        if (any && clip_size() > 0) {
+            c55_size = clip_size();
+            if (c55_size > C55_MAX - (app_mac ? c55_total : 0)) {
+                try c55_status("EIO", false, false);
+                try c55_done();
+                return;
+            }
+            c55_total += c55_size;
+            if (!c55_ok) { try c55_macok(); }
+            clip_job = JOB_5522;
+            c55_sending = true;
+            c55_at = 0;
+        } else { c55_next += try c55_mimelen(c55_next) + 1; }
+    }
+    if (c55_sending) {
+        try c55_sendmore();
+        if (c55_sending) { return; }
+        clip_job = JOB_NONE;
+    }
+    if (clip_job != JOB_NONE) { return; }           // a paste has the slot
+    if (c55_op == C55_READ && c55_next >= c55_mimesn) {
+        try c55_status(c55_ok ? "DONE" : "ENOSYS", false, false);
+        try c55_done();
+        return;
+    }
+    byte type[257];
+    if (c55_op == C55_READ) { try sput(type, 0, c55_mimes, c55_next, try c55_mimelen(c55_next)); }
+    bool asked = true;
+    clip_request(which, type) catch (e) {
+        if (e == Busy) { return; }                  // it still answers one given up
+        asked = false;
+    }
+    if (asked) { clip_job = JOB_5522; return; }
+    // refused at once: as if there were nothing
+    if (c55_op == C55_READ) { c55_next += try c55_mimelen(c55_next) + 1; clip_more = true; }
+    else { try c55_targets(false); }
+}
+
+// macOS says OK when it has the first content, and of a single picture the size.
+void c55_macok() {
+    c55_ok = true;
+    if (c55_count == 1 && try sbegins(c55_mimes, 0, c55_mimesn, "image/")) {
+        byte s[32];
+        int n = try sputs(s, 0, "OK:size=");
+        n = try sputi(s, n, c55_size);
+        int k = try c55_head();
+        k = try sput(c55_out, k, s, 0, n);
+        try c55_send(k);
+    } else { try c55_status("OK", false, false); }
+}
+
+void clip_tick() {
+    clip_more = false;
+    if (clip_job == JOB_ASKED) {
+        int state = clip_state();
+        if (state == CLIP_READY) { try paste_begin(); }
+        else if (state != CLIP_WAITING) { clip_job = JOB_NONE; try vimnav_paste_done(); }
+    }
+    if (clip_job == JOB_TYPING) { try paste_type(); }
+    if (clip_job == JOB_NONE && clip_queued > 0) {
+        bool asked = true;
+        clip_request(clip_queue[0], "text/plain") catch (e) {
+            if (e == Busy) { return; }
+            asked = false;
+        }
+        clip_queued--;
+        for (int i = 0; i < clip_queued; i++) { try clip_queue[i] = try clip_queue[i + 1]; }
+        if (asked) { clip_job = JOB_ASKED; } else { try vimnav_paste_done(); }
+    }
+    try c55_tick();
+}

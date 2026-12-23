@@ -14,3 +14,4 @@ void persist_set_save_cmd(const byte[] s, int at, int n) { }
 void persist_set_ephemeral(int v) { }
 bool persist_is_ephemeral() { return false; }
 bool persist_should_reexecute_altcmd(bool from_save) { return false; }
+int persist_find_orphan(byte[] dst) { return 0; }

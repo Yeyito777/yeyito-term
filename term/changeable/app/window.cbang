@@ -1,17 +1,93 @@
-// APP. The window apart from its picture: the rest of x.c. STUB.
+// APP. The window apart from its picture: its modes, title, pointer and
+// properties. The rest of x.c.
 
-void xsetmode(int set, int flags) { if (set != 0) { win.mode |= flags; } else { win.mode &= ~flags; } }
-bool xismode(int flags) { return (win.mode & flags) != 0; }
-void xresetmode() { }
-void xbell() { }
-void xsettitle(const byte[] s, int at, int n) { }           // n 0: the default title
+const int MODE_APPRESET = 6219236;  // what programs switch and xresetmode() clears
+
+byte win_name[4096];                // the default title: -t, or the command
+int win_namen;
+double sync_start;                  // when the running synchronized update began (mode 2026)
+bool win_urgent;                    // the user's attention was asked for since the window last had the keyboard
+
+// A zero-ended copy of a part of a text, for what takes whole texts.
+byte win_text[16384];
+void zerocut(const byte[] s, int at, int n) {
+    n = try imin(n, len(win_text) - 1);
+    try sput(win_text, 0, s, at, n);
+    try win_text[n] = 0;
+}
+
+bool xismode(int flags) { return (win.mode & flags) == flags; }
+
+void xsetmode(int set, int flags) {
+    int was = win.mode;
+    if (set != 0) { win.mode |= flags; } else { win.mode &= ~flags; }
+    if (set == 0 && (flags & MODE_PASTEEVENT) != 0) { c55_token = false; }
+    if (((win.mode ^ was) & MODE_REVERSE) != 0) { try redraw(); }
+    if ((win.mode & MODE_MOUSE) != (was & MODE_MOUSE)) {
+        mouse_shape((win.mode & MODE_MOUSE) != 0 ? SHAPE_ARROW : SHAPE_TEXT);
+    }
+    if (((win.mode ^ was) & MODE_SYNC) != 0) { sync_start = try now_ms(); }
+}
+
+void xresetmode() {
+    in_motion = false;
+    try xsetmode(0, win.mode & MODE_APPRESET);
+}
+
+void xbell() {
+    if ((win.mode & MODE_FOCUSED) == 0 && !win_urgent) { win_urgent = true; window_attention(); }
+}
+
+void xsettitle(const byte[] s, int at, int n) {
+    if (n <= 0) { window_title(win_name); return; }
+    try zerocut(s, at, n);
+    window_title(win_text);
+}
+
+// cbang has no name for a window's icon.
 void xseticontitle(const byte[] s, int at, int n) { }
-void resettitle() { }
-void xsetcwd(const byte[] s, int at, int n) { }             // the window property _ST_CWD
-void xsetdwmsaveargv(const byte[] s, int n) { }             // _DWM_SAVE_ARGV
+
+void resettitle() { try xsettitle(win_name, 0, 0); }
+
+void xsetcwd(const byte[] s, int at, int n) {
+    try zerocut(s, at, n);
+    prop_set("_ST_CWD", win_text) catch { }
+}
+
+void xsetdwmsaveargv(const byte[] s, int n) {
+    try zerocut(s, 0, n);
+    prop_set("_DWM_SAVE_ARGV", win_text) catch { }
+}
+
 int xgetcursor() { return win.cursor; }
-int xsetcursor(int shape) { if (shape < 0 || shape > 7) { return 1; } win.cursor = shape; return 0; }
-void xsetpointermotion(int set) { }
-void xsetmousecursor(int shape) { }                         // OSC 22's: SHAPE_ARROW, SHAPE_TEXT, SHAPE_HAND
+int xsetcursor(int shape) {
+    if (shape < 0 || shape > 7) { return 1; }       // 7: the snowman
+    win.cursor = shape;
+    return 0;
+}
+
+void xsetpointermotion(int set) { in_motion = set != 0; }
+void xsetmousecursor(int shape) { mouse_shape(shape); }
+// Where an input method shows its window; cbang has nothing to say it with.
 void xximspot(int x, int y) { }
 bool xgraphicsavailable() { return gpu_ok(); }
+
+// Properties other programs set: st-notify's message and st-save-cmd's command.
+// Taken away after reading, so that the same text can be set again.
+int prop_seen_notify;
+int prop_seen_save;
+void props_tick() {
+    byte s[1025];
+    int v = prop_version("_ST_NOTIFY");
+    if (v != prop_seen_notify) {
+        prop_seen_notify = v;
+        int n = prop_read("_ST_NOTIFY", s);
+        if (n > 0) { try notif_show(s, n); prop_set("_ST_NOTIFY", "") catch { } }
+    }
+    v = prop_version("_ST_SAVE_CMD");
+    if (v != prop_seen_save) {
+        prop_seen_save = v;
+        int n = prop_read("_ST_SAVE_CMD", s);
+        if (n > 0) { try persist_set_save_cmd(s, 0, n); prop_set("_ST_SAVE_CMD", "") catch { } }
+    }
+}
