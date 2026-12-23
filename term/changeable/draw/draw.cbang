@@ -121,9 +121,10 @@ void draw_content(Glyph g, int cx, int cy, int cw, int uw, int ch, int base, int
     if (u != ' ' && u != 0) {
         if (try draw_isblock(u)) {
             // Exact rectangles: a font's own leave hairlines between cells.
+            // On macOS they lie among the text, and a neighbour's ink may cross them.
             int top = u == 0x2584 ? ch / 2 : 0;
             int high = u == 0x2580 ? (ch + 1) / 2 : ch - top;
-            try draw_rect(DRAW_DECO, cx, cy + top, cw, high, fg);
+            try draw_rect(draw_mac ? DRAW_TEXT : DRAW_DECO, cx, cy + top, cw, high, fg);
         } else {
             int style = ((g.mode & ATTR_ITALIC) != 0 ? 1 : 0) | ((g.mode & ATTR_BOLD) != 0 ? 2 : 0) | ((g.mode & ATTR_EMOJI) != 0 ? 4 : 0);
             int i = try draw_glyph(0, style, u);
@@ -133,12 +134,16 @@ void draw_content(Glyph g, int cx, int cy, int cw, int uw, int ch, int base, int
                 try draw_quad(DRAW_TEXT, cx + p.left, base - p.top, p.w, p.h, p.x, p.y, fg | DRAW_K_MASK);
             } else if (kind == DRAW_G_FIT) {
                 DrawGlyph p = try draw_glyphs[try draw_fitglyph(i, cw, ch)];
-                if (p.kind == DRAW_G_COLOUR) { try draw_quad(DRAW_PICT, cx + p.left, cy + p.top, p.w, p.h, p.x, p.y, DRAW_K_COLOUR); }
+                if (p.kind == DRAW_G_COLOUR) { try draw_quad(draw_mac ? DRAW_TEXT : DRAW_PICT, cx + p.left, cy + p.top, p.w, p.h, p.x, p.y, DRAW_K_COLOUR); }
             }
         }
     }
     if ((g.mode & (ATTR_UNDERLINE | ATTR_STRUCK)) != 0) {
-        if ((g.mode & ATTR_UNDERLINE) != 0) { try draw_rect(DRAW_DECO, cx, base + draw_pt, uw, draw_pt, fg); }
+        if ((g.mode & ATTR_UNDERLINE) != 0) {
+            // counted from the true baseline, which on macOS has a fraction
+            int off = draw_pt + (draw_mac && draw_cellm.ascent - floor(draw_cellm.ascent) > 0.5d ? 1 : 0);
+            try draw_rect(DRAW_DECO, cx, base + off, uw, draw_pt, fg);
+        }
         if ((g.mode & ATTR_STRUCK) != 0) { try draw_rect(DRAW_DECO, cx, cy + ch / 2, uw, draw_pt, fg); }
     }
 }

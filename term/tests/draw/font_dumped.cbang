@@ -9,7 +9,9 @@ void font_close(int font) { }
 FontMetrics font_metrics(int font) {
     FontMetrics m;
     int at = font == 1 ? 20 : 8;                // the cell's size, or the characters'
-    m.px = 14.0d; m.ascent = try get_int(fd, at); m.descent = try get_int(fd, at + 4); m.height = m.ascent + m.descent; m.width = try get_int(fd, at + 8);
+    int px = try get_int(fd, 4);
+    double by = px > 65536 ? 1.0d / 65536.0d : 1.0d;        // macfont.py keeps fractions
+    m.px = px > 65536 ? px * by : 14.0d; m.ascent = try get_int(fd, at) * by; m.descent = try get_int(fd, at + 4) * by; m.height = m.ascent + m.descent; m.width = try get_int(fd, at + 8) * by;
     return m;
 }
 const int FONT_NONE = 0; const int FONT_HAS = 1; const int FONT_LATER = 2;
@@ -20,7 +22,7 @@ struct GlyphBitmap { int state; int w; int h; int left; int top; double advance;
 byte glyph_pixels[4194304];
 GlyphBitmap font_glyph(int font, int style, int rune, int fit_w, int fit_h) {
     GlyphBitmap b;
-    int key = rune | ((style & 3) << 21);
+    int key = rune | ((try get_int(fd, 4) > 65536 ? style : style & 3) << 21);
     for (int i = 0; i < fd_n; i++) {
         int at = 32 + i * 32;
         if (try get_int(fd, at) != key) { continue; }
@@ -35,4 +37,4 @@ GlyphBitmap font_glyph(int font, int style, int rune, int fit_w, int fit_h) {
     }
     return b;
 }
-double font_advance(int font, int style, int rune) { return try get_int(fd, 16); }
+double font_advance(int font, int style, int rune) { return try get_int(fd, 16) * (try get_int(fd, 4) > 65536 ? 1.0d / 65536.0d : 1.0d); }
