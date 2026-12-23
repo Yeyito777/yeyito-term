@@ -1,0 +1,52 @@
+// GFX. Where pictures are kept: fixed blocks taken from a common store and
+// given back, since a picture may be 64 MB and arrays that grow cannot be
+// handed to a function whole. A block names the next one of its chain; 0 ends
+// it, and is no block.
+
+const int BLK_BYTES = 16384;
+const int BLK_PIXELS = 16384;
+
+struct ByteBlock { int next; byte b[BLK_BYTES]; }
+struct PixBlock { int next; int px[BLK_PIXELS]; }       // 0xAARRGGBB, whole rows of a picture
+ByteBlock blk_bytes[*];
+PixBlock blk_pixels[*];
+int blk_bytes_free;
+int blk_pixels_free;
+
+int blk_byte_new() {
+    int b = blk_bytes_free;
+    if (b != 0) { blk_bytes_free = try blk_bytes[b].next; }
+    else {
+        b = try imax(1, len(blk_bytes));
+        try resize(blk_bytes, b + 1);
+    }
+    try blk_bytes[b].next = 0;
+    return b;
+}
+
+int blk_pixel_new() {
+    int b = blk_pixels_free;
+    if (b != 0) { blk_pixels_free = try blk_pixels[b].next; }
+    else {
+        b = try imax(1, len(blk_pixels));
+        try resize(blk_pixels, b + 1);
+    }
+    try blk_pixels[b].next = 0;
+    return b;
+}
+
+void blk_bytes_drop(int first) {
+    if (first == 0) { return; }
+    int last = first;
+    while (try blk_bytes[last].next != 0) { last = try blk_bytes[last].next; }
+    try blk_bytes[last].next = blk_bytes_free;
+    blk_bytes_free = first;
+}
+
+void blk_pixels_drop(int first) {
+    if (first == 0) { return; }
+    int last = first;
+    while (try blk_pixels[last].next != 0) { last = try blk_pixels[last].next; }
+    try blk_pixels[last].next = blk_pixels_free;
+    blk_pixels_free = first;
+}

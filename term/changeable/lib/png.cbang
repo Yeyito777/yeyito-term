@@ -1,12 +1,505 @@
-// GFX owns this; TEXT uses it for picture fonts. Zlib streams and PNG files. STUB.
+// GFX owns this; TEXT uses it for picture fonts. PNG files, as stb_image reads
+// them in the C st: every kind PNG has, no checksums, and the same files
+// refused.
+//
+// A picture comes out row by row, so that a large one can take several ticks:
+//
+//     png_begin(k, at, n);  png_open(k, src, false)     false: not a PNG it can read
+//     loop: png_step(k, src)
+//           PNG_ROW    png_s[k].cur holds pixels as red, green, blue, alpha
+//                      from the lowest byte up; they belong at row `row_y`,
+//                      columns row_x, row_x + row_dx, ... (row_n of them)
+//           PNG_BUSY   nothing yet: call again, now or later
+//           PNG_DONE, PNG_BAD
+//
+// Slot 1 reads the array `src`. Slot 0 is the pictures': the file is in blocks
+// named by png_blocks, and `src` is not looked at.
 
-error BadData;
 
-// Unpack a whole zlib stream, src[at..at+n), into dst; returns how many bytes.
-// BadData when it is broken, OutOfBounds when dst is too short.
-int inflate(const byte[] src, int at, int n, byte[] dst) { fail BadData; }
+
+const int PNG_BUSY = 0;
+const int PNG_ROW = 1;
+const int PNG_DONE = 2;
+const int PNG_BAD = 3;
+const int PNG_MAX = 8192;
+
+struct PngDec {
+    int size;                           // of the file
+    int base;                           // where it begins in src
+    int width; int height; int deep; int color; int planes; int interlace;
+    bool bare;                          // Apple's variant: no zlib header
+    bool paletted;
+    bool trans; int tr; int tg; int tb; // the colour that is see-through
+    int pal[256];
+    int data; int data_at; int data_left;       // bytes of IDAT not yet unpacked; the chunk being read
+    int pass; int y; int row_bytes; int passw; int passh;
+    long most;                          // unpacking more than this is refused
+    int row_x; int row_y; int row_dx; int row_n;
+    int cur[8200];
+    byte line[65544];
+}
+PngDec png_s[2];
+int png_blocks[4100];
+
+int png_byte(int k, const byte[] src, int at) {
+    if (at < 0 || at >= try png_s[k].size) { return 0; }
+    if (k == 1) { return try src[png_s[k].base + at]; }
+    int b = try png_blocks[at >> 14];
+    return try blk_bytes[b].b[at & 16383];
+}
+
+int png_word(int k, const byte[] src, int at) {
+    return (try png_byte(k, src, at) << 24) | (try png_byte(k, src, at + 1) << 16) | (try png_byte(k, src, at + 2) << 8) | try png_byte(k, src, at + 3);
+}
+
+void png_begin(int k, int base, int size) {
+    try png_s[k].base = base; try png_s[k].size = size;
+    try png_s[k].width = 0; try png_s[k].height = 0; try png_s[k].planes = 0;
+    try png_s[k].bare = false; try png_s[k].paletted = false; try png_s[k].trans = false;
+    try png_s[k].data = 0; try png_s[k].data_at = 0; try png_s[k].data_left = 0;
+    try png_s[k].pass = -1; try png_s[k].y = 0; try png_s[k].passh = 0;
+}
+
+const int PNG_CGBI = 0x43674249;
+const int PNG_IHDR = 0x49484452;
+const int PNG_PLTE = 0x504C5445;
+const int PNG_TRNS = 0x74524E53;
+const int PNG_IDAT = 0x49444154;
+const int PNG_IEND = 0x49454E44;
+
+// Go over the file's chunks as stbi__parse_png_file does. `scan`: only as far
+// as is needed to tell its size (stbi_info), which refuses less.
+bool png_open(int k, const byte[] src, bool scan) {
+    int size = try png_s[k].size;
+    if (try png_word(k, src, 0) != 0x89504E47 || try png_word(k, src, 4) != 0x0D0A1A0A) { return false; }
+    int at = 8;
+    bool first = true;
+    int npal = 0;
+    try fill(png_s[k].pal, 0xFF000000);
+    while (true) {
+        int n = try png_word(k, src, at);
+        int kind = try png_word(k, src, at + 4);
+        at = try imin(at + 8, size);
+        if (first && kind != PNG_IHDR && kind != PNG_CGBI) { return false; }
+        switch (kind) {
+            case PNG_CGBI: try png_s[k].bare = true;
+            case PNG_IHDR: {
+                if (!first || n != 13) { return false; }
+                first = false;
+                int w = try png_word(k, src, at); int h = try png_word(k, src, at + 4);
+                int deep = try png_byte(k, src, at + 8);
+                int color = try png_byte(k, src, at + 9);
+                int inter = try png_byte(k, src, at + 12);
+                if (w <= 0 || h <= 0 || w > PNG_MAX || h > PNG_MAX) { return false; }
+                if (deep != 1 && deep != 2 && deep != 4 && deep != 8 && deep != 16) { return false; }
+                if (color > 6 || (color == 3 && deep == 16) || (color != 3 && (color & 1) != 0)) { return false; }
+                if (try png_byte(k, src, at + 10) != 0 || try png_byte(k, src, at + 11) != 0 || inter > 1) { return false; }
+                try png_s[k].width = w; try png_s[k].height = h; try png_s[k].deep = deep; try png_s[k].color = color;
+                try png_s[k].interlace = inter;
+                try png_s[k].paletted = color == 3;
+                try png_s[k].planes = color == 3 ? 1 : ((color & 2) != 0 ? 3 : 1) + ((color & 4) != 0 ? 1 : 0);
+            }
+            case PNG_PLTE: {
+                if (n < 0 || n > 768 || n % 3 != 0) { return false; }
+                npal = n / 3;
+                for (int i = 0; i < npal; i++) {
+                    try png_s[k].pal[i] = 0xFF000000 | png_byte(k, src, at + 3 * i) | (png_byte(k, src, at + 3 * i + 1) << 8) | (png_byte(k, src, at + 3 * i + 2) << 16);
+                }
+            }
+            case PNG_TRNS: {
+                if (try png_s[k].data > 0) { return false; }
+                if (try png_s[k].paletted) {
+                    if (scan) { return true; }
+                    if (npal == 0 || n < 0 || n > npal) { return false; }
+                    for (int i = 0; i < n; i++) {
+                        try png_s[k].pal[i] = (png_s[k].pal[i] & 0xFFFFFF) | (png_byte(k, src, at + i) << 24);
+                    }
+                } else {
+                    int planes = try png_s[k].planes;
+                    if ((planes & 1) == 0 || n != planes * 2) { return false; }
+                    if (scan) { return true; }
+                    int c[3];
+                    int deep = try png_s[k].deep;
+                    for (int i = 0; i < planes; i++) {
+                        int v = (try png_byte(k, src, at + 2 * i) << 8) | try png_byte(k, src, at + 2 * i + 1);
+                        if (deep < 16) { v = ((v & 255) * try png_scale(deep)) & 255; }
+                        try c[i] = v;
+                    }
+                    try png_s[k].trans = true;
+                    try png_s[k].tr = c[0]; try png_s[k].tg = c[1]; try png_s[k].tb = c[2];
+                }
+            }
+            case PNG_IDAT: {
+                if (try png_s[k].paletted && npal == 0) { return false; }
+                if (scan) { return true; }
+                if (n < 0 || n > size - at) { return false; }
+                try png_s[k].data += n;
+            }
+            case PNG_IEND: {
+                if (scan) { return true; }
+                if (try png_s[k].data == 0) { return false; }
+                break;
+            }
+            default: if ((kind & 0x20000000) == 0) { return false; }
+        }
+        if (kind == PNG_IEND) { break; }
+        // the rest of the chunk and its checksum; a length past the end leads there
+        at = n < 0 || n > size - at ? size : try imin(at + n + 4, size);
+    }
+    // the first guess at the room needed, doubled while that fits 32 bits, is all stb_image would unpack
+    int w = try png_s[k].width; int h = try png_s[k].height;
+    long most = (long)((w * try png_s[k].deep + 7) / 8) * h * try png_s[k].planes + h;
+    while (most <= 2147483647L) { most = most * 2; }
+    try png_s[k].most = most;
+    try inf_begin(k, false, !try png_s[k].bare);
+    try png_s[k].data_at = 8;
+    return true;
+}
+
+// What a sample of few bits is worth in 0..255.
+int png_scale(int deep) {
+    switch (deep) {
+        case 1: return 255;
+        case 2: return 0x55;
+        case 4: return 0x11;
+        default: return 1;
+    }
+}
+
+// Hand the inflater the next bytes of IDAT.
+void png_feed(int k, const byte[] src) {
+    int room = try inf_room(k);
+    int size = try png_s[k].size;
+    while (room > 0) {
+        int left = try png_s[k].data_left;
+        int at = try png_s[k].data_at;
+        if (left == 0) {
+            if (try png_s[k].data == 0) { try inf_s[k].in_over = true; return; }
+            int n = try png_word(k, src, at);
+            int kind = try png_word(k, src, at + 4);
+            if (kind == PNG_IDAT) { try png_s[k].data_left = n; try png_s[k].data_at = at + 8; }
+            // chunks of no length leave the checksum
+            if (kind != PNG_IDAT || n == 0) { try png_s[k].data_at = n < 0 || n > size - at - 8 ? size : try imin(at + n + 12, size); }
+            continue;
+        }
+        int n = try imin(left, room);
+        if (k == 1) { try inf_feed(k, src, png_s[k].base + at, n); }
+        else {
+            n = try imin(n, BLK_BYTES - (at & 16383));
+            int b = try png_blocks[at >> 14];
+            try inf_feed(k, blk_bytes[b].b, at & 16383, n);
+        }
+        room -= n;
+        try png_s[k].data -= n;
+        try png_s[k].data_left = left - n;
+        try png_s[k].data_at = at + n + (left == n ? 4 : 0);
+    }
+}
+
+// The next pass of an interlaced picture, or the only one. False: no more.
+bool png_pass(int k) {
+    while (true) {
+        int p = try png_s[k].pass + 1;
+        int w = try png_s[k].width; int h = try png_s[k].height;
+        bool inter = try png_s[k].interlace != 0;
+        if (p > (inter ? 6 : 0)) { return false; }
+        try png_s[k].pass = p;
+        int x0 = 0; int dx = 1; int y0 = 0; int dy = 1;
+        if (inter) {
+            switch (p) {
+                case 0: dx = 8; dy = 8;
+                case 1: x0 = 4; dx = 8; dy = 8;
+                case 2: y0 = 4; dx = 4; dy = 8;
+                case 3: x0 = 2; dx = 4; dy = 4;
+                case 4: y0 = 2; dx = 2; dy = 4;
+                case 5: x0 = 1; dx = 2; dy = 2;
+                default: y0 = 1; dy = 2;
+            }
+        }
+        int pw = try (w - x0 + dx - 1) / dx;
+        int ph = try (h - y0 + dy - 1) / dy;
+        if (pw == 0 || ph == 0) { continue; }
+        try png_s[k].passw = pw; try png_s[k].passh = ph; try png_s[k].y = 0;
+        try png_s[k].row_x = x0; try png_s[k].row_dx = dx; try png_s[k].row_n = pw;
+        try png_s[k].row_y = y0 - dy;
+        try png_s[k].row_bytes = (pw * png_s[k].planes * png_s[k].deep + 7) >> 3;
+        // the row before the first is all zero
+        try fill(png_s[k].cur, 0);
+        try fill(png_s[k].line, 0);
+        return true;
+    }
+    return false;
+}
+
+int png_step(int k, const byte[] src) {
+    if (try png_s[k].y >= try png_s[k].passh && try png_s[k].pass < 7) {
+        bool more = try png_pass(k);
+        if (!more) { try png_s[k].pass = 7; }
+    }
+    int from = try inf_s[k].taken;
+    int have = try inf_s[k].out_at - from;
+    if (try png_s[k].pass < 7) {
+        int need = try png_s[k].row_bytes + 1;
+        if (have >= need) {
+            int kind = try inf_s[k].out[from];
+            if (kind > 4) { return PNG_BAD; }
+            try png_line(k, kind, from + 1);
+            try inf_s[k].taken = from + need;
+            try png_s[k].y += 1;
+            int p = try png_s[k].pass;
+            try png_s[k].row_y += try png_s[k].interlace == 0 ? 1 : p < 3 ? 8 : p < 5 ? 4 : 2;
+            return PNG_ROW;
+        }
+        if (try inf_s[k].step == INF_END) { return PNG_BAD; }
+    } else {
+        // what follows the last row is unpacked too, for it may be broken, and forgotten
+        try inf_s[k].taken = from + have;
+        if (try inf_s[k].step == INF_END) { return PNG_DONE; }
+    }
+    if (try inf_s[k].out_at > INF_OUT - INF_ROOM) { try inf_slide(k); }
+    int why = try inf_run(k);
+    if (why == INF_FEED) { try png_feed(k, src); }
+    if (why == INF_BAD || try inf_s[k].before + try inf_s[k].out_at > try png_s[k].most) { return PNG_BAD; }
+    return PNG_BUSY;
+}
+
+// One row: undo its filter, then make pixels of it. The 8-bit RGB and RGBA
+// kinds are filtered as whole pixels, in `cur` itself; the others as bytes in
+// `line`.
+void png_line(int k, int kind, int from) {
+    int planes = try png_s[k].planes; int deep = try png_s[k].deep;
+    int n = try png_s[k].row_n;
+    if (deep == 8 && planes == 4) { try png_rgba(inf_s[k].out, from, png_s[k].cur, n, kind); return; }
+    if (deep == 8 && planes == 3) {
+        try png_rgb(inf_s[k].out, from, png_s[k].cur, n, kind);
+        if (try png_s[k].trans) {
+            int clear = 0xFF000000 | try png_s[k].tr | (try png_s[k].tg << 8) | (try png_s[k].tb << 16);
+            for (int i = 0; i < n; i++) { if (try png_s[k].cur[i] == clear) { try png_s[k].cur[i] = clear & 0xFFFFFF; } }
+        }
+        return;
+    }
+    int bytes = try png_s[k].row_bytes;
+    try png_bytes(inf_s[k].out, from, png_s[k].line, bytes, deep < 8 ? 1 : planes * deep / 8, kind);
+    if (try png_s[k].paletted) { try png_indexed(png_s[k].line, png_s[k].cur, n, deep, png_s[k].pal); return; }
+    bool trans = try png_s[k].trans;
+    int tr = try png_s[k].tr; int tg = try png_s[k].tg; int tb = try png_s[k].tb;
+    if (deep == 16) {
+        for (int i = 0; i < n; i++) {
+            int at = i * planes * 2;
+            int v;
+            if (planes < 3) {
+                int g = try png_s[k].line[at];
+                int a = planes == 2 ? 0 + try png_s[k].line[at + 2] : trans && (g << 8 | try png_s[k].line[at + 1]) == tr ? 0 : 255;
+                v = g * 0x010101 | (a << 24);
+            } else {
+                int r = try png_s[k].line[at]; int g = try png_s[k].line[at + 2]; int b = try png_s[k].line[at + 4];
+                int a = 255;
+                if (planes == 4) { a = try png_s[k].line[at + 6]; }
+                else if (trans && (r << 8 | try png_s[k].line[at + 1]) == tr && (g << 8 | try png_s[k].line[at + 3]) == tg && (b << 8 | try png_s[k].line[at + 5]) == tb) { a = 0; }
+                v = r | (g << 8) | (b << 16) | (a << 24);
+            }
+            try png_s[k].cur[i] = v;
+        }
+        return;
+    }
+    if (planes == 2) {
+        for (int i = 0; i < n; i++) { int v = try get_short(png_s[k].line, 2 * i); try png_s[k].cur[i] = (v & 255) * 0x010101 | ((v & 0xFF00) << 16); }
+        return;
+    }
+    int scale = try png_scale(deep);
+    int mask = (1 << deep) - 1;
+    for (int i = 0; i < n; i++) {
+        int bit = i * deep;
+        int g = ((try png_s[k].line[bit >> 3] >> (8 - deep - (bit & 7))) & mask) * scale;
+        try png_s[k].cur[i] = g * 0x010101 | (trans && g == tr ? 0 : 0xFF000000);
+    }
+}
+
+void png_indexed(const byte[] src, int[] cur, int n, int deep, const int[] pal) {
+    if (deep == 8) { for (int i = 0; i < n; i++) { try cur[i] = try pal[src[i]]; } return; }
+    int mask = (1 << deep) - 1;
+    for (int i = 0; i < n; i++) {
+        int bit = i * deep;
+        try cur[i] = try pal[(src[bit >> 3] >> (8 - deep - (bit & 7))) & mask];
+    }
+}
+
+// Four bytes are added, or averaged, at once: the masks keep the carries of
+// one from reaching the next.
+void png_rgba(const byte[] raw, int at, int[] cur, int n, int kind) {
+    switch (kind) {
+        case 0: {
+            for (int i = 0; i < n; i++) { try cur[i] = try get_int(raw, at); at += 4; }
+        }
+        case 1: {
+            int left = 0;
+            for (int i = 0; i < n; i++) {
+                int v = try get_int(raw, at); at += 4;
+                left = ((v & 0x7F7F7F7F) + (left & 0x7F7F7F7F)) ^ ((v ^ left) & 0x80808080);
+                try cur[i] = left;
+            }
+        }
+        case 2: {
+            for (int i = 0; i < n; i++) {
+                int v = try get_int(raw, at); at += 4;
+                int up = try cur[i];
+                try cur[i] = ((v & 0x7F7F7F7F) + (up & 0x7F7F7F7F)) ^ ((v ^ up) & 0x80808080);
+            }
+        }
+        case 3: {
+            int left = 0;
+            for (int i = 0; i < n; i++) {
+                int v = try get_int(raw, at); at += 4;
+                int up = try cur[i];
+                int half = (left & up) + (((left ^ up) >> 1) & 0x7F7F7F7F);
+                left = ((v & 0x7F7F7F7F) + (half & 0x7F7F7F7F)) ^ ((v ^ half) & 0x80808080);
+                try cur[i] = left;
+            }
+        }
+        default: {
+            int left = 0; int ul = 0;
+            for (int i = 0; i < n; i++) {
+                int v = try get_int(raw, at); at += 4;
+                int up = try cur[i];
+                int p;
+                if (up == ul) { p = left; }
+                else if (left == ul) { p = up; }
+                else {
+                    int a = left & 255; int b = up & 255; int c = ul & 255;
+                    int t = c * 3 - (a + b); int lo = a < b ? a : b; int hi = a < b ? b : a;
+                    c = hi <= t ? lo : c;
+                    p = t <= lo ? hi : c;
+                    a = (left >> 8) & 255; b = (up >> 8) & 255; c = (ul >> 8) & 255;
+                    t = c * 3 - (a + b); lo = a < b ? a : b; hi = a < b ? b : a;
+                    c = hi <= t ? lo : c;
+                    p |= (t <= lo ? hi : c) << 8;
+                    a = (left >> 16) & 255; b = (up >> 16) & 255; c = (ul >> 16) & 255;
+                    t = c * 3 - (a + b); lo = a < b ? a : b; hi = a < b ? b : a;
+                    c = hi <= t ? lo : c;
+                    p |= (t <= lo ? hi : c) << 16;
+                    a = (left >> 24) & 255; b = (up >> 24) & 255; c = (ul >> 24) & 255;
+                    t = c * 3 - (a + b); lo = a < b ? a : b; hi = a < b ? b : a;
+                    c = hi <= t ? lo : c;
+                    p |= (t <= lo ? hi : c) << 24;
+                }
+                left = ((v & 0x7F7F7F7F) + (p & 0x7F7F7F7F)) ^ ((v ^ p) & 0x80808080);
+                ul = up;
+                try cur[i] = left;
+            }
+        }
+    }
+}
+
+// The same for three bytes a pixel; the fourth is always 255 here. Reading
+// four at a time reaches one byte past the row, still inside `out`.
+void png_rgb(const byte[] raw, int at, int[] cur, int n, int kind) {
+    switch (kind) {
+        case 0: {
+            for (int i = 0; i < n; i++) { try cur[i] = try get_int(raw, at) | 0xFF000000; at += 3; }
+        }
+        case 1: {
+            int left = 0;
+            for (int i = 0; i < n; i++) {
+                int v = try get_int(raw, at); at += 3;
+                left = (((v & 0x7F7F7F) + (left & 0x7F7F7F)) ^ ((v ^ left) & 0x808080)) | 0xFF000000;
+                try cur[i] = left;
+            }
+        }
+        case 2: {
+            for (int i = 0; i < n; i++) {
+                int v = try get_int(raw, at); at += 3;
+                int up = try cur[i];
+                try cur[i] = (((v & 0x7F7F7F) + (up & 0x7F7F7F)) ^ ((v ^ up) & 0x808080)) | 0xFF000000;
+            }
+        }
+        case 3: {
+            int left = 0;
+            for (int i = 0; i < n; i++) {
+                int v = try get_int(raw, at); at += 3;
+                int up = try cur[i];
+                int half = (left & up) + (((left ^ up) >> 1) & 0x7F7F7F7F);
+                left = (((v & 0x7F7F7F) + (half & 0x7F7F7F)) ^ ((v ^ half) & 0x808080)) | 0xFF000000;
+                try cur[i] = left;
+            }
+        }
+        default: {
+            int left = 0; int ul = 0;
+            for (int i = 0; i < n; i++) {
+                int v = try get_int(raw, at); at += 3;
+                int up = try cur[i] & 0xFFFFFF;
+                int p;
+                if (up == ul) { p = left; }
+                else if (left == ul) { p = up; }
+                else {
+                    int a = left & 255; int b = up & 255; int c = ul & 255;
+                    int t = c * 3 - (a + b); int lo = a < b ? a : b; int hi = a < b ? b : a;
+                    c = hi <= t ? lo : c;
+                    p = t <= lo ? hi : c;
+                    a = (left >> 8) & 255; b = (up >> 8) & 255; c = (ul >> 8) & 255;
+                    t = c * 3 - (a + b); lo = a < b ? a : b; hi = a < b ? b : a;
+                    c = hi <= t ? lo : c;
+                    p |= (t <= lo ? hi : c) << 8;
+                    a = left >> 16; b = up >> 16; c = ul >> 16;
+                    t = c * 3 - (a + b); lo = a < b ? a : b; hi = a < b ? b : a;
+                    c = hi <= t ? lo : c;
+                    p |= (t <= lo ? hi : c) << 16;
+                }
+                left = ((v & 0x7F7F7F) + (p & 0x7F7F7F)) ^ ((v ^ p) & 0x808080);
+                ul = up;
+                try cur[i] = left | 0xFF000000;
+            }
+        }
+    }
+}
+
+// Any other kind, `step` bytes a pixel: each of a pixel's bytes on its own.
+void png_bytes(const byte[] raw, int at, byte[] line, int n, int step, int kind) {
+    if (kind == 0) { try bytes_copy(line, 0, raw, at, n); return; }
+    for (int s = 0; s < step; s++) {
+        int left = 0; int ul = 0;
+        int i = s;
+        while (i < n) {
+            int up = try line[i];
+            int p;
+            if (kind == 1) { p = left; }
+            else if (kind == 2) { p = up; }
+            else if (kind == 3) { p = (left + up) >> 1; }
+            else {
+                int t = ul * 3 - (left + up);
+                int lo = left < up ? left : up; int hi = left < up ? up : left;
+                p = t <= lo ? hi : hi <= t ? lo : ul;
+            }
+            left = (try raw[at + i] + p) & 255;
+            ul = up;
+            try line[i] = (byte)left;
+            i += step;
+        }
+    }
+}
 
 // A PNG's size, then its pixels as red, green, blue, alpha (not premultiplied).
 struct PngInfo { int width; int height; bool ok; }
-PngInfo png_info(const byte[] src, int at, int n) { PngInfo p; return p; }
-void png_decode(const byte[] src, int at, int n, byte[] rgba) { fail BadData; }
+PngInfo png_info(const byte[] src, int at, int n) {
+    PngInfo p;
+    try png_begin(1, at, n);
+    p.ok = try png_open(1, src, true);
+    p.width = try png_s[1].width; p.height = try png_s[1].height;
+    return p;
+}
+
+// BadData when it is broken, OutOfBounds when rgba is too short.
+void png_decode(const byte[] src, int at, int n, byte[] rgba) {
+    try png_begin(1, at, n);
+    if (!try png_open(1, src, false)) { fail BadData; }
+    int w = try png_s[1].width;
+    while (true) {
+        int why = try png_step(1, src);
+        if (why == PNG_BAD) { fail BadData; }
+        if (why == PNG_DONE) { return; }
+        if (why != PNG_ROW) { continue; }
+        int to = (try png_s[1].row_y * w + png_s[1].row_x) * 4;
+        int step = try png_s[1].row_dx * 4;
+        int count = try png_s[1].row_n;
+        for (int i = 0; i < count; i++) { try put_int(rgba, to, png_s[1].cur[i]); to += step; }
+    }
+}

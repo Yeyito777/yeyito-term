@@ -1,0 +1,570 @@
+// GFX. Inflate: undoes deflate, the compression inside PNG files and of
+// graphics sent with o=z.
+//
+// There are two readers of it in the C st and they do not refuse the same
+// things: zlib, for o=z, which checks everything, and stb_image, for PNG,
+// which is lenient (an unfinished set of codes, no checksum, a little past the
+// end). `strict` chooses. Both are followed exactly, since what is refused is
+// seen by programs in the replies.
+//
+// A stream is unpacked piece by piece, because a tick has only so much time:
+//
+//     inf_begin(k, strict, header);
+//     loop: put bytes into inf_s[k].inp at in_end; set in_over after the last
+//           inf_run(k): INF_FEED  more input is wanted
+//                       INF_FULL  take out[taken..out_at), then inf_slide(k)
+//                       INF_DONE, INF_BAD
+//
+// Slot 0 is the pictures' (it can stay half done for several ticks), slot 1 is
+// used by whatever is unpacked in one go.
+
+error BadData;
+
+const int INF_IN = 98304;
+const int INF_OUT = 393216;
+const int INF_LOW = 1024;               // want more input when less than this is left
+const int INF_ROOM = 300;               // a symbol writes at most 258 bytes, plus overshoot
+
+const int INF_FEED = 0;
+const int INF_FULL = 1;
+const int INF_DONE = 2;
+const int INF_BAD = 3;
+
+const int INF_HEAD = 0;
+const int INF_BLOCK = 1;
+const int INF_STORED = 2;
+const int INF_CODES = 3;
+const int INF_TAIL = 4;
+const int INF_END = 5;
+
+// How a table entry says what a code means. The low 5 bits are always the
+// code's length; 0 as a whole: not in this table, look the slow way.
+const int INF_LIT = -2147483648;        // one or two literals: bits 8.. and 16.., how many in 24..25
+const int INF_EOB = 0x20000000;
+const int INF_WRONG = 0x10000000;       // a code that must not be used
+                                        // else: base << 13 | extra bits << 8 | length
+
+struct InfCodes {                       // for the codes too long for the table
+    int count[16];
+    int symbol[288];
+}
+
+struct InfState {
+    int step; bool strict; bool last; bool zeof;
+    long bits; int nbits;
+    int in_at; int in_end; bool in_over;
+    int out_at;                         // where the next byte goes
+    int taken;                          // what the caller has taken of out
+    long before;                        // how many bytes came before out[0]
+    int left;                           // of a stored block
+    int sum_a; int sum_b; int summed;   // Adler-32 of out up to `summed`
+    int lit[2048]; int dist[1024];
+    InfCodes litc; InfCodes distc;
+    int lens[320];
+    byte inp[INF_IN];
+    byte out[INF_OUT];
+}
+InfState inf_s[2];
+
+void inf_begin(int k, bool strict, bool header) {
+    try inf_s[k].step = header ? INF_HEAD : INF_BLOCK;
+    try inf_s[k].strict = strict; try inf_s[k].last = false; try inf_s[k].zeof = false;
+    try inf_s[k].bits = 0L; try inf_s[k].nbits = 0;
+    try inf_s[k].in_at = 0; try inf_s[k].in_end = 0; try inf_s[k].in_over = false;
+    try inf_s[k].out_at = 0; try inf_s[k].taken = 0; try inf_s[k].before = 0L; try inf_s[k].left = 0;
+    try inf_s[k].sum_a = 1; try inf_s[k].sum_b = 0; try inf_s[k].summed = 0;
+}
+
+// n bytes from src[from..] to dst[at..], four at a time; they may not overlap.
+void bytes_copy(byte[] dst, int at, const byte[] src, int from, int n) {
+    int i = 0;
+    int whole = n - 15;
+    while (i < whole) {
+        try put_int(dst, at + i, get_int(src, from + i));
+        try put_int(dst, at + i + 4, get_int(src, from + i + 4));
+        try put_int(dst, at + i + 8, get_int(src, from + i + 8));
+        try put_int(dst, at + i + 12, get_int(src, from + i + 12));
+        i += 16;
+    }
+    while (i < n) { try dst[at + i] = try src[from + i]; i++; }
+}
+
+// Move what has not been read to the front of `in`; how much room there is after it.
+int inf_room(int k) {
+    int at = try inf_s[k].in_at;
+    int n = try inf_s[k].in_end - at;
+    if (at > 0 && (n == 0 || at >= n)) {
+        try bytes_copy(inf_s[k].inp, 0, inf_s[k].inp, at, n);
+        try inf_s[k].in_at = 0; try inf_s[k].in_end = n;
+    }
+    return INF_IN - try inf_s[k].in_end;
+}
+
+// Give it n more bytes; inf_room() said they fit.
+void inf_feed(int k, const byte[] src, int at, int n) {
+    try bytes_copy(inf_s[k].inp, inf_s[k].in_end, src, at, n);
+    try inf_s[k].in_end += n;
+}
+
+// Keep the last 32 KB and what has not been taken, and make room behind it.
+void inf_slide(int k) {
+    int end = try inf_s[k].out_at;
+    int keep = try imin(end - 32768, try inf_s[k].taken);
+    if (try inf_s[k].strict) { try inf_sum(k); }
+    if (keep <= 0) { return; }
+    // Far apart as a rule; when they do overlap, going upwards is still right for a move down by 16 or more.
+    keep &= ~15;
+    if (keep == 0) { return; }
+    try bytes_copy(inf_s[k].out, 0, inf_s[k].out, keep, end - keep);
+    try inf_s[k].out_at -= keep; try inf_s[k].taken -= keep; try inf_s[k].summed -= keep;
+    try inf_s[k].before += (long)keep;
+}
+
+// The checksum of what has been written since last time.
+void inf_sum(int k) {
+    int end = try inf_s[k].out_at;
+    int at = try inf_s[k].summed;
+    int a = try inf_s[k].sum_a; int b = try inf_s[k].sum_b;
+    try inf_s[k].summed = end;
+    while (at < end) {
+        int stop = try imin(end, at + 5552);        // as many as cannot overflow, taken unsigned
+        while (at + 8 <= stop) {
+            int lo = try get_int(inf_s[k].out, at); int hi = try get_int(inf_s[k].out, at + 4);
+            a += lo & 255; b += a; a += (lo >> 8) & 255; b += a;
+            a += (lo >> 16) & 255; b += a; a += (lo >> 24) & 255; b += a;
+            a += hi & 255; b += a; a += (hi >> 8) & 255; b += a;
+            a += (hi >> 16) & 255; b += a; a += (hi >> 24) & 255; b += a;
+            at += 8;
+        }
+        while (at < stop) { a += try inf_s[k].out[at]; b += a; at++; }
+        a = a % 65521;
+        b = (int)(((long)b & 0xFFFFFFFFL) % 65521L);
+    }
+    try inf_s[k].sum_a = a; try inf_s[k].sum_b = b;
+}
+
+const int INF_OF_LIT = 0;
+const int INF_OF_DIST = 1;
+const int INF_OF_LENS = 2;
+
+// What symbol s means, as a table entry for a code of n bits.
+int inf_entry(int what, int s, int n) {
+    if (what == INF_OF_LENS) { return (s << 13) | n; }
+    if (what == INF_OF_DIST) {
+        if (s > 29) { return INF_WRONG | n; }
+        if (s < 4) { return ((s + 1) << 13) | n; }
+        int extra = (s >> 1) - 1;
+        return ((((2 + (s & 1)) << extra) + 1) << 13) | (extra << 8) | n;
+    }
+    if (s < 256) { return INF_LIT | (1 << 24) | (s << 8) | n; }
+    if (s == 256) { return INF_EOB | n; }
+    if (s > 285) { return INF_WRONG | n; }
+    if (s == 285) { return (258 << 13) | n; }
+    if (s < 265) { return ((s - 254) << 13) | n; }
+    int e = (s - 261) >> 2;
+    return ((((4 + ((s - 261) & 3)) << e) + 3) << 13) | (e << 8) | n;
+}
+
+// The tables for the codes whose lengths are lens[from..from+n). False: there
+// cannot be such codes (or, strict, not all of them are there).
+bool inf_codes(const int[] lens, int from, int n, int what, bool strict, int[] table, int[] count, int[] symbol) {
+    fill(table, 0);
+    fill(count, 0);
+    int size = len(table);
+    int tbits = size == 2048 ? 11 : 10;
+    for (int i = 0; i < n; i++) { try count[lens[from + i]] += 1; }
+    try count[0] = 0;
+    int start[17]; int next[17];
+    int code = 0; int room = 1; int longest = 0;
+    for (int l = 1; l < 16; l++) {
+        int c = try count[l];
+        code = code << 1;
+        try next[l] = code;
+        code += c;
+        try start[l + 1] = try start[l] + c;
+        room = (room << 1) - c;
+        if (room < 0) { return false; }
+        if (c > 0) { longest = l; }
+    }
+    if (strict && longest > 0 && room > 0 && (what == INF_OF_LENS || longest != 1)) { return false; }
+    for (int s = 0; s < n; s++) {
+        int l = try lens[from + s];
+        if (l == 0) { continue; }
+        try symbol[start[l]] = s;
+        try start[l] += 1;
+        int c = try next[l];
+        try next[l] += 1;
+        if (l > tbits) { continue; }
+        int r = ((c & 0x5555) << 1) | ((c >> 1) & 0x5555);      // codes arrive highest bit first
+        r = ((r & 0x3333) << 2) | ((r >> 2) & 0x3333);
+        r = ((r & 0x0F0F) << 4) | ((r >> 4) & 0x0F0F);
+        r = (((r & 0xFF) << 8) | (r >> 8)) >> (16 - l);
+        int e = try inf_entry(what, s, l);
+        int step = 1 << l;
+        while (r < size) { try table[r] = e; r += step; }
+    }
+    if (what == INF_OF_LIT) {
+        // Two literals whose codes fit in one look are found in one. Upwards
+        // from the top, so that the entry looked up for the second is still single.
+        for (int i = size - 1; i >= 0; i--) {
+            int e = try table[i];
+            if (e >= 0) { continue; }
+            int l = e & 31;
+            int f = try table[i >> l];
+            if (f >= 0) { continue; }
+            int both = l + (f & 31);
+            if (both > tbits) { continue; }
+            try table[i] = INF_LIT | (2 << 24) | ((f & 0xFF00) << 8) | (e & 0xFF00) | both;
+        }
+    }
+    return true;
+}
+
+// The entry for the code that `bits` begin with, longer than the table: bit by
+// bit. Asks for 15 bits; 0: no such code.
+int inf_slow(long bits, int what, const int[] count, const int[] symbol) {
+    int code = 0; int first = 0; int index = 0;
+    for (int l = 1; l < 16; l++) {
+        code |= (int)(bits >> (l - 1)) & 1;
+        int n = try count[l];
+        if (code - n < first) { return try inf_entry(what, try symbol[index + code - first], l); }
+        index += n;
+        first = (first + n) << 1;
+        code = code << 1;
+    }
+    return 0;
+}
+
+struct InfRun { long bits; int nbits; int at; int out; int why; }
+
+const int INF_ON = 0;                   // stopped for want of input or room
+const int INF_OVER = 1;                 // the block's end
+const int INF_BROKEN = 2;
+
+// The inner loop: whole symbols, while at least 64 bytes of input and room for
+// a symbol are certain.
+InfRun inf_fast(const byte[] src, int at, int end, byte[] dst, int out, int limit,
+                const int[] lit, const int[] dist, const int[] litn, const int[] lits, const int[] distn, const int[] dists,
+                long bits, int nbits) {
+    InfRun r;
+    end -= 64;
+    limit -= INF_ROOM;
+    while (at < end && out < limit) {
+        if (nbits < 32) { bits |= ((long)(try get_int(src, at)) & 0xFFFFFFFFL) << nbits; at += 4; nbits += 32; }
+        int e = try lit[(int)bits & 2047];
+        if (e < 0) {
+            try put_short(dst, out, (e >> 8) & 0xFFFF);
+            out += (e >> 24) & 3;
+            bits = bits >> (e & 31); nbits -= e & 31;
+            // after at most 11 bits, 21 are left: enough for another look
+            e = try lit[(int)bits & 2047];
+            if (e < 0) {
+                try put_short(dst, out, (e >> 8) & 0xFFFF);
+                out += (e >> 24) & 3;
+                bits = bits >> (e & 31); nbits -= e & 31;
+                continue;
+            }
+            if (nbits < 32) { bits |= ((long)(try get_int(src, at)) & 0xFFFFFFFFL) << nbits; at += 4; nbits += 32; }
+        }
+        if (e == 0) {
+            e = try inf_slow(bits, INF_OF_LIT, litn, lits);
+            if (e < 0) {
+                try dst[out] = (byte)((e >> 8) & 255);
+                out++;
+                bits = bits >> (e & 31); nbits -= e & 31;
+                continue;
+            }
+        }
+        if (e == 0 || (e & (INF_EOB | INF_WRONG)) != 0) {
+            r.why = INF_BROKEN;
+            if (e != 0 && (e & INF_EOB) != 0) { bits = bits >> (e & 31); nbits -= e & 31; r.why = INF_OVER; }
+            break;
+        }
+        bits = bits >> (e & 31);
+        int extra = (e >> 8) & 31;
+        int n = (e >> 13) + ((int)bits & ((1 << extra) - 1));
+        bits = bits >> extra; nbits -= (e & 31) + extra;
+        if (nbits < 32) { bits |= ((long)(try get_int(src, at)) & 0xFFFFFFFFL) << nbits; at += 4; nbits += 32; }
+        e = try dist[(int)bits & 1023];
+        if (e == 0) { e = try inf_slow(bits, INF_OF_DIST, distn, dists); }
+        if (e == 0 || (e & INF_WRONG) != 0) { r.why = INF_BROKEN; break; }
+        bits = bits >> (e & 31);
+        extra = (e >> 8) & 31;
+        int back = (e >> 13) + ((int)bits & ((1 << extra) - 1));
+        bits = bits >> extra; nbits -= (e & 31) + extra;
+        int from = out - back;
+        if (from < 0) { r.why = INF_BROKEN; break; }        // out always holds 32 KB if there are so many
+        int stop = out + n;
+        if (back >= 8) {
+            // eight at a time, up to seven too many: they are written over later
+            while (out < stop) {
+                int lo = try get_int(dst, from); int hi = try get_int(dst, from + 4);
+                try put_int(dst, out, lo); try put_int(dst, out + 4, hi);
+                from += 8; out += 8;
+            }
+        } else if (back == 1 || back == 4 || back == 2) {
+            int v = back == 1 ? (try dst[from]) * 0x01010101 : back == 4 ? try get_int(dst, from) : (try get_short(dst, from)) * 0x10001;
+            while (out < stop) { try put_int(dst, out, v); try put_int(dst, out + 4, v); out += 8; }
+        } else if (back == 3) {
+            int a = try dst[from]; int b = try dst[from + 1]; int c = try dst[from + 2];
+            int v = a | (b << 8) | (c << 16) | (a << 24);
+            while (out < stop) { try put_int(dst, out, v); try put_int(dst, out + 3, v); try put_int(dst, out + 6, v); out += 9; }
+        } else {
+            while (out < stop) { try dst[out] = try dst[from]; out++; from++; }
+        }
+        out = stop;
+    }
+    r.bits = bits; r.nbits = nbits; r.at = at; r.out = out;
+    return r;
+}
+
+// The careful way, for the last bytes of the stream. stb_image's reading of
+// bits is followed to the letter here (it takes up to 16 zero bits past the
+// end for granted, and minds only if they were used).
+bool inf_fill(int k) {
+    // as stbi__fill_bits: a byte at a time until there are more than 24 bits, zeros past the end
+    while (true) {
+        int at = try inf_s[k].in_at;
+        int b = 0;
+        if (at < try inf_s[k].in_end) { b = try inf_s[k].inp[at]; try inf_s[k].in_at = at + 1; }
+        else if (try inf_s[k].strict) { return false; }
+        try inf_s[k].bits |= (long)b << inf_s[k].nbits;
+        try inf_s[k].nbits += 8;
+        if (try inf_s[k].nbits > 24) { return true; }
+    }
+    return true;
+}
+
+int inf_take(int k, int n) {
+    if (try inf_s[k].nbits < n) {
+        bool full = try inf_fill(k);
+        if (!full && try inf_s[k].nbits < n) { fail BadData; }
+    }
+    int v = (int)(try inf_s[k].bits) & ((1 << n) - 1);
+    try inf_s[k].bits = inf_s[k].bits >> n;
+    try inf_s[k].nbits -= n;
+    return v;
+}
+
+// The next code's entry (a single literal, never two).
+int inf_next(int k, int what) {
+    if (try inf_s[k].nbits < 16) {
+        bool strict = try inf_s[k].strict;
+        if (!strict && try inf_s[k].in_at >= try inf_s[k].in_end) {
+            if (try inf_s[k].zeof) { fail BadData; }
+            try inf_s[k].zeof = true;
+            try inf_s[k].nbits += 16;
+        } else { bool full = try inf_fill(k); }
+    }
+    long bits = try inf_s[k].bits;
+    int e;
+    if (what == INF_OF_LIT) { e = try inf_slow(bits, what, inf_s[k].litc.count, inf_s[k].litc.symbol); }
+    else {
+        e = try inf_s[k].dist[(int)bits & 1023];
+        if (e == 0) { e = try inf_slow(bits, what, inf_s[k].distc.count, inf_s[k].distc.symbol); }
+    }
+    int used = e & 31;
+    if (e == 0 || used > try inf_s[k].nbits) { fail BadData; }
+    try inf_s[k].bits = bits >> used;
+    try inf_s[k].nbits -= used;
+    return e;
+}
+
+// One symbol. True: it was the end of the block.
+bool inf_careful(int k) {
+    int e = try inf_next(k, INF_OF_LIT);
+    int out = try inf_s[k].out_at;
+    if (e < 0) { try inf_s[k].out[out] = (byte)((e >> 8) & 255); try inf_s[k].out_at = out + 1; return false; }
+    if ((e & INF_WRONG) != 0) { fail BadData; }
+    if ((e & INF_EOB) != 0) {
+        if (try inf_s[k].zeof && try inf_s[k].nbits < 16) { fail BadData; }
+        return true;
+    }
+    int extra = (e >> 8) & 31;
+    int n = e >> 13;
+    if (extra > 0) { n += try inf_take(k, extra); }
+    e = try inf_next(k, INF_OF_DIST);
+    if ((e & INF_WRONG) != 0) { fail BadData; }
+    extra = (e >> 8) & 31;
+    int back = e >> 13;
+    if (extra > 0) { back += try inf_take(k, extra); }
+    int from = out - back;
+    if (from < 0) { fail BadData; }
+    for (int i = 0; i < n; i++) { try inf_s[k].out[out + i] = try inf_s[k].out[from + i]; }
+    try inf_s[k].out_at = out + n;
+    return false;
+}
+
+// What a block begins with, its codes included.
+void inf_block(int k) {
+    bool strict = try inf_s[k].strict;
+    try inf_s[k].last = try inf_take(k, 1) != 0;
+    int kind = try inf_take(k, 2);
+    if (kind == 3) { fail BadData; }
+    if (kind == 0) {
+        int odd = try inf_s[k].nbits & 7;
+        if (odd > 0) { int skip = try inf_take(k, odd); }
+        int head[4];
+        int have = 0;
+        while (try inf_s[k].nbits > 0) {
+            try head[have] = (int)(try inf_s[k].bits) & 255;
+            have++;
+            try inf_s[k].bits = inf_s[k].bits >> 8;
+            try inf_s[k].nbits -= 8;
+        }
+        while (have < 4) {
+            int at = try inf_s[k].in_at;
+            if (at < try inf_s[k].in_end) { try head[have] = try inf_s[k].inp[at]; try inf_s[k].in_at = at + 1; }
+            have++;
+        }
+        int n = head[0] | (head[1] << 8);
+        if ((head[2] | (head[3] << 8)) != (n ^ 0xFFFF)) { fail BadData; }
+        try inf_s[k].left = n;
+        try inf_s[k].step = INF_STORED;
+        return;
+    }
+    if (kind == 1) {
+        for (int i = 0; i < 288; i++) { try inf_s[k].lens[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8; }
+        for (int i = 288; i < 320; i++) { try inf_s[k].lens[i] = 5; }
+        bool a = try inf_codes(inf_s[k].lens, 0, 288, INF_OF_LIT, strict, inf_s[k].lit, inf_s[k].litc.count, inf_s[k].litc.symbol);
+        bool b = try inf_codes(inf_s[k].lens, 288, 32, INF_OF_DIST, strict, inf_s[k].dist, inf_s[k].distc.count, inf_s[k].distc.symbol);
+        try inf_s[k].step = INF_CODES;
+        return;
+    }
+    int nlit = 257 + try inf_take(k, 5);
+    int ndist = 1 + try inf_take(k, 5);
+    int ncode = 4 + try inf_take(k, 4);
+    if (strict && (nlit > 286 || ndist > 30)) { fail BadData; }
+    int order[] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+    for (int i = 0; i < 19; i++) { try inf_s[k].lens[i] = 0; }
+    for (int i = 0; i < ncode; i++) { try inf_s[k].lens[order[i]] = try inf_take(k, 3); }
+    // the codes the lengths are written in live where the distances' will
+    if (!try inf_codes(inf_s[k].lens, 0, 19, INF_OF_LENS, strict, inf_s[k].dist, inf_s[k].distc.count, inf_s[k].distc.symbol)) { fail BadData; }
+    int total = nlit + ndist;
+    int n = 0;
+    while (n < total) {
+        int s = (try inf_next(k, INF_OF_LENS)) >> 13;
+        if (s < 16) { try inf_s[k].lens[n] = s; n++; continue; }
+        int value = 0; int times;
+        if (s == 16) {
+            if (n == 0) { fail BadData; }
+            value = try inf_s[k].lens[n - 1];
+            times = 3 + try inf_take(k, 2);
+        }
+        else if (s == 17) { times = 3 + try inf_take(k, 3); }
+        else { times = 11 + try inf_take(k, 7); }
+        if (n + times > total) { fail BadData; }
+        for (int i = 0; i < times; i++) { try inf_s[k].lens[n + i] = value; }
+        n += times;
+    }
+    if (strict && try inf_s[k].lens[256] == 0) { fail BadData; }
+    if (!try inf_codes(inf_s[k].lens, 0, nlit, INF_OF_LIT, strict, inf_s[k].lit, inf_s[k].litc.count, inf_s[k].litc.symbol)) { fail BadData; }
+    if (!try inf_codes(inf_s[k].lens, nlit, ndist, INF_OF_DIST, strict, inf_s[k].dist, inf_s[k].distc.count, inf_s[k].distc.symbol)) { fail BadData; }
+    try inf_s[k].step = INF_CODES;
+}
+
+// Unpack until more input or room is wanted, or it is over.
+int inf_run(int k) {
+    int why = inf_steps(k) catch (e) {
+        if (e == BadData) { return INF_BAD; }
+        fail e;
+    }
+    return why;
+}
+
+int inf_steps(int k) {
+    while (true) {
+        int have = try inf_s[k].in_end - try inf_s[k].in_at;
+        bool over = try inf_s[k].in_over;
+        if (have < INF_LOW && !over) { return INF_FEED; }
+        if (try inf_s[k].out_at > INF_OUT - INF_ROOM) { return INF_FULL; }
+        switch (try inf_s[k].step) {
+            case INF_HEAD: {
+                bool strict = try inf_s[k].strict;
+                int at = try inf_s[k].in_at;
+                if (have < 2 || (!strict && have < 3)) { fail BadData; }
+                int cmf = try inf_s[k].inp[at]; int flg = try inf_s[k].inp[at + 1];
+                if ((cmf * 256 + flg) % 31 != 0 || (flg & 32) != 0 || (cmf & 15) != 8) { fail BadData; }
+                if (strict && cmf >> 4 > 7) { fail BadData; }
+                try inf_s[k].in_at = at + 2;
+                try inf_s[k].step = INF_BLOCK;
+            }
+            case INF_BLOCK: try inf_block(k);
+            case INF_STORED: {
+                int left = try inf_s[k].left;
+                if (over && left > have) { fail BadData; }
+                int n = try imin(try imin(left, have), INF_OUT - INF_ROOM - try inf_s[k].out_at + 1);
+                try bytes_copy(inf_s[k].out, inf_s[k].out_at, inf_s[k].inp, inf_s[k].in_at, n);
+                try inf_s[k].out_at += n; try inf_s[k].in_at += n; try inf_s[k].left = left - n;
+                if (n == left) { try inf_s[k].step = inf_s[k].last ? INF_TAIL : INF_BLOCK; }
+            }
+            case INF_CODES: {
+                bool end = false;
+                if (have > 72 && try inf_s[k].out_at < INF_OUT - INF_ROOM) {
+                    InfRun r = try inf_fast(inf_s[k].inp, inf_s[k].in_at, inf_s[k].in_end, inf_s[k].out, inf_s[k].out_at, INF_OUT,
+                        inf_s[k].lit, inf_s[k].dist, inf_s[k].litc.count, inf_s[k].litc.symbol, inf_s[k].distc.count, inf_s[k].distc.symbol,
+                        inf_s[k].bits, inf_s[k].nbits);
+                    if (r.why == INF_BROKEN) { fail BadData; }
+                    end = r.why == INF_OVER;
+                    // whole bytes go back, so that the rest is read as if there had been no hurry
+                    int back = r.nbits >> 3;
+                    int keep = r.nbits & 7;
+                    try inf_s[k].in_at = r.at - back;
+                    try inf_s[k].bits = r.bits & ((1L << keep) - 1L);
+                    try inf_s[k].nbits = keep;
+                    try inf_s[k].out_at = r.out;
+                } else { end = try inf_careful(k); }
+                if (end) { try inf_s[k].step = inf_s[k].last ? INF_TAIL : INF_BLOCK; }
+            }
+            case INF_TAIL: {
+                if (try inf_s[k].strict) {
+                    try inf_sum(k);
+                    int odd = try inf_s[k].nbits & 7;
+                    if (odd > 0) { int skip = try inf_take(k, odd); }
+                    int sum = 0;
+                    for (int i = 0; i < 4; i++) {
+                        if (try inf_s[k].nbits < 8) {
+                            int at = try inf_s[k].in_at;
+                            if (at >= try inf_s[k].in_end) { fail BadData; }
+                            try inf_s[k].bits = (long)(try inf_s[k].inp[at]); try inf_s[k].nbits = 8;
+                            try inf_s[k].in_at = at + 1;
+                        }
+                        sum = (sum << 8) | ((int)(try inf_s[k].bits) & 255);
+                        try inf_s[k].bits = inf_s[k].bits >> 8; try inf_s[k].nbits -= 8;
+                    }
+                    if (sum != ((try inf_s[k].sum_b << 16) | try inf_s[k].sum_a)) { fail BadData; }
+                }
+                try inf_s[k].step = INF_END;
+            }
+            default: return INF_DONE;
+        }
+    }
+    return INF_DONE;
+}
+
+// Unpack a whole zlib stream, src[at..at+n), into dst; returns how many bytes.
+// BadData when it is broken, OutOfBounds when dst is too short.
+int inflate(const byte[] src, int at, int n, byte[] dst) {
+    try inf_begin(1, true, true);
+    int end = at + n;
+    int wrote = 0;
+    while (true) {
+        int why = try inf_run(1);
+        if (why == INF_BAD) { fail BadData; }
+        if (why == INF_FEED) {
+            int m = try imin(end - at, try inf_room(1));
+            try inf_feed(1, src, at, m);
+            at += m;
+            if (at >= end) { try inf_s[1].in_over = true; }
+            continue;
+        }
+        int from = try inf_s[1].taken; int got = try inf_s[1].out_at - from;
+        if (wrote + got > len(dst)) { fail OutOfBounds; }
+        try bytes_copy(dst, wrote, inf_s[1].out, from, got);
+        wrote += got;
+        try inf_s[1].taken += got;
+        if (why == INF_DONE) { return wrote; }
+        try inf_slide(1);
+    }
+    return wrote;
+}

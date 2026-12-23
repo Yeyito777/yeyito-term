@@ -53,6 +53,10 @@ bool graphics_row_has_text_object(int alt, int row) { return false; }
 
 // A GPU_RGBA8 texture with the image, made when first asked for; 0 if it cannot be
 // had now. Between graphics_frame_begin and _end, those not asked for can be let go.
+// Before a frame is begun: whether every image on rows [first, end) has its
+// texture. False: some are still being unpacked; leave the last picture and
+// ask again next tick. The C held the frame up until they were ready.
+bool graphics_prepare(int alt, int first_row, int end_row) { return true; }
 void graphics_frame_begin() { }
 int graphics_texture(long serial) { return 0; }
 void graphics_frame_end() { }

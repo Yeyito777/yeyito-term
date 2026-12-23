@@ -1,0 +1,43 @@
+// The cases of png_cases.py through lib/png.cbang; prints what png_ref.c does.
+byte tp_file[16777216];
+byte tp_out[16777216];
+int tp_n; int tp_at; int tp_case; bool tp_timed;
+
+int tp_hash(const byte[] p, int n) {
+    int h = 0; int i = 0;
+    while (i + 4 <= n) { h = h * 31 + try get_int(p, i); i += 4; }
+    while (i < n) { h = h * 31 + try p[i]; i++; }
+    return h;
+}
+
+void init() {
+    tp_n = file_read("cases", tp_file) catch (e) { print("cases:", e); quit(); return; }
+    tp_timed = (file_size("timed") catch 0) > 0; }
+
+void tick() {
+    long until = time_us() + 5000L;
+    while (time_us() < until) {
+        int kind = try get_int(tp_file, tp_at); int n = try get_int(tp_file, tp_at + 4);
+        int at = tp_at + 8;
+        if (kind < 0) { quit(); return; }
+        tp_at = at + n;
+        int i = tp_case;
+        tp_case++;
+        long t = time_us();
+        if (kind == 1) {
+            int got = inflate(tp_file, at, n, tp_out) catch (e) { if (e != BadData) { print(i, "zlib", e); } else { print(i, "zlib bad"); } continue; }
+            t = time_us() - t;
+            print(i, "zlib", got, try tp_hash(tp_out, got));
+        } else {
+            PngInfo p = try png_info(tp_file, at, n);
+            if (!p.ok) { print(i, "png no"); continue; }
+            png_decode(tp_file, at, n, tp_out) catch (e) {
+                if (e != BadData) { print(i, "png", e); } else { print(i, "png", p.width, p.height, "bad"); }
+                continue;
+            }
+            t = time_us() - t;
+            print(i, "png", p.width, p.height, try tp_hash(tp_out, p.width * p.height * 4));
+        }
+        if (tp_timed) { print("  us", t); }
+    }
+}
