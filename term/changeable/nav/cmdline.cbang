@@ -1,10 +1,731 @@
-// NAV. The command line at the bottom (: / ?): cmdline.c. STUB.
+// NAV. The command line at the bottom (: / ?): cmdline.c.
+//
+// It edits like vim: insert, normal and visual mode, operators with motions and
+// text objects, f F ; and a history. The text is UTF-8 in cmdline.input, and
+// places in it are bytes, always at a character's start.
 
-void cmdline_init() { }
-void cmdline_open() { }
-void cmdline_open_search(int forward) { }
-void cmdline_close() { }
-bool cmdline_handle_key(int ksym, int state, const byte[] text, int n) { return false; }
-void cmdline_draw() { }
-void cmdline_resize() { }
-bool cmdline_active() { return false; }
+const int CMDLINE_HIDDEN = 0;
+const int CMDLINE_INPUT = 1;
+const int CMDLINE_ERROR = 2;
+const int CMDLINE_INSERT = 0;
+const int CMDLINE_NORMAL = 1;
+const int CMDLINE_VISUAL = 2;
+const int CMDLINE_MAX = 256;
+const int CMDLINE_HISTORY = 64;
+
+struct Cmdline {
+    int state;
+    int mode;
+    int prefix;                     // ':' '/' '?'
+    byte input[CMDLINE_MAX];
+    int length;
+    int cursor;
+    int anchor;                     // where the visual selection began
+    int pending_op;                 // d, c or y was typed: over what?
+    int pending_textobj;            // i or a
+    int pending_f;                  // f or F: which character?
+    byte last_f[8]; int last_f_len; int last_f_dir;
+    byte error[512]; int error_len;
+    byte history[CMDLINE_HISTORY][CMDLINE_MAX];
+    int history_n[CMDLINE_HISTORY];
+    int count;
+    int at;                         // the entry shown, -1 for what is being typed
+    byte saved[CMDLINE_MAX]; int saved_len; int saved_cursor;
+    int search_x; int search_y; int search_scr;     // where / was typed: a cancelled search goes back there
+}
+Cmdline cmdline;
+
+const int CMDLINE_BG = 0x00050f;
+const int CMDLINE_FG = 0xf1faee;
+const int CMDLINE_ERR = 0xfebfb8;
+const int CMDLINE_CURSOR = 0x48cae4;
+const int CMDLINE_BORDER = 0x1d3557;
+const int CMDLINE_SEL = 0x4f5258;
+
+void cmdline_init() { cmdline.state = CMDLINE_HIDDEN; }
+void cmdline_resize() { overlay_version++; }        // it is measured when it is drawn
+bool cmdline_active() { return cmdline.state != CMDLINE_HIDDEN; }
+bool cmdline_searching() { return cmdline.prefix == '/' || cmdline.prefix == '?'; }
+
+// --- Open and close ---
+
+void cmdline_open_with(int prefix) {
+    if (try tisaltscreen() != 0 && vimnav.forced == 0) { return; }
+    if (cmdline.state == CMDLINE_INPUT) { return; }
+    cmdline.state = CMDLINE_INPUT;
+    cmdline.mode = CMDLINE_INSERT;
+    cmdline.length = 0;
+    cmdline.cursor = 0;
+    cmdline.at = -1;
+    cmdline.pending_op = 0;
+    cmdline.pending_textobj = 0;
+    cmdline.pending_f = 0;
+    cmdline.prefix = prefix;
+    overlay_version++;
+}
+
+void cmdline_open() { try cmdline_open_with(':'); }
+
+void cmdline_open_search(int forward) {
+    cmdline.search_x = vimnav.x;
+    cmdline.search_y = vimnav.y;
+    cmdline.search_scr = term.scr;
+    try cmdline_open_with(forward != 0 ? '/' : '?');
+}
+
+void cmdline_close() {
+    if (cmdline.state == CMDLINE_HIDDEN) { return; }
+    cmdline.state = CMDLINE_HIDDEN;
+    cmdline.pending_op = 0;
+    cmdline.pending_textobj = 0;
+    cmdline.pending_f = 0;
+    overlay_version++;
+}
+
+void cmdline_search_back() {
+    vimnav.x = cmdline.search_x;
+    vimnav.y = cmdline.search_y;
+    term.scr = cmdline.search_scr;
+}
+
+void cmdline_search_cancel() {
+    try search_clear();
+    vimnav.ox = vimnav.x;
+    vimnav.oy = vimnav.y;
+    try cmdline_search_back();
+    try tfulldirt();
+}
+
+// After every key of a search: look again, from where it began.
+void cmdline_live_search() {
+    if (!try cmdline_searching()) { return; }
+    if (cmdline.length == 0) {
+        if (try search_active()) { try search_clear(); }
+        vimnav.ox = vimnav.x;
+        vimnav.oy = vimnav.y;
+        try cmdline_search_back();
+        try tfulldirt();
+        return;
+    }
+    try cmdline_search_back();
+    try search_execute(cmdline.input, cmdline.length, cmdline.prefix == '/' ? 1 : -1);
+}
+
+// --- History ---
+
+void cmdline_hist_save() {
+    if (cmdline.count == CMDLINE_HISTORY) {
+        for (int i = 1; i < CMDLINE_HISTORY; i++) {
+            try copy(cmdline.history[i - 1], cmdline.history[i]);
+            try cmdline.history_n[i - 1] = try cmdline.history_n[i];
+        }
+        cmdline.count--;
+    }
+    try copy(cmdline.history[cmdline.count], cmdline.input);
+    try cmdline.history_n[cmdline.count] = cmdline.length;
+    cmdline.count++;
+}
+
+void cmdline_hist_load(int at) {
+    if (at < 0) {
+        copy(cmdline.input, cmdline.saved);
+        cmdline.length = cmdline.saved_len;
+        cmdline.cursor = cmdline.saved_cursor;
+    } else {
+        try copy(cmdline.input, cmdline.history[at]);
+        cmdline.length = try cmdline.history_n[at];
+        cmdline.cursor = cmdline.length;
+    }
+    cmdline.at = at;
+}
+
+// Up and Down. False: there is nothing there.
+bool cmdline_hist_older() {
+    if (cmdline.count == 0) { return false; }
+    if (cmdline.at == -1) {
+        copy(cmdline.saved, cmdline.input);
+        cmdline.saved_len = cmdline.length;
+        cmdline.saved_cursor = cmdline.cursor;
+        try cmdline_hist_load(cmdline.count - 1);
+    } else if (cmdline.at > 0) {
+        try cmdline_hist_load(cmdline.at - 1);
+    }
+    return true;
+}
+
+bool cmdline_hist_newer() {
+    if (cmdline.at < 0) { return false; }
+    try cmdline_hist_load(cmdline.at < cmdline.count - 1 ? cmdline.at + 1 : -1);
+    return true;
+}
+
+// --- Commands ---
+
+void cmdline_error(const byte[] text) { cmdline.error_len = try sputs(cmdline.error, 0, text); }
+
+// A byte of the input, 0 past its end.
+int cmdline_byte(int at) { return at >= 0 && at < cmdline.length ? try cmdline.input[at] : 0; }
+bool cmdline_blank(int at) { int c = try cmdline_byte(at); return c == ' ' || c == '\t'; }
+int cmdline_skip_blanks(int at) { while (try cmdline_blank(at)) { at++; } return at; }
+
+// The option at `at`, just after its '-': its length, or 0.
+int cmdline_notify_option(int at) {
+    int c = try cmdline_byte(at); int d = try cmdline_byte(at + 1);
+    if (((c == 'b' && d == 'g') || (c == 'f' && d == 'g') || (c == 't' && d == 's')) && try cmdline_blank(at + 2)) { return 2; }
+    if ((c == 't' || c == 'b') && try cmdline_blank(at + 1)) { return 1; }
+    return 0;
+}
+
+// :notify [-t ms] [-bg col] [-fg col] [-b col] [-ts size] message
+// Values and message may be "quoted", with \" inside. False: the error is set.
+bool cmdline_exec_notify(int at) {
+    byte wire[1024];
+    int n = 0;
+    at = try cmdline_skip_blanks(at);
+    if (at >= cmdline.length) { try cmdline_error("notify: missing message"); return false; }
+    while (try cmdline_byte(at) == '-') {
+        int keylen = try cmdline_notify_option(at + 1);
+        if (keylen == 0) { break; }             // no option: the message begins with a -
+        int key = at + 1;
+        at = try cmdline_skip_blanks(key + keylen);
+        if (n > 0) { try wire[n] = 0x1f; n++; }
+        int option = n;
+        n = try sput(wire, n, cmdline.input, key, keylen);
+        n = try sputs(wire, n, "=");
+        int value = n;
+        bool quoted = try cmdline_byte(at) == '"';
+        if (quoted) { at++; }
+        while (at < cmdline.length && n - value < 63) {
+            int c = try cmdline_byte(at);
+            if (quoted ? c == '"' : (c == ' ' || c == '\t')) { break; }
+            if (quoted && c == '\\' && try cmdline_byte(at + 1) == '"') { at++; c = '"'; }
+            try wire[n] = (byte)c;
+            n++;
+            at++;
+        }
+        if (quoted && try cmdline_byte(at) == '"') { at++; }
+        if (n == value) {
+            try cmdline_error("notify: missing value for -");
+            cmdline.error_len = try sput(cmdline.error, cmdline.error_len, wire, option, keylen);
+            return false;
+        }
+        at = try cmdline_skip_blanks(at);
+    }
+    if (at >= cmdline.length) { try cmdline_error("notify: missing message"); return false; }
+    if (n > 0) { try wire[n] = 0x1e; n++; }
+    int message = n;
+    if (try cmdline_byte(at) == '"') {
+        at++;
+        while (at < cmdline.length && try cmdline_byte(at) != '"') {
+            if (try cmdline_byte(at) == '\\' && try cmdline_byte(at + 1) == '"') { at++; }
+            try wire[n] = try cmdline.input[at];
+            n++;
+            at++;
+        }
+    } else {
+        n = try sput(wire, n, cmdline.input, at, cmdline.length - at);
+    }
+    if (n == message) { try cmdline_error("notify: empty message"); return false; }
+    try notif_show(wire, n);
+    return true;
+}
+
+void cmdline_execute() {
+    if (cmdline.length == 0) { try cmdline_close(); return; }
+    try cmdline_hist_save();
+    if (try cmdline_searching()) { try cmdline_close(); return; }       // it is found already
+    if (try sis(cmdline.input, 0, cmdline.length, "noh")) {
+        try search_noh();
+        try cmdline_close();
+        return;
+    }
+    if (try sbegins(cmdline.input, 0, cmdline.length, "notify")
+        && (cmdline.length == 6 || try cmdline_byte(6) == ' ')) {
+        if (try cmdline_exec_notify(6)) { try cmdline_close(); return; }
+    } else {
+        int n = try sputs(cmdline.error, 0, "Not a terminal command: '");
+        n = try sput(cmdline.error, n, cmdline.input, 0, cmdline.length);
+        cmdline.error_len = try sputs(cmdline.error, n, "'");
+    }
+    cmdline.state = CMDLINE_ERROR;
+}
+
+// --- Editing ---
+
+bool cmdline_inside(int at) { return at < cmdline.length && (try cmdline_byte(at) & 0xC0) == 0x80; }    // not a character's first byte
+int cmdline_next(int at) { at++; while (try cmdline_inside(at)) { at++; } return at; }
+int cmdline_start(int at) { while (at > 0 && (try cmdline_byte(at) & 0xC0) == 0x80) { at--; } return at; }
+
+void cmdline_left() { if (cmdline.cursor > 0) { cmdline.cursor = try cmdline_start(cmdline.cursor - 1); } }
+void cmdline_right() { if (cmdline.cursor < cmdline.length) { cmdline.cursor = try cmdline_next(cmdline.cursor); } }
+
+// Take the bytes [s, e) out; the cursor stays there.
+void cmdline_cut(int s, int e) {
+    for (int i = e; i < cmdline.length; i++) { try cmdline.input[s + i - e] = try cmdline.input[i]; }
+    cmdline.length -= e - s;
+    cmdline.cursor = s;
+}
+
+void cmdline_copy(int s, int e) {
+    byte text[CMDLINE_MAX];
+    int n = try sput(text, 0, cmdline.input, s, e - s);
+    try xsetsel(text, n);
+    try xclipcopy();
+}
+
+// In normal and visual mode the cursor stands on a character, not after the last.
+void cmdline_clamp() {
+    if (cmdline.mode != CMDLINE_INSERT && cmdline.length > 0 && cmdline.cursor >= cmdline.length) {
+        cmdline.cursor = try cmdline_start(cmdline.length - 1);
+    }
+}
+
+void cmdline_operate(int op, int s, int e) {
+    if (e <= s) { return; }
+    if (op == 'y') { try cmdline_copy(s, e); return; }
+    try cmdline_cut(s, e);
+    if (op == 'c') { cmdline.mode = CMDLINE_INSERT; } else { try cmdline_clamp(); }
+}
+
+// --- Words ---
+// big: only blanks end a word. A place's kind: 0 blank, 1 word, 2 other.
+
+int cmdline_kind(int at, bool big) {
+    int c = try cmdline_byte(at);
+    if (c == ' ' || c == '\t') { return 0; }
+    if (big || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') { return 1; }
+    return 2;
+}
+
+int cmdline_run_end(int at, int kind, bool big) {
+    while (at < cmdline.length && try cmdline_kind(at, big) == kind) { at++; }
+    return at;
+}
+
+int cmdline_run_start(int at, int kind, bool big) {
+    while (at > 0 && try cmdline_kind(at - 1, big) == kind) { at--; }
+    return at;
+}
+
+int cmdline_w(int at, bool big) {
+    if (at >= cmdline.length) { return at; }
+    at = try cmdline_run_end(at, try cmdline_kind(at, big), big);
+    return try cmdline_run_end(at, 0, big);
+}
+
+int cmdline_e(int at, bool big) {
+    if (at >= cmdline.length - 1) { return at; }
+    int to = try cmdline_run_end(at + 1, 0, big);
+    if (to >= cmdline.length) { return at; }
+    return try cmdline_start(try cmdline_run_end(to, try cmdline_kind(to, big), big) - 1);
+}
+
+int cmdline_b(int at, bool big) {
+    if (at <= 0) { return 0; }
+    at--;
+    while (at > 0 && try cmdline_kind(at, big) == 0) { at--; }
+    return try cmdline_run_start(at, try cmdline_kind(at, big), big);
+}
+
+// Where w W e E b B go, or -1 for another key.
+int cmdline_motion(int ksym) {
+    int at = cmdline.cursor;
+    switch (ksym) {
+        case 'w': return try cmdline_w(at, false);
+        case 'W': return try cmdline_w(at, true);
+        case 'e': return try cmdline_e(at, false);
+        case 'E': return try cmdline_e(at, true);
+        case 'b': return try cmdline_b(at, false);
+        case 'B': return try cmdline_b(at, true);
+        default: return -1;
+    }
+}
+
+// --- Text objects ---
+// A Point is the bytes from x up to y; x -1 when there is none.
+
+Point cmdline_object_word(bool inner, bool big) {
+    Point p;
+    p.x = -1;
+    int at = cmdline.cursor;
+    if (at >= cmdline.length) { return p; }
+    int kind = try cmdline_kind(at, big);
+    p.x = try cmdline_run_start(at, kind, big);
+    p.y = try cmdline_run_end(at, kind, big);
+    if (!inner) {
+        if (try cmdline_blank(p.y)) { p.y = try cmdline_run_end(p.y, 0, big); }
+        else { p.x = try cmdline_run_start(p.x, 0, big); }
+    }
+    return p;
+}
+
+int cmdline_index(int c, int from) {
+    for (int i = from; i < cmdline.length; i++) { if (try cmdline_byte(i) == c) { return i; } }
+    return -1;
+}
+
+Point cmdline_between(int left, int right, bool inner) {
+    Point p;
+    p.x = left; p.y = right;
+    if (inner) { p.x++; } else { p.y++; }
+    return p;
+}
+
+Point cmdline_object_quote(bool inner, int q) {
+    int cursor = cmdline.cursor;
+    for (int i = cursor; i >= 0; i--) {
+        if (try cmdline_byte(i) == q) {
+            int right = try cmdline_index(q, i == cursor ? cursor + 1 : cursor);
+            if (right >= 0) { return try cmdline_between(i, right, inner); }
+        }
+    }
+    Point p;
+    p.x = -1;
+    int left = try cmdline_index(q, cursor);
+    if (left < 0) { return p; }
+    int right = try cmdline_index(q, left + 1);
+    if (right < 0) { return p; }
+    return try cmdline_between(left, right, inner);
+}
+
+// Where the bracket at `left` is closed, or -1.
+int cmdline_closing(int left, int open, int close) {
+    int nest = 0;
+    for (int i = left + 1; i < cmdline.length; i++) {
+        int c = try cmdline_byte(i);
+        if (c == open) { nest++; }
+        if (c == close) { if (nest == 0) { return i; } nest--; }
+    }
+    return -1;
+}
+
+Point cmdline_object_bracket(bool inner, int open, int close) {
+    int nest = 0;
+    int left = -1;
+    for (int i = cmdline.cursor; i >= 0; i--) {
+        int c = try cmdline_byte(i);
+        if (c == close && i < cmdline.cursor) { nest++; }
+        if (c == open) { if (nest == 0) { left = i; break; } nest--; }
+    }
+    if (left >= 0) {
+        int right = try cmdline_closing(left, open, close);
+        if (right >= 0) { return try cmdline_between(left, right, inner); }
+    }
+    Point p;
+    p.x = -1;
+    left = try cmdline_index(open, cmdline.cursor);
+    if (left < 0) { return p; }
+    int right = try cmdline_closing(left, open, close);
+    if (right < 0) { return p; }
+    return try cmdline_between(left, right, inner);
+}
+
+Point cmdline_object(int ia, int ksym) {
+    bool inner = ia == 'i';
+    Point none;
+    none.x = -1;
+    switch (ksym) {
+        case 'w': return try cmdline_object_word(inner, false);
+        case 'W': return try cmdline_object_word(inner, true);
+        case '"', '\'', '`': return try cmdline_object_quote(inner, ksym);
+        case '(', ')', 'b': return try cmdline_object_bracket(inner, '(', ')');
+        case '{', '}', 'B': return try cmdline_object_bracket(inner, '{', '}');
+        case '[', ']': return try cmdline_object_bracket(inner, '[', ']');
+        case '<', '>': return try cmdline_object_bracket(inner, '<', '>');
+        default: return none;
+    }
+}
+
+// --- f and F ---
+
+bool cmdline_same(int at, const byte[] text, int n) {
+    if (at + n > cmdline.length) { return false; }
+    for (int i = 0; i < n; i++) { if (try cmdline_byte(at + i) != try text[i]) { return false; } }
+    return true;
+}
+
+// Go to the next such character, or with an operator pending take what is up to
+// it. False: there is none.
+bool cmdline_seek(const byte[] text, int n, int dir) {
+    int cursor = cmdline.cursor;
+    int to = -1;
+    if (dir > 0) {
+        for (int i = try cmdline_next(cursor); i + n <= cmdline.length; i = try cmdline_next(i)) {
+            if (try cmdline_same(i, text, n)) { to = i; break; }
+        }
+    } else {
+        int i = cursor;
+        while (i > 0) {
+            i = try cmdline_start(i - 1);
+            if (try cmdline_same(i, text, n)) { to = i; break; }
+        }
+    }
+    if (to < 0) { return false; }
+    if (cmdline.pending_op != 0) {
+        int last = try imax(to, cursor);
+        try cmdline_operate(cmdline.pending_op, try imin(to, cursor), try imin(try cmdline_next(last), cmdline.length));
+        cmdline.pending_op = 0;
+    } else {
+        cmdline.cursor = to;
+    }
+    return true;
+}
+
+void cmdline_seek_typed(const byte[] text, int n) {
+    if (n > 0 && try text[0] >= 0x20) {
+        int dir = cmdline.pending_f == 'f' ? 1 : -1;
+        if (try cmdline_seek(text, n, dir)) {
+            cmdline.last_f_len = try sput(cmdline.last_f, 0, text, 0, n);
+            cmdline.last_f_dir = dir;
+        }
+    }
+    cmdline.pending_f = 0;
+}
+
+void cmdline_seek_again(int ksym) {
+    if (cmdline.last_f_len > 0) {
+        try cmdline_seek(cmdline.last_f, cmdline.last_f_len, ksym == ';' ? cmdline.last_f_dir : -cmdline.last_f_dir);
+    }
+}
+
+// --- Keys ---
+
+// The motions normal and visual mode share. False: it is none of them.
+bool cmdline_handle_motion(int ksym) {
+    int to = try cmdline_motion(ksym);
+    if (to >= 0) {
+        cmdline.cursor = to;
+        if (ksym != 'b' && ksym != 'B') { try cmdline_clamp(); }
+        return true;
+    }
+    switch (ksym) {
+        case 'h', XK_Left: try cmdline_left();
+        case 'l', XK_Right: if (cmdline.cursor < cmdline.length) { try cmdline_right(); try cmdline_clamp(); }
+        case '0', XK_Home: cmdline.cursor = 0;
+        case '$', XK_End:
+            if (cmdline.length > 0) { cmdline.cursor = cmdline.length - 1; }
+            // onto the last character's last byte, as in the C
+            try cmdline_clamp();
+        case 'f', 'F': cmdline.pending_f = ksym;
+        case ';', ',': try cmdline_seek_again(ksym);
+        default: return false;
+    }
+    return true;
+}
+
+void cmdline_insert(const byte[] text, int n) {
+    if (n <= 0 || cmdline.length + n >= CMDLINE_MAX - 1) { return; }
+    if (try text[0] < 0x20) { return; }
+    for (int i = cmdline.length - 1; i >= cmdline.cursor; i--) { try cmdline.input[i + n] = try cmdline.input[i]; }
+    for (int i = 0; i < n; i++) { try cmdline.input[cmdline.cursor + i] = try text[i]; }
+    cmdline.length += n;
+    cmdline.cursor += n;
+}
+
+void cmdline_handle_insert(int ksym, const byte[] text, int n) {
+    switch (ksym) {
+        case XK_Escape:
+            if (try cmdline_searching()) {
+                try cmdline_search_cancel();
+                try cmdline_close();
+                return;
+            }
+            cmdline.mode = CMDLINE_NORMAL;
+            try cmdline_left();
+            try cmdline_clamp();
+        case XK_Return, XK_KP_Enter: try cmdline_execute();
+        case XK_Left: try cmdline_left();
+        case XK_Right: try cmdline_right();
+        case XK_Up: if (try cmdline_hist_older()) { cmdline.cursor = cmdline.length; }
+        case XK_Down: if (try cmdline_hist_newer()) { cmdline.cursor = cmdline.length; }
+        case XK_Home: cmdline.cursor = 0;
+        case XK_End: cmdline.cursor = cmdline.length;
+        case XK_Delete: if (cmdline.cursor < cmdline.length) { try cmdline_cut(cmdline.cursor, try cmdline_next(cmdline.cursor)); }
+        case XK_BackSpace:
+            if (cmdline.cursor > 0) {
+                try cmdline_cut(try cmdline_start(cmdline.cursor - 1), cmdline.cursor);
+            } else if (cmdline.length == 0) {
+                if (try cmdline_searching()) { try cmdline_search_cancel(); }
+                try cmdline_close();
+            }
+        default: try cmdline_insert(text, n);
+    }
+}
+
+// The key after an operator.
+void cmdline_handle_pending(int ksym) {
+    int op = cmdline.pending_op;
+    int cursor = cmdline.cursor;
+    if (cmdline.pending_textobj != 0) {
+        Point p = try cmdline_object(cmdline.pending_textobj, ksym);
+        if (p.x >= 0) { try cmdline_operate(op, p.x, p.y); }
+        cmdline.pending_op = 0;
+        cmdline.pending_textobj = 0;
+        return;
+    }
+    if (ksym == 'i' || ksym == 'a') { cmdline.pending_textobj = ksym; return; }
+    if (ksym == 'f' || ksym == 'F') { cmdline.pending_f = ksym; return; }
+    if (ksym == op) {
+        try cmdline_operate(op, 0, cmdline.length);         // dd, cc, yy
+    } else if (ksym == ';' || ksym == ',') {
+        try cmdline_seek_again(ksym);
+    } else {
+        int to = try cmdline_motion(ksym);
+        if (to > cursor) {
+            if (ksym == 'e' || ksym == 'E') { to = try cmdline_next(to); }
+            try cmdline_operate(op, cursor, try imin(to, cmdline.length));
+        } else if (to >= 0 && to < cursor) {
+            try cmdline_operate(op, to, try imin(cursor, cmdline.length));
+        }
+    }
+    cmdline.pending_op = 0;
+}
+
+void cmdline_handle_normal(int ksym, const byte[] text, int n) {
+    if (cmdline.pending_f != 0) {
+        try cmdline_seek_typed(text, n);
+        cmdline.pending_op = 0;
+        return;
+    }
+    if (cmdline.pending_op != 0) { try cmdline_handle_pending(ksym); return; }
+    if (try cmdline_handle_motion(ksym)) { return; }
+    switch (ksym) {
+        case XK_Return, XK_KP_Enter: try cmdline_execute();
+        case 'k', XK_Up: if (try cmdline_hist_older()) { try cmdline_clamp(); }
+        case 'j', XK_Down: if (try cmdline_hist_newer()) { try cmdline_clamp(); }
+        case 'x', XK_Delete:
+            if (cmdline.cursor < cmdline.length) { try cmdline_cut(cmdline.cursor, try cmdline_next(cmdline.cursor)); }
+            try cmdline_clamp();
+        case 'd', 'c', 'y': cmdline.pending_op = ksym;
+        case 'D':
+            if (cmdline.length > 0) { cmdline.length = cmdline.cursor; try cmdline_clamp(); }
+        case 'C': cmdline.length = cmdline.cursor; cmdline.mode = CMDLINE_INSERT;
+        case 'i': cmdline.mode = CMDLINE_INSERT;
+        case 'a': cmdline.mode = CMDLINE_INSERT; try cmdline_right();
+        case 'I': cmdline.mode = CMDLINE_INSERT; cmdline.cursor = 0;
+        case 'A': cmdline.mode = CMDLINE_INSERT; cmdline.cursor = cmdline.length;
+        case 'v': if (cmdline.length > 0) { cmdline.mode = CMDLINE_VISUAL; cmdline.anchor = cmdline.cursor; }
+        default:
+    }
+}
+
+// What is selected, its last character included.
+Point cmdline_selection() {
+    Point p;
+    p.x = try imin(cmdline.anchor, cmdline.cursor);
+    p.y = try cmdline_next(try imax(cmdline.anchor, cmdline.cursor));
+    return p;
+}
+
+void cmdline_handle_visual(int ksym, const byte[] text, int n) {
+    if (cmdline.pending_f != 0) { try cmdline_seek_typed(text, n); return; }
+    if (cmdline.pending_textobj != 0) {
+        Point p = try cmdline_object(cmdline.pending_textobj, ksym);
+        if (p.x >= 0 && p.y > p.x) {
+            cmdline.anchor = p.x;
+            cmdline.cursor = try imax(try cmdline_start(p.y - 1), p.x);
+        }
+        cmdline.pending_textobj = 0;
+        return;
+    }
+    if (try cmdline_handle_motion(ksym)) { return; }
+    Point s = try cmdline_selection();
+    switch (ksym) {
+        case XK_Escape, 'v': cmdline.mode = CMDLINE_NORMAL;
+        case 'o':
+            int cursor = cmdline.cursor;
+            cmdline.cursor = cmdline.anchor;
+            cmdline.anchor = cursor;
+        case 'y': try cmdline_copy(s.x, s.y); cmdline.mode = CMDLINE_NORMAL;
+        case 'x', 'd', XK_Delete: try cmdline_cut(s.x, s.y); cmdline.mode = CMDLINE_NORMAL; try cmdline_clamp();
+        case 'c': try cmdline_cut(s.x, s.y); cmdline.mode = CMDLINE_INSERT;
+        case 'i', 'a': cmdline.pending_textobj = ksym;
+        default:
+    }
+}
+
+bool cmdline_modifier(int ksym) {
+    return (ksym >= 0xffe1 && ksym <= 0xffee) || (ksym >= 0xfe01 && ksym <= 0xfe13) || ksym == 0xff7e || ksym == XK_Num_Lock;
+}
+
+bool cmdline_handle_key(int ksym, int state, const byte[] text, int n) {
+    if (try cmdline_modifier(ksym)) { return true; }
+    if (ksym == XK_Escape && (state & ShiftMask) != 0) {
+        if (try cmdline_searching()) { try cmdline_search_cancel(); }
+        try cmdline_close();
+        return true;
+    }
+    if (cmdline.state == CMDLINE_ERROR) { try cmdline_close(); return true; }
+    if (cmdline.state != CMDLINE_INPUT) { return false; }
+    switch (cmdline.mode) {
+        case CMDLINE_INSERT: try cmdline_handle_insert(ksym, text, n);
+        case CMDLINE_VISUAL: try cmdline_handle_visual(ksym, text, n);
+        default: try cmdline_handle_normal(ksym, text, n);
+    }
+    if (cmdline.state == CMDLINE_INPUT) { try cmdline_live_search(); }
+    overlay_version++;
+    return true;
+}
+
+// --- Drawing ---
+
+// Where it is: over the last row and what is below it.
+struct CmdlineLayout { int y; int width; int height; int row_height; int content_y; int content_height; int baseline; }
+CmdlineLayout cmdline_layout(int win_w, int win_h, int row_top, int row_bottom, int ascent, int descent, int border, int unit) {
+    CmdlineLayout l;
+    row_top = try iclamp(row_top, 0, win_h);
+    row_bottom = try imin(try imax(row_bottom, row_top), win_h);
+    ascent = try imax(ascent, 0);
+    descent = try imax(descent, 0);
+    l.y = row_top;
+    l.width = win_w;
+    l.height = try imax(win_h - row_top, 1);
+    l.row_height = try imax(row_bottom - row_top, 1);
+    l.content_y = try iclamp(border, 0, l.row_height - 1);
+    l.content_height = try imax(l.row_height - l.content_y, 1);
+    // the text in the middle of the row; halves are cut in the units of the C, points on a Mac
+    int line = try imax(ascent + descent, 1);
+    l.baseline = l.content_y + try (l.content_height - line) / (2 * unit) * unit + ascent;
+    int most = try imax(l.height - descent, 0);
+    l.baseline = ascent > most ? most : try iclamp(l.baseline, ascent, most);
+    return l;
+}
+
+void cmdline_draw() {
+    if (cmdline.state == CMDLINE_HIDDEN) { return; }
+    int unit = try overlay_unit();
+    int font = try ov_font(1.0d);
+    FontMetrics m = try ov_metrics(font);
+    int row = try imax(term.row - 1, 0);
+    CmdlineLayout l = try cmdline_layout(win.w, win.h, try xdrawrowtop(row), try xdrawrowbottom(row),
+        try overlay_ceil(m.ascent), try overlay_ceil(m.descent), unit, unit);
+    int top = l.y + l.content_y;
+    int base = l.y + l.baseline;
+    int x = win.cw / 2;
+    try ov_rect(0, l.y, l.width, l.height, CMDLINE_BG);
+    try ov_rect(0, l.y, l.width, unit, CMDLINE_BORDER);
+    if (cmdline.state == CMDLINE_ERROR) {
+        try ov_text(font, x, base, cmdline.error, 0, cmdline.error_len, CMDLINE_ERR);
+        return;
+    }
+    byte prefix[] = { 0 };
+    prefix[0] = (byte)cmdline.prefix;
+    try ov_text(font, x, base, prefix, 0, 1, CMDLINE_FG);
+    x += win.cw;
+    if (cmdline.mode == CMDLINE_VISUAL && cmdline.length > 0) {
+        Point s = try cmdline_selection();
+        int from = try ov_textwidth(font, cmdline.input, 0, s.x);
+        int to = try ov_textwidth(font, cmdline.input, 0, try imin(s.y, cmdline.length));
+        try ov_rect(x + from, top, to - from, l.content_height, CMDLINE_SEL);
+    }
+    try ov_text(font, x, base, cmdline.input, 0, cmdline.length, CMDLINE_FG);
+    x += try ov_textwidth(font, cmdline.input, 0, cmdline.cursor);
+    if (cmdline.mode == CMDLINE_INSERT) {
+        try ov_rect(x, top, 2 * unit, l.content_height, CMDLINE_CURSOR);
+        return;
+    }
+    try ov_rect(x, top, win.cw, l.content_height, CMDLINE_CURSOR);
+    if (cmdline.cursor < cmdline.length) {
+        try ov_text(font, x, base, cmdline.input, cmdline.cursor, try cmdline_next(cmdline.cursor) - cmdline.cursor, CMDLINE_BG);
+    }
+}
