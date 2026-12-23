@@ -1,17 +1,442 @@
-// APP. Saving the terminal and coming back as it was: persist.c. STUB.
+// APP. Saving the terminal and coming back as it was: persist.c.
+//
+// A save is a few files in data/, all of whose names begin with the same words:
+//   NAME.save       sizes, the directory, the command, and the screen
+//   NAME.h0 .. h31  the history ring, 1024 lines each
+// so that a save writes only what changed since the last. copy-N names the save
+// of the Nth terminal now open; the others belong to terminals that are gone.
+// --from-save takes NAME, or the directory of a save of the C st.
 
-void persist_init() { }
-void persist_register() { }
-void persist_save() { }
-bool persist_restore(const byte[] dir, int n) { return false; }
-void persist_cleanup() { }
-bool persist_active() { return false; }
-void persist_set_cwd(const byte[] s, int at, int n) { }
-int persist_get_cwd(byte[] dst) { return 0; }
-void persist_set_altcmd(const byte[] s, int at, int n) { }
-int persist_get_altcmd(byte[] dst) { return 0; }
-void persist_set_save_cmd(const byte[] s, int at, int n) { }
-void persist_set_ephemeral(int v) { }
-bool persist_is_ephemeral() { return false; }
-bool persist_should_reexecute_altcmd(bool from_save) { return false; }
-int persist_find_orphan(byte[] dst) { return 0; }
+const int PS_BLOCK = 1024;
+const int PS_BLOCKS = 32;           // HISTSIZE / PS_BLOCK
+const int PS_VERSION = 1;
+const int PS_HEAD = 60;
+const long PS_KEEP = 172800000L;    // what is left of a terminal that is gone is kept two days
+const int PS_SPARE = 9000000;       // of the tick's budget, what other work keeps
+
+byte ps_name[64]; int ps_namen;     // 0: not saving
+byte ps_cwd[4096]; int ps_cwdn;
+byte ps_altcmd[4096]; int ps_altcmdn;
+byte ps_savecmd[4096]; int ps_savecmdn;
+bool ps_ephemeral;
+
+bool ps_touched[PS_BLOCKS];         // blocks changed since they were written: thistset() says so
+byte ps_buf[16777216]; int ps_bufn;
+bool ps_saving;                     // blocks first, then NAME.save
+
+byte ps_old[4096]; int ps_oldn;     // the save this terminal came from
+int ps_loading;                     // 0 nothing, 1 ours, 2 the C's
+int ps_next;                        // the block, or the line, to load next
+int ps_col;
+
+// ---- texts ----
+
+int ps_copy(byte[] dst, const byte[] s, int at, int n) { return try sput(dst, 0, s, at, try iclamp(n, 0, len(dst))); }
+
+void persist_set_cwd(const byte[] s, int at, int n) { ps_cwdn = try ps_copy(ps_cwd, s, at, n); }
+int persist_get_cwd(byte[] dst) { return try ps_copy(dst, ps_cwd, 0, try imin(ps_cwdn, len(dst))); }
+void persist_set_altcmd(const byte[] s, int at, int n) { ps_altcmdn = try ps_copy(ps_altcmd, s, at, n); }
+int persist_get_altcmd(byte[] dst) { return try ps_copy(dst, ps_altcmd, 0, try imin(ps_altcmdn, len(dst))); }
+void persist_set_save_cmd(const byte[] s, int at, int n) { ps_savecmdn = try ps_copy(ps_savecmd, s, at, n); app_unsaved = true; }
+void persist_set_ephemeral(int v) { ps_ephemeral = v != 0; }
+bool persist_is_ephemeral() { return ps_ephemeral; }
+bool persist_should_reexecute_altcmd(bool from_save) { return from_save && ps_altcmdn > 0 && !ps_ephemeral; }
+bool persist_active() { return ps_namen > 0; }
+
+// ---- lines as bytes ----
+// A line is the number of its cells and one, 0 for no line; then runs of cells
+// that look the same: their number, whether how they look follows, and the
+// characters. Blank cells at the end are left out.
+
+void ps_byte(int v) { try ps_buf[ps_bufn] = (byte)v; ps_bufn++; }
+
+void ps_number(int v) {             // up to 21 bits, seven in a byte
+    if (v < 128) { try ps_byte(v); return; }
+    if (v < 16384) { try ps_byte(128 | (v & 127)); try ps_byte(v >> 7); return; }
+    try ps_byte(128 | (v & 127));
+    try ps_byte(128 | ((v >> 7) & 127));
+    try ps_byte((v >> 14) & 127);
+}
+
+int ps_at;                          // where in ps_buf reading is
+int ps_get() {
+    int a = try ps_buf[ps_at];
+    ps_at++;
+    if (a < 128) { return a; }
+    int b = try ps_buf[ps_at];
+    ps_at++;
+    if (b < 128) { return (a & 127) | (b << 7); }
+    int c = try ps_buf[ps_at];
+    ps_at++;
+    return (a & 127) | ((b & 127) << 7) | (c << 14);
+}
+
+void ps_putline(int line, int col) {
+    if (line == NOLINE) { try ps_number(0); return; }
+    int n = col;
+    while (n > 0) {
+        Glyph g = try glyphs[line].g[n - 1];
+        if ((g.u != ' ' && g.u != 0) || g.mode != 0 || g.fg != defaultfg || g.bg != defaultbg) { break; }
+        n--;
+    }
+    try ps_number(n + 1);
+    int x = 0;
+    while (x < n) {
+        Glyph g = try glyphs[line].g[x];
+        int end = x + 1;
+        while (end < n && try glyphs[line].g[end].mode == g.mode && try glyphs[line].g[end].fg == g.fg && try glyphs[line].g[end].bg == g.bg) { end++; }
+        bool plain = g.mode == 0 && g.fg == defaultfg && g.bg == defaultbg;
+        try ps_number((end - x) * 2 + (plain ? 0 : 1));
+        if (!plain) {
+            try put_int(ps_buf, ps_bufn, g.mode);
+            try put_int(ps_buf, ps_bufn + 4, g.fg);
+            try put_int(ps_buf, ps_bufn + 8, g.bg);
+            ps_bufn += 12;
+        }
+        while (x < end) { try ps_number(try glyphs[line].g[x].u & 0x1fffff); x++; }
+    }
+}
+
+// The line at ps_at into a slot; false if it is none.
+bool ps_getline(int line) {
+    int n = try ps_get() - 1;
+    if (n < 0) { return false; }
+    int x = 0;
+    while (x < n) {
+        int run = try ps_get();
+        Glyph g = try blankglyph();
+        if ((run & 1) != 0) {
+            g.mode = try get_int(ps_buf, ps_at);
+            g.fg = try get_int(ps_buf, ps_at + 4);
+            g.bg = try get_int(ps_buf, ps_at + 8);
+            ps_at += 12;
+        }
+        int end = try imin(x + run / 2, MAXCOL);
+        while (x < end) { g.u = try ps_get(); try glyphs[line].g[x] = g; x++; }
+        if (run < 2) { fail IoError; }
+    }
+    return true;
+}
+
+// ---- files ----
+
+byte ps_path[128];
+// NAME and an ending, as file_write() wants it. block -1: ".save".
+void ps_file(const byte[] name, int n, int block) {
+    int k = try sput(ps_path, 0, name, 0, try imin(n, 64));
+    if (block < 0) { k = try sputs(ps_path, k, ".save"); }
+    else { k = try sputs(ps_path, k, ".h"); k = try sputi(ps_path, k, block); }
+    try ps_path[k] = 0;
+}
+
+void ps_remove(const byte[] name, int n) {
+    for (int i = -1; i < PS_BLOCKS; i++) { try ps_file(name, n, i); file_remove(ps_path) catch { } }
+}
+
+void ps_copyfile() {
+    int k = try sputs(ps_path, 0, "copy-");
+    k = try sputi(ps_path, k, copy_number());
+    try ps_path[k] = 0;
+}
+
+bool ps_valid(int i) {              // whether the history has a line at i
+    return (term.histi - i + HISTSIZE) % HISTSIZE < term.histn;
+}
+
+void ps_writeblock(int block) {
+    ps_bufn = 0;
+    for (int i = block * PS_BLOCK; i < (block + 1) * PS_BLOCK; i++) {
+        try ps_putline(try ps_valid(i) ? try term.hist[i] : NOLINE, term.col);
+    }
+    try ps_file(ps_name, ps_namen, block);
+    file_write(ps_path, ps_buf, ps_bufn) catch { }
+    try ps_touched[block] = false;
+}
+
+void ps_writescreen() {
+    bool alt = (term.mode & MODE_ALTSCREEN) != 0;
+    byte cmd[4096];
+    int n = 0;
+    if (ps_savecmdn > 0) { n = try sput(cmd, 0, ps_savecmd, 0, ps_savecmdn); }
+    else if (alt || ps_ephemeral) { n = try sput(cmd, 0, ps_altcmd, 0, ps_altcmdn); }
+    long now = utc_ms();
+    ps_buf[0] = 'S'; ps_buf[1] = 'T'; ps_buf[2] = 'C'; ps_buf[3] = '!';
+    try put_int(ps_buf, 4, PS_VERSION);
+    try put_int(ps_buf, 8, (int)(now / 1000L));
+    try put_int(ps_buf, 12, term.col);
+    try put_int(ps_buf, 16, term.row);
+    try put_int(ps_buf, 20, term.histi);
+    try put_int(ps_buf, 24, term.histn);
+    try put_int(ps_buf, 28, term.c.y);
+    try put_int(ps_buf, 32, ps_ephemeral ? 1 : 0);
+    try put_int(ps_buf, 36, ps_cwdn);
+    try put_int(ps_buf, 40, n);
+    ps_bufn = try sput(ps_buf, PS_HEAD, ps_cwd, 0, ps_cwdn);
+    ps_bufn = try sput(ps_buf, ps_bufn, cmd, 0, n);
+    for (int y = 0; y < term.row; y++) { try ps_putline(alt ? try term.alt[y] : try term.line[y], term.col); }
+    try ps_file(ps_name, ps_namen, -1);
+    file_write(ps_path, ps_buf, ps_bufn) catch { }
+}
+
+// Save, from the newest lines back. What the tick has no budget for is left to
+// the next call; true when all is written. last: there is no next call.
+bool persist_save(bool last) {
+    if (ps_namen == 0) { return true; }
+    ps_saving = true;
+    int newest = term.histi / PS_BLOCK;
+    int cost = PS_BLOCK * (term.col + 8);
+    bool left = false;
+    for (int i = 0; i < PS_BLOCKS; i++) {
+        int block = (newest - i + PS_BLOCKS) % PS_BLOCKS;
+        if (!try ps_touched[block]) { continue; }
+        if (budget_left() < cost + (last ? 1000000 : PS_SPARE)) { left = true; break; }
+        try ps_writeblock(block);
+        if (!last) { left = true; break; }          // one a tick, so that keys never wait for it
+    }
+    if (left && !last) { return false; }
+    try ps_writescreen();
+    ps_saving = false;
+    if (ps_oldn > 0) { try ps_remove(ps_old, ps_oldn); ps_oldn = 0; }
+    return true;
+}
+
+// ---- coming back ----
+
+// Take up the save. False if there is none; else persist_load() until it says
+// it is done, and only then anything that changes the screen.
+bool persist_restore(const byte[] name, int n) {
+    if (n > 0 && try name[0] == '/') { return try ps_restorec(name, n); }
+    if (n > 40) { return false; }
+    try ps_file(name, n, -1);
+    int size = file_read(ps_path, ps_buf) catch { size = 0; }
+    if (size < PS_HEAD || ps_buf[0] != 'S' || ps_buf[1] != 'T' || ps_buf[2] != 'C' || ps_buf[3] != '!' || try get_int(ps_buf, 4) != PS_VERSION) { return false; }
+    int col = try get_int(ps_buf, 12);
+    int row = try get_int(ps_buf, 16);
+    int histi = try get_int(ps_buf, 20);
+    int histn = try get_int(ps_buf, 24);
+    if (col < 1 || col > MAXCOL || row < 1 || row > MAXROW || histi < 0 || histi >= HISTSIZE || histn < 0 || histn > HISTSIZE) { return false; }
+    ps_oldn = try sput(ps_old, 0, name, 0, n);
+    ps_ephemeral = try get_int(ps_buf, 32) != 0;
+    int cwd = try get_int(ps_buf, 36);
+    int cmd = try get_int(ps_buf, 40);
+    try persist_set_cwd(ps_buf, PS_HEAD, cwd);
+    try persist_set_altcmd(ps_buf, PS_HEAD + cwd, cmd);
+    ps_at = PS_HEAD + cwd + cmd;
+    int y = try get_int(ps_buf, 28);
+    try tresize(col, row);
+    for (int i = 0; i < row; i++) {
+        bool more = true;
+        ps_getline(try term.line[i]) catch { more = false; }
+        if (!more) { break; }
+    }
+    if (y >= 0 && y < term.row) { term.c.y = y; term.c.x = 0; }
+    term.histi = histi;
+    term.histn = histn;
+    term.scr = 0;
+    ps_loading = 1;
+    ps_next = 0;
+    ps_col = col;
+    try tfulldirt();
+    return true;
+}
+
+// Load what the tick has budget for. True when there is nothing more to load.
+bool persist_load() {
+    if (ps_loading == 2) { return try ps_loadc(); }
+    while (ps_loading == 1) {
+        if (ps_next >= PS_BLOCKS) { ps_loading = 0; break; }
+        if (budget_left() < PS_BLOCK * (MAXCOL + 16)) { return false; }
+        int block = ps_next;
+        ps_next++;
+        int first = block * PS_BLOCK;
+        bool any = false;
+        for (int i = first; i < first + PS_BLOCK; i++) { if (try ps_valid(i)) { any = true; break; } }
+        if (!any) { continue; }
+        try ps_file(ps_old, ps_oldn, block);
+        int size = file_read(ps_path, ps_buf) catch { size = 0; }
+        ps_at = 0;
+        bool good = size > 0;
+        for (int i = first; i < first + PS_BLOCK; i++) {
+            if (!try ps_valid(i)) { if (good) { try ps_skipline(); } continue; }
+            int line = try tnewslot(term.maxcol);
+            if (good) { ps_getline(line) catch { good = false; } }
+            try thistset(i, line);
+        }
+    }
+    return true;
+}
+
+void ps_skipline() {
+    int n = try ps_get() - 1;
+    int x = 0;
+    while (x < n) {
+        int run = try ps_get();
+        if ((run & 1) != 0) { ps_at += 12; }
+        for (int i = 0; i < run / 2; i++) { try ps_get(); }
+        if (run < 2) { fail IoError; }
+        x += run / 2;
+    }
+}
+
+// The C st's save: generic-data.save and scrollback-history.save in a directory.
+bool ps_restorec(const byte[] dir, int n) {
+    while (n > 1 && try dir[n - 1] == '/') { n--; }
+    if (n > len(ps_old) - 40) { return false; }
+    ps_oldn = 0;
+    byte path[4200];
+    int k = try sput(path, 0, dir, 0, n);
+    try sputs(path, k, "/generic-data.save");
+    int size = disk_read(path, 0L, ps_buf) catch { size = 0; }
+    int y = -1;
+    int at = 0;
+    while (at < size) {
+        int end = at;
+        while (end < size && try ps_buf[end] != '\n') { end++; }
+        int m = end - at;
+        if (try sbegins(ps_buf, at, m, "cwd=")) { try persist_set_cwd(ps_buf, at + 4, m - 4); }
+        else if (try sbegins(ps_buf, at, m, "cursor_y=")) { y = try satoi(ps_buf, at + 9, m - 9); }
+        else if (try sbegins(ps_buf, at, m, "altcmd=")) { try persist_set_altcmd(ps_buf, at + 7, m - 7); }
+        else if (try sbegins(ps_buf, at, m, "ephemeral=")) { ps_ephemeral = try satoi(ps_buf, at + 10, m - 10) != 0; }
+        at = end + 1;
+    }
+    bool any = size > 0;
+    k = try sputs(path, k, "/scrollback-history.save");
+    byte head[20];
+    size = disk_read(path, 0L, head) catch { size = 0; }
+    if (size < 18 || !try sbegins(head, 0, 6, "STHIST") || head[6] != 1 || head[7] != 0) { return any; }
+    int col = head[8] | (head[9] << 8);
+    int row = head[10] | (head[11] << 8);
+    int histn = head[14] | (head[15] << 8);
+    if (col < 1 || row < 1 || histn > HISTSIZE) { return any; }
+    try tresize(try imin(col, MAXCOL), try imin(row, MAXROW));
+    if (y >= 0 && y < term.row) { term.c.y = y; term.c.x = 0; }
+    term.histi = histn > 0 ? histn - 1 : 0;
+    term.histn = histn;
+    term.scr = 0;
+    try copy(ps_old, path);
+    ps_cskip = 18;
+    ps_loading = 2;
+    ps_next = 0;
+    ps_col = col;
+    try tfulldirt();
+    return true;
+}
+
+int ps_cskip;                       // the header's size
+bool ps_loadc() {
+    int total = term.histn + term.row;
+    while (ps_next < total) {
+        int lines = try imin(total - ps_next, 256);
+        if (budget_left() < lines * (ps_col + 16)) { return false; }
+        lines = try imin(lines, try (len(ps_buf) / (16 * ps_col)));
+        // disk_read() fills what it is given
+        int size = disk_read(ps_old, (long)ps_cskip + (long)ps_next * 16L * ps_col, ps_buf) catch { size = 0; }
+        for (int i = 0; i < lines; i++) {
+            bool history = ps_next < term.histn;
+            int line = history ? try tnewslot(term.maxcol) : try term.line[ps_next - term.histn];
+            int at = i * 16 * ps_col;
+            if (at + 16 * ps_col <= size) {
+                for (int x = 0; x < ps_col && x < MAXCOL; x++) {
+                    Glyph g;
+                    g.u = try get_int(ps_buf, at);
+                    g.mode = try get_int(ps_buf, at + 4) & 0xffff;
+                    g.fg = try get_int(ps_buf, at + 8);
+                    g.bg = try get_int(ps_buf, at + 12);
+                    try glyphs[line].g[x] = g;
+                    at += 16;
+                }
+            }
+            if (history) { try thistset(ps_next, line); }
+            ps_next++;
+        }
+    }
+    ps_loading = 0;
+    return true;
+}
+
+// ---- whose save is whose ----
+
+// A name of its own for this terminal's saves, and away with what is left of
+// terminals gone for long.
+void persist_init() {
+    int n = try sputs(ps_name, 0, "st-");
+    long now = utc_ms();
+    n = try sputi(ps_name, n, (int)(now / 1000000L));
+    int rest = (int)(now % 1000000L);
+    for (int k = 100000; k > 0; k = try (k / 10)) { try ps_name[n] = (byte)('0' + try (rest / k) % 10); n++; }
+    n = try sputs(ps_name, n, "-");
+    ps_namen = try sputi(ps_name, n, copy_number());
+    try ps_copyfile();
+    file_write(ps_path, ps_name, ps_namen) catch { }
+    fill(ps_touched, true);
+    byte none[64];
+    try ps_orphan(none, true);
+}
+
+// dwm starts this again after it was restarted itself.
+void persist_register() {
+    byte s[128];
+    int n = try sputs(s, 0, "st --from-save ");
+    n = try sput(s, n, ps_name, 0, ps_namen);
+    try xsetdwmsaveargv(s, n);
+}
+
+int ps_time(const byte[] name, int n) {         // when that save was made, in seconds; 0 for none
+    try ps_file(name, n, -1);
+    int size = file_read(ps_path, ps_buf) catch { size = 0; }
+    return size > 12 ? try get_int(ps_buf, 8) : 0;
+}
+
+// The newest save of a terminal that is gone; with sweep, remove the old ones.
+int ps_orphan(byte[] dst, bool sweep) {
+    byte names[262144];
+    int n = try file_names(names);
+    int now = (int)(utc_ms() / 1000L);
+    int best = 0;
+    int bestn = 0;
+    int at = 0;
+    while (at < n) {
+        int end = at;
+        while (end < n && try names[end] != '\n') { end++; }
+        int m = end - at - 5;
+        int from = at;
+        at = end + 1;
+        if (m < 4 || m > 40 || !try sbegins(names, from, m, "st-") || !try sis(names, from + m, 5, ".save")) { continue; }
+        byte name[64];
+        try sput(name, 0, names, from, m);
+        if (try ps_alive(name, m)) { continue; }
+        int time = try ps_time(name, m);
+        if (sweep) { if (now - time > (int)(PS_KEEP / 1000L)) { try ps_remove(name, m); } }
+        else if (time > best) { best = time; bestn = try sput(dst, 0, name, 0, m); }
+    }
+    return bestn;
+}
+
+// Whether the terminal of this save is still open: it has the copy number the
+// name ends with, and copy-N says so.
+bool ps_alive(const byte[] name, int n) {
+    int dash = n;
+    while (dash > 0 && try name[dash - 1] != '-') { dash--; }
+    int k = try satoi(name, dash, n - dash);
+    if (!try copy_running(k)) { return false; }
+    byte path[32];
+    int p = try sputs(path, 0, "copy-");
+    try sputi(path, p, k);
+    byte is[64];
+    int m = file_read(path, is) catch { m = 0; }
+    if (m != n) { return false; }
+    for (int i = 0; i < n; i++) { if (try is[i] != try name[i]) { return false; } }
+    return true;
+}
+
+int persist_find_orphan(byte[] dst) { return try ps_orphan(dst, false); }
+
+// The program ended by itself: nothing to come back to.
+void persist_cleanup() {
+    if (ps_namen == 0) { return; }
+    try ps_remove(ps_name, ps_namen);
+    if (ps_oldn > 0 && ps_loading == 0) { try ps_remove(ps_old, ps_oldn); }
+    try ps_copyfile();
+    file_remove(ps_path) catch { }
+    ps_namen = 0;
+}

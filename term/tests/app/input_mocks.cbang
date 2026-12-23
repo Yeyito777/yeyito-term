@@ -1,11 +1,10 @@
-// TEST. In place of app/clip.cbang.
+// TEST. In place of app/clip.cbang, app.cbang and persist.cbang.
 bool c55_token;
-bool clip_more;
-void clip_tick() { }
-void clip_flush() { }
 void xsetsel(const byte[] s, int n) { }
 void xsetimage(const byte[] png, int n) { }
 void clipcopy() { try say("copy\n"); }
 void clippaste() { try say("paste\n"); }
 void selpaste() { try say("selpaste\n"); }
 void x5522paste(bool primary) { try say("5522"); try sayi(primary ? 1 : 0); try saye(); }
+bool app_mac;
+void persist_set_save_cmd(const byte[] s, int at, int n) { }

@@ -19,7 +19,7 @@ part() {        # OUT MAIN MOCKS... : a program of app/ with this main and these
     cp "$main" "$out/changeable/main.cbang"
     cp "$here/mocks.cbang" "$out/changeable/"
 }
-run() { nice timeout 60 "$cbang" --headless --fps 0 "$1" 2>&1 | grep -v '^cbang: \(running\|stopped\)' || true; }
+run() { nice timeout 50 "$cbang" --headless --fps 0 "$@" 2>&1 | grep -v '^cbang: \(running\|stopped\)' || true; }
 
 # The C st's objects, but for x.c, which the test includes
 cd "$root"
@@ -38,10 +38,53 @@ if [ ! "$top/input_ref" -nt "$here/input_ref.c" ] || [ ! "$top/input_ref" -nt x.
     cc -w -O1 -I. $(pkg-config --cflags fontconfig freetype2 xft) -DVERSION=\"test\" -D_XOPEN_SOURCE=600 "$here/input_ref.c" "$top"/c/*.o $wraps $libs -o "$top/input_ref"
 fi
 
-part "$top/input" "$here/input_test.cbang"
-cp "$here/input_mocks.cbang" "$top/input/changeable/app/clip.cbang"
-python3 "$here/input_cases.py" "$top/input/data/cases" 30000 "$seed"
-"$top/input_ref" "$top/input/data/cases" > "$top/input.c.txt"
-run "$top/input"
-cmp "$top/input.c.txt" "$top/input/data/out"
-echo "keys and mouse, seed $seed: 30000 events the same"
+# Each test by itself, all at the same time.
+input() {
+    part "$top/input$1" "$here/input_test.cbang"
+    d=$top/input$1
+    cp "$here/input_mocks.cbang" "$d/changeable/app/clip.cbang"
+    rm "$d/changeable/app/persist.cbang" "$d/changeable/app/app.cbang"
+    python3 "$here/input_cases.py" "$d/data/cases" 30000 "$1"
+    "$top/input_ref" "$d/data/cases" > "$d/c.txt"
+    run "$d"
+    cmp "$d/c.txt" "$d/data/out"
+    echo "keys and mouse, seed $1: 30000 events the same"
+}
+# A save of the C st, brought back by the C!
+csave() {
+    d=$top/csave$1; rm -rf "$d"
+    mkdir -p "$d/home" "$d/prog"; cp -R "$top/persist/." "$d/prog/"
+    dir=$(HOME=$d/home "$top/persist_ref" "$1" "$d/c.txt")
+    run "$d/prog" --allow files -- c "$dir"
+    cmp "$d/c.txt" "$d/prog/data/out"
+    echo "a save of the C st, seed $1: $(($(wc -l < "$d/c.txt") - 1)) lines the same"
+}
+own() {
+    d=$top/own$1; rm -rf "$d"; mkdir -p "$d"; cp -R "$top/persist/." "$d/"
+    run "$d" -- own "$1" > "$d/said"
+    cat "$d/said"; grep -q 'own save the same' "$d/said"
+}
+
+cc -w -O1 -I. -DVERSION=\"test\" "$here/persist_ref.c" -o "$top/persist_ref"
+jobs=''
+start() { name=$1${2:-}; "$@" > "$top/$name.log" 2>&1 & jobs="$jobs $!:$name"; }
+bad=0
+finish() {
+    for j in $jobs; do
+        if wait "${j%%:*}"; then cat "$top/${j#*:}.log"; else bad=1; echo "FAILED: ${j#*:}"; tail -20 "$top/${j#*:}.log"; fi
+    done
+    jobs=''
+}
+# Compiled once, and again only when the terminal's source has changed.
+persist() {
+    [ "$top/persist/built" -nt "$here/persist_test.cbang" ] && [ -z "$(find "$here/../../changeable" -name '*.cbang' -newer "$top/persist/built")" ] && return
+    rm -rf "$top/persist"
+    sh "$here/../prog.sh" "$top/persist" "$here/persist_test.cbang"
+    "$cbang" build "$top/persist"
+    touch "$top/persist/built"
+}
+start persist; start input "$seed"; start input $((seed + 1000))
+finish
+start csave "$seed"; start csave $((seed * 4)); start own "$seed"; start own $((seed + 1))
+finish
+exit $bad

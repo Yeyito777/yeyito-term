@@ -44,7 +44,7 @@ void args_read() {
 
 bool argis(int i, const byte[] lit) { return try sis(arg_all, try arg_at[i], try arg_len[i], lit); }
 
-int app_say(const byte[] lit) { print(lit); quit(); return 0; }
+void app_say(const byte[] lit) { print(lit); app_state = 2; quit(); }
 
 // The options, as arg.h takes them: letters may stand together, and the value of
 // one that has a value is the rest of the word or the next one.
@@ -178,12 +178,16 @@ void start_program() {
     }
 }
 
+int app_state;                      // 0 a save is being loaded, 1 running, 2 over
+bool app_saved;                     // it came from a save
+
 void app_init() {
     app_mac = try on_mac();
     try args_read();
     opt_cols = DEFAULT_COLS;
     opt_rows = DEFAULT_ROWS;
     try args_parse();
+    if (app_state == 2) { return; }
     win.cursor = CURSOR_SHAPE;
     win.mode = MODE_NUMLOCK | MODE_VISIBLE | MODE_ONSCREEN;
     if (opt_cmd >= 0) {
@@ -195,27 +199,29 @@ void app_init() {
         else { win_namen = try sputs(win_name, 0, "st"); }
         try win_name[win_namen] = 0;
     }
+    try resettitle();
+    mouse_shape(SHAPE_TEXT);
 
     try tnew(try imax(opt_cols, 1), try imax(opt_rows, 1));
-    bool saved = false;
     if (opt_orphan && opt_saven == 0) { opt_saven = try persist_find_orphan(opt_save); }
-    if (opt_saven > 0) { saved = try persist_restore(opt_save, opt_saven); }
+    if (opt_saven > 0) { app_saved = try persist_restore(opt_save, opt_saven); }
+}
 
+// The rest of the start, when the save is loaded.
+void app_start() {
     try xloadcols();
     if (opt_fontn == 0) {
         opt_fontn = try sputs(opt_font, 0, app_mac ? "SFMono-Regular:size=11"
             : "JetBrains Mono:pixelsize=14:antialias=true:autohint=true");
     }
     try xloadfonts(opt_font, opt_fontn, 0.0d);
-    try selinit();
-    try cmdline_init();
-    try smoothscroll_configure(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
     app_w = window_width();
     app_h = window_height();
     app_scale = window_scale();
     try cresize(app_w, app_h);
-    try resettitle();
-    mouse_shape(SHAPE_TEXT);
+    try selinit();
+    try cmdline_init();
+    try smoothscroll_configure(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
     if (window_focused()) { win.mode |= MODE_FOCUSED; }
 
     try persist_init();
@@ -224,7 +230,7 @@ void app_init() {
 
     // A program that was on the other screen starts again by its command. One
     // just started with -e is running already.
-    if (try persist_should_reexecute_altcmd(saved)) {
+    if (try persist_should_reexecute_altcmd(app_saved)) {
         byte cmd[4096];
         int n = try persist_get_altcmd(cmd);
         try ttywrite(cmd, n, 1);
@@ -235,7 +241,7 @@ void app_init() {
         try ttywrite(msg, n, 1);
     }
     app_lastblink = -100000.0d;
-    app_lastsave = try now_ms();
+    app_lastsave = try now_ms() - PERSIST_INTERVAL;     // the first one at once
     app_unsaved = true;
     app_drawing = true;
 }
@@ -249,6 +255,18 @@ void sleep_atmost(double ms) {
 }
 
 void app_tick() {
+    if (app_state == 2) { return; }
+    if (app_state == 0) {
+        if (!try persist_load()) { tick_wait(0); return; }
+        app_state = 1;
+        try app_start();
+    }
+    if (try closing()) {                // the window was closed, or the session ends
+        app_state = 2;
+        try persist_save(true);
+        try ttyhangup();
+        return;
+    }
     int w = window_width();
     int h = window_height();
     bool news = false;
@@ -273,6 +291,8 @@ void app_tick() {
     if (win_urgent && (win.mode & MODE_FOCUSED) != 0) { win_urgent = false; }
     if (try ttyended()) {
         try persist_cleanup();
+        try exit_status(try ttystatus() != 0 ? 1 : 0);
+        app_state = 2;
         quit();
         return;
     }
@@ -338,11 +358,11 @@ void app_tick() {
 
     if (try persist_active() && app_unsaved) {
         double left = PERSIST_INTERVAL - (now - app_lastsave);
-        if (left <= 0.0d) {
-            try persist_save();
+        if (left > 0.0d) { try sleep_atmost(left); }
+        else if (try persist_save(false)) {
             app_lastsave = now;
             app_unsaved = false;
-        } else { try sleep_atmost(left); }
+        } else { app_sleep = 0; }
     }
 
     // draw() is where a new scroll is noticed. While something moves, a frame

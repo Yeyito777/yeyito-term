@@ -1,0 +1,110 @@
+// TEST. arguments: "c DIR": bring back a save of the C st and write down what
+// came. "own SEED": fill the terminal with random output, save now and then,
+// bring the save back, and compare.
+byte t_out[4194304]; int t_outn;
+int t_step; int t_seed; int t_c;
+byte t_dir[4096]; int t_dirn;
+byte t_name[64]; int t_namen;
+int t_hash[40000]; int t_lines; int t_head[7];
+
+int t_rand(int n) {
+    t_seed = t_seed * 1103515245 + 12345;
+    return try ((t_seed >> 8) & 0x3fffff) % n;
+}
+
+int t_line(int line) {
+    int h = -2128831035;
+    for (int x = 0; x < term.col; x++) {
+        Glyph g = try glyphs[line].g[x];
+        h = (h ^ g.u) * 16777619;
+        h = (h ^ g.mode) * 16777619;
+        h = (h ^ g.fg) * 16777619;
+        h = (h ^ g.bg) * 16777619;
+    }
+    return h;
+}
+
+void t_put(int v, const byte[] end) { t_outn = try sputi(t_out, t_outn, v); t_outn = try sputs(t_out, t_outn, end); }
+
+int t_at(int i) {               // the line, from the oldest of the history to the screen's last
+    if (i < term.histn) { return try term.hist[(term.histi - term.histn + 1 + i + HISTSIZE) % HISTSIZE]; }
+    return (term.mode & MODE_ALTSCREEN) != 0 ? try term.alt[i - term.histn] : try term.line[i - term.histn];
+}
+
+void t_report() {
+    byte s[4096];
+    try t_put(term.col, " "); try t_put(term.row, " "); try t_put(term.histn, " "); try t_put(term.c.y, " ");
+    try t_put(ps_ephemeral ? 1 : 0, " "); try t_put(try persist_get_cwd(s), " "); try t_put(try persist_get_altcmd(s), "\n");
+    for (int i = 0; i < term.histn + term.row; i++) { try t_put(try t_line(try t_at(i)), "\n"); }
+    try file_write("out", t_out, t_outn);
+}
+
+void t_type() {                 // some random output
+    byte s[4200];
+    int n = 0;
+    int lines = try t_rand(40);
+    while (n < 3900) {
+        int r = try t_rand(100);
+        if (r < 6) { try s[n] = 27; try s[n + 1] = '['; n = try sputi(s, n + 2, try t_rand(2) * 10 + 30 + try t_rand(8)); n = try sputs(s, n, "m"); }
+        else if (r < 8) { try s[n] = 27; n = try sputs(s, n + 1, "[38;2;"); n = try sputi(s, n, try t_rand(256)); n = try sputs(s, n, ";7;9;1;4m"); }
+        else if (r < 12) { try s[n] = 27; n = try sputs(s, n + 1, "[m"); }
+        else if (r < 18) { n += try utf8encode(0x3000 + try t_rand(0x3000), s, n); }
+        else if (r < 30 && lines > 0) { try s[n] = 13; try s[n + 1] = 10; n += 2; }
+        else { try s[n] = (byte)(32 + try t_rand(95)); n++; }
+    }
+    try ttyparse(s, n);
+}
+
+void init() {
+    byte arg[4096];
+    int n = try arg_read(0, arg);
+    t_c = try sis(arg, 0, n, "c") ? 1 : 0;
+    try tnew(80, 24);
+    fill(arg, 0);
+    n = try arg_read(1, arg);
+    if (t_c != 0) {
+        bool ok = try persist_restore(arg, n);
+        if (!ok) { print("not restored"); quit(); }
+        return;
+    }
+    t_seed = try satoi(arg, 0, n) * 7919 + 1;
+    try persist_init();
+}
+
+void tick() {
+    if (t_c != 0) {
+        if (try persist_load()) { try t_report(); quit(); }
+        return;
+    }
+    t_step++;
+    if (t_step < 200) {
+        for (int i = 0; i < 6; i++) { try t_type(); }
+        if (try t_rand(40) == 0) { try tresize(try t_rand(200) + 1, try t_rand(60) + 1); }
+        if (try t_rand(60) == 0) { try treset(); }
+        if (ps_saving || try t_rand(10) == 0) { try persist_save(false); }
+        return;
+    }
+    if (t_step == 200) { try persist_set_cwd("/a dir", 0, 6); try persist_set_ephemeral(1); try persist_set_altcmd("two\nlines", 0, 9); }
+    if (t_step < 300) { if (try persist_save(false)) { t_step = 300; } return; }
+    if (t_step == 301) {
+        t_lines = term.histn + term.row;
+        for (int i = 0; i < t_lines; i++) { try t_hash[i] = try t_line(try t_at(i)); }
+        t_head[0] = term.col; t_head[1] = term.row; t_head[2] = term.histn; t_head[3] = term.c.y;
+        t_namen = try sput(t_name, 0, ps_name, 0, ps_namen);
+        try persist_set_cwd("", 0, 0); try persist_set_ephemeral(0); try persist_set_altcmd("", 0, 0);
+        term.histn = 0;
+        try treset();
+        try tresize(33, 11);
+        if (!try persist_restore(t_name, t_namen)) { print("own: not restored"); quit(); }
+        return;
+    }
+    if (!try persist_load()) { return; }
+    byte s[64];
+    bool same = t_head[0] == term.col && t_head[1] == term.row && t_head[2] == term.histn && t_head[3] == term.c.y
+        && ps_ephemeral && try persist_get_cwd(s) == 6 && try persist_get_altcmd(s) == 9;
+    int bad = 0;
+    for (int i = 0; i < t_lines; i++) { if (try t_hash[i] != try t_line(try t_at(i))) { bad++; } }
+    if (!same || bad > 0) { print("own save differs: lines", bad, "of", t_lines, same); }
+    else { print("own save the same: lines", t_lines, "columns", term.col); }
+    quit();
+}

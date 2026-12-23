@@ -66,6 +66,7 @@ void tfreeslot(int line) {
 void thistset(int i, int line) {
     try term.hist[i] = line;
     if (line != NOLINE) { try core_histpos[line] = i; }
+    try ps_touched[i >> 10] = true;         // for the next save
 }
 
 int tcol() { return term.col; }
