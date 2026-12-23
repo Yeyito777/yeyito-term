@@ -110,11 +110,14 @@ int keysymof(int k, int typed, int state) {
 
 void settext(int u) { in_textn = try utf8encode(u, in_text, 0); }
 
-// What Control makes of an ASCII character.
-int controlchar(int c) {
+// What Control makes of an ASCII character; plain: the key's without Shift.
+int controlchar(int c, int plain) {
+    if (app_mac) {
+        if ((c >= '@' && c < 127 && c != '`' && c != '~') || c == ' ') { return c & 0x1F; }
+        return c == '-' ? 0x1F : plain > 0 && plain < 128 ? plain : c;
+    }
     if ((c >= '@' && c < 127) || c == ' ') { return c & 0x1F; }
     if (c == '/') { return 0x1F; }
-    if (app_mac) { return c; }
     if (c == '2') { return 0; }
     if (c >= '3' && c <= '7') { return c - '3' + 27; }
     if (c == '8') { return 127; }
@@ -122,8 +125,8 @@ int controlchar(int c) {
 }
 
 // The text of a key, into in_text: what XmbLookupString() gave, and on macOS
-// the event's characters.
-void keytext(int ksym, int typed, int state) {
+// the event's characters. plain: what the key types without modifiers.
+void keytext(int ksym, int plain, int typed, int state) {
     int c = typed;
     switch (ksym) {
         case XK_Return, XK_KP_Enter: c = 13;
@@ -138,7 +141,7 @@ void keytext(int ksym, int typed, int state) {
     in_textn = 0;
     if (c == 0) { return; }
     bool control = (state & ControlMask) != 0 && !(app_mac && (state & Mod1Mask) != 0);
-    if (control && c < 128) { in_text[0] = (byte)try controlchar(c); in_textn = 1; return; }
+    if (control && c < 128) { in_text[0] = (byte)try controlchar(c, plain); in_textn = 1; return; }
     try settext(c);
 }
 
@@ -248,7 +251,7 @@ void kpress(int ksym, int state, bool repeat) {
         try cmdline_handle_key(ksym, state, in_text, in_textn);
         return;
     }
-    if (ksym == XK_Shift_R && (state & ~(LockMask | Mod2Mask)) == 0) {
+    if (ksym == XK_Shift_R && (state & ~(LockMask | Mod2Mask | (app_mac ? ShiftMask : 0))) == 0) {
         try ttysend("^]777;right-shift`");
         return;
     }
@@ -284,6 +287,13 @@ void kpress(int ksym, int state, bool repeat) {
     }
 
     if (app_mac) {
+        // Cocoa leaves this one a /, which a program would take for a search
+        bool slash = ksym == '/' && (state & (ControlMask | ShiftMask | Mod1Mask | Mod4Mask)) == ControlMask;
+        if (slash || ksym == XK_Escape || ksym == XK_Tab) {
+            in_text[0] = (byte)(slash ? 0x1F : ksym == XK_Tab ? 9 : 27);
+            try ttywrite(in_text, 1, 1);
+            return;
+        }
         if (!alt && (state & ControlMask) != 0) {
             int c = ksym >= 'A' && ksym <= 'Z' ? ksym + 32 : ksym;
             if (try scrollkey(c)) { return; }
@@ -294,15 +304,12 @@ void kpress(int ksym, int state, bool repeat) {
         if (try scrollkey(ksym)) { return; }
     }
     if (in_textn == 0) { return; }
-    if ((state & Mod1Mask) != 0 && in_textn == 1) {
+    if ((state & Mod1Mask) != 0 && (in_textn == 1 || app_mac)) {
         if ((win.mode & MODE_8BIT) == 0) {
-            in_text[1] = in_text[0];
+            for (int i = try imin(in_textn, len(in_text) - 1); i > 0; i--) { try in_text[i] = try in_text[i - 1]; }
             in_text[0] = 27;
-            in_textn = 2;
-        } else if (in_text[0] < 127) { try settext(in_text[0] | 0x80); }
-    } else if (app_mac && (state & Mod1Mask) != 0 && (win.mode & MODE_8BIT) == 0) {
-        byte esc[1]; esc[0] = 27;
-        try ttywrite(esc, 1, 1);
+            in_textn++;
+        } else if (in_textn == 1 && in_text[0] < 127) { try settext(in_text[0] | 0x80); }
     }
     try ttywrite(in_text, in_textn, 1);
 }
@@ -322,7 +329,7 @@ void in_keydown(int k, int place, int mods, bool repeat, int plain, int typed) {
     in_eat = 0;
     in_eatall = false;
     if (ksym == 0) { return; }              // it types nothing, or says so by itself (an accent)
-    try keytext(ksym, typed, state);
+    try keytext(ksym, plain, typed, state);
     if (app_mac) {
         bool nav = try tisvimnav();
         bool line = try cmdline_active();
@@ -351,7 +358,7 @@ void in_keyup(int k, int mods, int plain, int typed) {
     // On X11 a key let go has no text, and the name it has without modifiers.
     int ksym = try keysymof(k, c, app_mac ? state : 0);
     in_textn = 0;
-    if (app_mac) { try keytext(ksym, c, state); }
+    if (app_mac) { try keytext(ksym, plain, typed, state); }
     if (ksym != 0) { try krelease(ksym, state); }
 }
 
@@ -509,6 +516,7 @@ void brelease(int button, int state, int px, int py) {
 // Whether anything came of it.
 bool bmotion(int state, int px, int py) {
     if (in_buttons == 0 && !in_motion) { return false; }
+    if (app_mac && in_buttons == 0) { try mousereport(2, 0, state, px, py); return false; }     // Option or not
     if (try appgetsmouse(state)) { try mousereport(2, 0, state, px, py); return false; }
     if (sel.mode == SEL_IDLE || (app_mac && (in_buttons & 1) == 0)) { return false; }
     try mousesel(state, px, py, 0);

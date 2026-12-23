@@ -11,6 +11,7 @@ void init() {
         try saye();
         if (r[0] == 0) { win.w = r[1]; win.h = r[2]; win.tw = r[3]; win.th = r[4]; win.cw = r[5]; win.ch = r[6]; borderpx = r[7]; continue; }
         win.mode = r[1];
+        app_mac = (r[2] & 32) != 0;
         t_alt = r[2] & 1;
         vimnav.mode = (r[2] >> 1) & 1;
         vimnav.forced = (r[2] >> 2) & 1;
@@ -23,7 +24,7 @@ void init() {
         in_x = r[5];
         in_y = r[6];
         switch (r[0]) {
-            case 1: try kpress(r[3], r[4], false);
+            case 1: try kpress(r[3], r[4], app_mac && (r[8] & 1) != 0);
             case 2: try krelease(r[3], r[4]);
             case 3: try bpress(r[3], r[4], r[5], r[6]);
             case 4: try brelease(r[3], r[4], r[5], r[6]);
@@ -37,6 +38,20 @@ void init() {
                 try sayi((win.mode & MODE_FOCUSED) != 0 ? 1 : 0);
                 try saye();
             default:
+        }
+    }
+    // On macOS: what Control makes of these keys, alone and with Shift
+    int keys[] = { 'a','A', 'c','C', '1','!', '2','@', '3','#', '4','$', '5','%', '6','^', '7','&', '8','*', '9','(', '0',')',
+        '=','+', '-','_', ']','}', '[','{', '\\','|', '\'','"', ';',':', ',','<', '/','?', '.','>', ' ',' ', '`','~' };
+    if (app_mac) {
+        for (int i = 0; i < len(keys); i++) {
+            int plain = try keys[i & ~1];
+            int typed = try keys[i];
+            in_textn = 0;
+            try keytext(typed, plain, typed, ControlMask | (i & 1));
+            try say("control");
+            try sayi(in_textn == 1 ? (int)in_text[0] : -1);
+            try saye();
         }
     }
     try file_write("out", out, outn);

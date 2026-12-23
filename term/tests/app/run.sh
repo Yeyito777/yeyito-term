@@ -39,6 +39,19 @@ if [ ! "$top/input_ref" -nt "$here/input_ref.c" ] || [ ! "$top/input_ref" -nt x.
     cc -w -O1 -I. $(pkg-config --cflags fontconfig freetype2 xft) -DVERSION=\"test\" -D_XOPEN_SOURCE=600 "$here/input_ref.c" "$top"/c/*.o $wraps $libs -o "$top/input_ref"
 fi
 
+# The same for macOS: its functions, cut out of backend.m, that need nothing of macOS
+{
+    echo 'typedef unsigned char BOOL;'
+    for f in match kmap kittyModifier decodeUTF8 kittyKeycode kittyWrite handleKeyEvent buttonMask appGetsMouse mouseAction selectionType; do
+        awk -v f="$f(" 'index($0, f) == 1 { print last; on = 1 } on { print } on && /^}/ { exit } { last = $0 }' macos/backend.m
+    done
+    echo 'static void (*mouseReportWrite)(const char *, size_t, int) = ttywrite;'
+    for f in mouseReport reportedModifiers modifierChange; do
+        awk -v f="$f(" 'index($0, f) == 1 { print last; on = 1 } on { print } on && /^}/ { exit } { last = $0 }' macos/backend.m
+    done
+} > "$top/mac_parts.h"
+cc -w -O1 -I. -I"$top" "$here/mac_ref.c" -o "$top/mac_ref"
+
 # Each test by itself, all at the same time.
 input() {
     part "$top/input$1" "$here/input_test.cbang"
@@ -50,6 +63,17 @@ input() {
     run "$d"
     cmp "$d/c.txt" "$d/data/out"
     echo "keys and mouse, seed $1: 30000 events the same"
+}
+mac() {
+    part "$top/mac$1" "$here/input_test.cbang"
+    d=$top/mac$1
+    cp "$here/input_mocks.cbang" "$d/changeable/app/clip.cbang"
+    rm "$d/changeable/app/persist.cbang" "$d/changeable/app/app.cbang"
+    python3 "$here/input_cases.py" "$d/data/cases" 30000 "$1" mac
+    "$top/mac_ref" "$d/data/cases" > "$d/c.txt"
+    run "$d"
+    cmp "$d/c.txt" "$d/data/out"
+    echo "keys and mouse of macOS, seed $1: 30000 events the same"
 }
 clip() {
     d=$top/clip$1
@@ -89,13 +113,13 @@ finish() {
 }
 # Compiled once, and again only when the terminal's source has changed.
 persist() {
-    [ "$top/persist/built" -nt "$here/persist_test.cbang" ] && [ -z "$(find "$here/../../changeable" -name '*.cbang' -newer "$top/persist/built")" ] && return
+    [ "$top/persist/built" -nt "$here/persist_test.cbang" ] && [ "$top/persist/built" -nt "$cbang" ] && [ -z "$(find "$here/../../changeable" -name '*.cbang' -newer "$top/persist/built")" ] && return
     rm -rf "$top/persist"
     sh "$here/../prog.sh" "$top/persist" "$here/persist_test.cbang"
     "$cbang" build "$top/persist"
     touch "$top/persist/built"
 }
-start persist; start input "$seed"; start input $((seed + 1000)); start clip "$seed"
+start persist; start input "$seed"; start input $((seed + 1000)); start clip "$seed"; start mac "$seed"
 finish
 start csave "$seed"; start csave $((seed * 4)); start own "$seed"; start own $((seed + 1))
 finish
