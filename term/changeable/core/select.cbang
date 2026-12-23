@@ -1,18 +1,294 @@
-// CORE. The selection. STUB.
+// CORE. The selection: what the mouse and nav mode mark, its text and its
+// picture. Images take part in it: one that carries text copies as that text.
 
-void selinit() { }
-void selclear() { }
-void selstart(int col, int row, int snap) { }
-void selextend(int col, int row, int type, int done) { }
-bool selected(int x, int y) { return false; }
-bool selectedregion(int x, int y, int width, int height) { return false; }
-bool selection_active() { return false; }
+void selinit() {
+    sel.mode = SEL_IDLE;
+    sel.snap = 0;
+    sel.ob.x = -1;
+}
+
+void selclear() {
+    if (sel.ob.x == -1) { return; }
+    sel.mode = SEL_IDLE;
+    sel.ob.x = -1;
+    try tsetdirt(sel.nb.y, sel.ne.y);
+}
+
+void selstart(int col, int row, int snap) {
+    try selclear();
+    sel.mode = SEL_EMPTY;
+    sel.type = SEL_REGULAR;
+    sel.alt = try tisaltscreen();
+    sel.snap = snap;
+    sel.ob.x = col; sel.oe.x = col;
+    sel.ob.y = row; sel.oe.y = row;
+    try selnormalize();
+    if (sel.snap != 0) { sel.mode = SEL_READY; }
+    try tsetdirt(sel.nb.y, sel.ne.y);
+}
+
+void selextend(int col, int row, int type, int done) {
+    if (sel.mode == SEL_IDLE) { return; }
+    if (done != 0 && sel.mode == SEL_EMPTY) { try selclear(); return; }
+
+    int oldey = sel.oe.y; int oldex = sel.oe.x;
+    int oldsby = sel.nb.y; int oldsey = sel.ne.y; int oldtype = sel.type;
+
+    sel.oe.x = col;
+    sel.oe.y = row;
+    try selnormalize();
+    sel.type = type;
+
+    if (oldey != sel.oe.y || oldex != sel.oe.x || oldtype != sel.type || sel.mode == SEL_EMPTY) {
+        try tsetdirt(try imin(sel.nb.y, oldsby), try imax(sel.ne.y, oldsey));
+    }
+    sel.mode = done != 0 ? SEL_IDLE : SEL_READY;
+}
+
+void selnormalize() {
+    if (sel.type == SEL_REGULAR && sel.ob.y != sel.oe.y) {
+        bool down = sel.ob.y < sel.oe.y;
+        sel.nb.x = down ? sel.ob.x : sel.oe.x;
+        sel.ne.x = down ? sel.oe.x : sel.ob.x;
+    } else {
+        sel.nb.x = try imin(sel.ob.x, sel.oe.x);
+        sel.ne.x = try imax(sel.ob.x, sel.oe.x);
+    }
+    sel.nb.y = try imin(sel.ob.y, sel.oe.y);
+    sel.ne.y = try imax(sel.ob.y, sel.oe.y);
+
+    sel.nb = try selsnap(sel.nb, -1);
+    sel.ne = try selsnap(sel.ne, 1);
+
+    // expand selection over line breaks
+    if (sel.type == SEL_RECTANGULAR) { return; }
+    int i = try tlinelen(sel.nb.y);
+    if (i < sel.nb.x) { sel.nb.x = i; }
+    if (try tlinelen(sel.ne.y) <= sel.ne.x) { sel.ne.x = term.col - 1; }
+}
+
+// Whether a character separates words: config.h's worddelimiters.
+bool isdelim(int u) { return u == ' '; }
+
+// Move an end of the selection to where the word or the line it is in ends.
+Point selsnap(Point p, int direction) {
+    if (sel.snap == SNAP_WORD) {
+        // Snap around if the word wraps around at the end or beginning of a line.
+        Glyph prev = try core_viewcell(p.x, p.y);
+        bool prevdelim = try isdelim(prev.u);
+        while (true) {
+            int newx = p.x + direction;
+            int newy = p.y;
+            if (newx < 0 || newx > term.col - 1) {
+                newy += direction;
+                newx = try ((newx + term.col) % term.col);
+                if (newy < 0 || newy > term.row - 1) { break; }
+                Glyph turn = direction > 0 ? try core_viewcell(p.x, p.y) : try core_viewcell(newx, newy);
+                if ((turn.mode & ATTR_WRAP) == 0) { break; }
+            }
+            if (newx >= try tlinelen(newy)) { break; }
+
+            Glyph g = try core_viewcell(newx, newy);
+            bool delim = try isdelim(g.u);
+            if ((g.mode & ATTR_WDUMMY) == 0 && (delim != prevdelim || (delim && g.u != prev.u))) { break; }
+            p.x = newx;
+            p.y = newy;
+            prev = g;
+            prevdelim = delim;
+        }
+    } else if (sel.snap == SNAP_LINE) {
+        // Snap around if the previous line or the current one has set ATTR_WRAP
+        // at its end. Then the whole next or previous line will be selected.
+        p.x = direction < 0 ? 0 : term.col - 1;
+        if (direction < 0) {
+            while (p.y > 0 && (try core_viewcell(term.col - 1, p.y - 1).mode & ATTR_WRAP) != 0) { p.y--; }
+        } else {
+            while (p.y < term.row - 1 && (try core_viewcell(term.col - 1, p.y).mode & ATTR_WRAP) != 0) { p.y++; }
+        }
+    }
+    return p;
+}
+
+// The selection moves with the text it is on, and ends when that leaves.
+void selscroll(int orig, int n) {
+    if (sel.ob.x == -1 || sel.alt != try tisaltscreen()) { return; }
+    bool first = sel.nb.y >= orig && sel.nb.y <= term.bot;
+    bool last = sel.ne.y >= orig && sel.ne.y <= term.bot;
+    if (first != last) { try selclear(); }
+    else if (first) {
+        sel.ob.y += n;
+        sel.oe.y += n;
+        if (sel.ob.y < term.top || sel.ob.y > term.bot || sel.oe.y < term.top || sel.oe.y > term.bot) { try selclear(); }
+        else { try selnormalize(); }
+    }
+}
+
+bool selection_active() {
+    return sel.mode != SEL_EMPTY && sel.ob.x != -1 && sel.alt == try tisaltscreen();
+}
+
+// Whether the line has something written at column x or after it.
+bool core_writtenfrom(int line, int x) {
+    if (line == NOLINE) { return false; }
+    if ((try glyphs[line].g[term.col - 1].mode & ATTR_WRAP) != 0) { return true; }
+    for (int i = x; i < term.col; i++) { if (try glyphs[line].g[i].u != ' ') { return true; } }
+    return false;
+}
+
+bool selected(int x, int y) {
+    if (sel.mode == SEL_EMPTY || sel.ob.x == -1 || sel.alt != try tisaltscreen()) { return false; }
+    if (y < sel.nb.y || y > sel.ne.y) { return false; }
+    if (sel.type == SEL_RECTANGULAR) { return x >= sel.nb.x && x <= sel.ne.x; }
+    if ((y == sel.nb.y && x < sel.nb.x) || (y == sel.ne.y && x > sel.ne.x)) { return false; }
+
+    // Don't let selection highlight extend into the virtual padding. For vim
+    // nav mode, allow at least column 0 for empty lines (like nvim highlighting
+    // the virtual newline), but don't extend beyond content. Elsewhere there is
+    // one cell more, for the newline.
+    int line = try tlineof(y);
+    if (x > 0) {
+        if (x >= term.col) { return false; }
+        return try core_writtenfrom(line, try tisvimnav() ? x : x - 1);
+    }
+    // A blank row through an image that copies as text has no virtual newline
+    // cell: the image highlights as one unit (see getsel).
+    if (try graphics_placement_count() != 0 && !(try core_writtenfrom(line, 0))
+        && try graphics_row_has_text_object(sel.alt, y)) { return false; }
+    return true;
+}
+
+// Images occupy a rectangle of cells but behave as one atomic object. Unlike
+// selected(), this intentionally does not clip against glyph line length:
+// image-only rows are virtual terminal content and a line-wise selection must
+// be able to touch them even when every underlying glyph is blank.
+bool selectedregion(int x, int y, int width, int height) {
+    if (width <= 0 || height <= 0 || !(try selection_active())) { return false; }
+    int first = try imax(y, sel.nb.y);
+    int last = try imin(y + height - 1, sel.ne.y);
+    if (first > last) { return false; }
+    if (sel.type == SEL_RECTANGULAR) { return x <= sel.ne.x && x + width - 1 >= sel.nb.x; }
+    for (int row = first; row <= last; row++) {
+        int left = row == sel.nb.y ? sel.nb.x : 0;
+        int right = row == sel.ne.y ? sel.ne.x : term.col - 1;
+        if (x <= right && x + width - 1 >= left) { return true; }
+    }
+    return false;
+}
+
+// The selection's text ------------------------------------------------------
 
 // The selection's text, made by getsel(): its length, or -1 with nothing
 // selected. What it was before the call is gone.
 byte seltext[16777216];
-int getsel() { return -1; }
+
+// The images that carry text and that the selection touches: the first
+// core_nselobj of graphics_objects, and which of them were copied.
+bool core_selcopied[1024];
+int core_nselobj;
+
+int core_selobject(int x, int y) {
+    for (int i = 0; i < core_nselobj; i++) {
+        GraphicsTextObject o = try graphics_objects[i];
+        if (y >= o.row && y < o.row + o.rows && x >= o.column && x < o.column + o.columns) { return i; }
+    }
+    return -1;
+}
+
+// Append a text object's text once. Blanks before it on its row are layout
+// (an indent or centring), not content, so they are dropped.
+int core_seltextappend(int at, int rowstart, int object) {
+    try core_selcopied[object] = true;
+    int p = rowstart;
+    while (p < at && try seltext[p] == ' ') { p++; }
+    return try graphics_object_text(try graphics_objects[object].serial, seltext, p == at ? rowstart : at);
+}
+
+int getsel() {
+    if (sel.ob.x == -1) { return -1; }
+
+    // Images that carry selection text are atomic, like one glyph: touching any
+    // of their cells copies their whole text, once, and their cells' own
+    // contents are never copied.
+    core_nselobj = 0;
+    if (try graphics_placement_count() != 0) {
+        int found = try graphics_text_objects(try tisaltscreen());
+        for (int i = 0; i < found; i++) {
+            GraphicsTextObject o = try graphics_objects[i];
+            if (!(try selectedregion(o.column, o.row, o.columns, o.rows))) { continue; }
+            try graphics_objects[core_nselobj] = o;
+            try core_selcopied[core_nselobj] = false;
+            core_nselobj++;
+        }
+    }
+
+    int at = 0;
+    for (int y = sel.nb.y; y <= sel.ne.y; y++) {
+        int line = try tlineof(y);
+        int linelen = try core_linelen(line, term.col);
+        bool objectrow = false;
+        for (int i = 0; i < core_nselobj; i++) {
+            GraphicsTextObject o = try graphics_objects[i];
+            if (y >= o.row && y < o.row + o.rows) { objectrow = true; }
+        }
+        if (line == NOLINE || (linelen == 0 && !objectrow)) { try seltext[at] = '\n'; at++; continue; }
+
+        int firstx = 0; int lastx = term.col - 1;
+        if (sel.type == SEL_RECTANGULAR) { firstx = sel.nb.x; lastx = sel.ne.x; }
+        else {
+            if (sel.nb.y == y) { firstx = sel.nb.x; }
+            if (sel.ne.y == y) { lastx = sel.ne.x; }
+        }
+
+        if (!objectrow) {
+            int last = try imin(lastx, linelen - 1);
+            while (last >= firstx && try glyphs[line].g[last].u == ' ') { last--; }
+            for (int x = firstx; x <= last; x++) {
+                Glyph g = try glyphs[line].g[x];
+                if ((g.mode & ATTR_WDUMMY) == 0) { at += try utf8encode(g.u, seltext, at); }
+            }
+            // Lines are copied with '\n' between them, and pasted with '\r'.
+            bool wraps = last >= 0 && (try glyphs[line].g[last].mode & ATTR_WRAP) != 0;
+            if ((y < sel.ne.y || lastx >= linelen) && (!wraps || sel.type == SEL_RECTANGULAR)) { try seltext[at] = '\n'; at++; }
+            continue;
+        }
+
+        // A row through text objects: objects left of where the selection starts
+        // on this row come first, then the selected cells in order, each object's
+        // text standing in for its cells.
+        int rowstart = at; int textend = at;
+        for (int x = 0; x < firstx; x++) {
+            int object = try core_selobject(x, y);
+            if (object >= 0 && !(try core_selcopied[object])) { at = try core_seltextappend(at, rowstart, object); textend = at; }
+        }
+        int scanend = try imin(lastx, linelen - 1);
+        for (int i = 0; i < core_nselobj; i++) {
+            GraphicsTextObject o = try graphics_objects[i];
+            if (!(try core_selcopied[i]) && y >= o.row && y < o.row + o.rows) {
+                scanend = try imax(scanend, try imin(o.column, term.col - 1));
+            }
+        }
+        for (int x = firstx; x <= scanend; x++) {
+            int object = try core_selobject(x, y);
+            if (object >= 0) {
+                if (!(try core_selcopied[object])) { at = try core_seltextappend(at, rowstart, object); textend = at; }
+                continue;
+            }
+            Glyph g = try glyphs[line].g[x];
+            if ((g.mode & ATTR_WDUMMY) == 0 && x <= lastx) { at += try utf8encode(g.u, seltext, at); }
+        }
+        while (at > textend && try seltext[at - 1] == ' ') { at--; }
+        // A row holding only the rest of an already copied object adds nothing,
+        // not even a line break.
+        if (at == rowstart) { continue; }
+        bool goeson = (try glyphs[line].g[term.col - 1].mode & ATTR_WRAP) != 0;
+        if ((y < sel.ne.y || lastx >= linelen) && (!goeson || sel.type == SEL_RECTANGULAR)) { try seltext[at] = '\n'; at++; }
+    }
+    return at;
+}
 
 // The selection as a PNG if it is an image: its length, or 0. In selpng.
 byte selpng[16777216];
-int getselimage() { return 0; }
+int getselimage() {
+    if (!(try selection_active())) { return 0; }
+    return try graphics_selection_png(try tisaltscreen());
+}

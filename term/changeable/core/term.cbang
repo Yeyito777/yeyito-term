@@ -1,15 +1,72 @@
-// CORE. The screen: what st.c does. STUB: signatures the other parts call.
+// CORE. The screen: cells, lines, the history ring, scrolling and clearing.
+// The first half of st.c. What the program writes is in parse.cbang, the size
+// in resize.cbang, the selection in select.cbang, the pty in tty.cbang.
 
-// Characters: how many columns one takes, as wcwidth() (-1 for control characters).
-int runewidth(int u) { return 1; }
+// Lines ---------------------------------------------------------------------
+// The C's malloc()ed rows are slots 0 to SLOT_COPY - 1 of `glyphs`: the two
+// screens and the history hold them, the rest are on this list.
+int core_free[SLOT_COPY];
+int core_nfree;
+bool core_ready;                    // the list was made
 
-void tnew(int col, int row) { }
-void tresize(int col, int row) { }
-void treset() { }
+// Where in term.hist a slot was put last. It is there still if
+// term.hist[core_histpos[slot]] says so (tlineviewrow).
+int core_histpos[NSLOT];
 
-// Bytes from the program in the terminal. What ends in the middle of a UTF-8
-// character is kept for the next call (ttyparse in the C).
-void ttyparse(const byte[] data, int n) { }
+void core_linesmake() {
+    core_nfree = 0;
+    for (int i = SLOT_COPY - 1; i >= 0; i--) { try core_free[core_nfree] = i; core_nfree++; }
+    core_ready = true;
+}
+
+// Cells x1 to x2 (not included) of a line become g. Eight a step, so that a
+// large terminal's worth of them does not eat the tick's budget.
+void core_fillcells(int line, int x1, int x2, Glyph g) {
+    int x = x1;
+    while (x + 8 <= x2) {
+        try glyphs[line].g[x] = g; try glyphs[line].g[x + 1] = g;
+        try glyphs[line].g[x + 2] = g; try glyphs[line].g[x + 3] = g;
+        try glyphs[line].g[x + 4] = g; try glyphs[line].g[x + 5] = g;
+        try glyphs[line].g[x + 6] = g; try glyphs[line].g[x + 7] = g;
+        x += 8;
+    }
+    while (x < x2) { try glyphs[line].g[x] = g; x++; }
+}
+
+Glyph blankglyph() {
+    Glyph g;
+    g.u = ' '; g.fg = defaultfg; g.bg = defaultbg;
+    return g;
+}
+
+// A new line of `col` blank cells (the C's newlineblank). If ever none is free,
+// the oldest line of the history goes.
+int tnewslot(int col) {
+    if (core_nfree <= 0 && term.histn > 0) {
+        int oldest = try (term.histi - term.histn + 1 + HISTSIZE) % HISTSIZE;
+        int old = try term.hist[oldest];
+        try term.hist[oldest] = NOLINE;
+        term.histn--;
+        term.scr = try imin(term.scr, term.histn);
+        if (old != NOLINE) { try graphics_recycle_line(old); try tfreeslot(old); }
+    }
+    core_nfree--;
+    int line = try core_free[core_nfree];
+    try core_fillcells(line, 0, col, try blankglyph());
+    return line;
+}
+
+void tfreeslot(int line) {
+    if (line == NOLINE) { return; }
+    try core_free[core_nfree] = line;
+    core_nfree++;
+}
+
+// Put a line in the history ring. Whoever writes term.hist has to use this.
+void thistset(int i, int line) {
+    try term.hist[i] = line;
+    if (line != NOLINE) { try core_histpos[line] = i; }
+}
 
 int tcol() { return term.col; }
 int trow() { return term.row; }
@@ -17,24 +74,444 @@ int tisaltscreen() { return (term.mode & MODE_ALTSCREEN) != 0 ? 1 : 0; }
 int tscrolled() { return term.scr; }
 int thistlen() { return term.histn; }
 
-// Lines (slots of `glyphs`). Row y counts from the top of what is shown.
-int tlineof(int y) { return NOLINE; }           // the C's TLINE(y)
-int tviewline(int y) { return NOLINE; }         // the same, also above and below the view; NOLINE where nothing is
-int tlineviewline(int row) { return NOLINE; }
-void tlineviewprepare() { }                     // before many tlineviewrow() calls
-int tlineviewrow(int line, int alt) { return NOROW; }       // which row shows it, NOROW for none
-int tlineviewrowslow(int line, int alt) { return NOROW; }   // needs no tlineviewprepare()
-int tlinelen(int y) { return 0; }
-// The idx-th line of the output while tresize() reflows (for graphics_reflow_line).
-int treflowline(long idx) { return NOLINE; }
+// The line at row y of what is shown; NOLINE outside it.
+int tlineof(int y) {
+    if (y < 0 || y >= term.row) { return NOLINE; }
+    if (y < term.scr) { return try term.hist[(y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE]; }
+    return try term.line[y - term.scr];
+}
 
-void tsetdirt(int top, int bot) { }
-void tsetdirtattr(int attr) { }
-void tfulldirt() { }
-int tattrset(int attr) { return 0; }
+// Any line in the scrolled view coordinates, including rows just outside the
+// viewport that smooth scrolling exposes; NOLINE past either end of the buffer.
+int tviewline(int y) {
+    if ((term.mode & MODE_ALTSCREEN) != 0) { return y >= 0 && y < term.row ? try term.line[y] : NOLINE; }
+    if (y < term.scr - term.histn || y >= term.scr + term.row) { return NOLINE; }
+    if (y < term.scr) { return try term.hist[(y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE]; }
+    return try term.line[y - term.scr];
+}
 
-void kscrollup(int n) { }                       // n < 0: that many pages
-void kscrolldown(int n) { }
+int tlineviewline(int row) { return try tlineof(row); }
 
-void draw() { }                                 // one frame, if anything is to be shown
-void redraw() { }                               // all of it
+// Which row shows a line. Images hang on lines and ask this for every one of
+// them, every frame. The C builds a hash of all lines once a frame; here a
+// line knows its place in the history, and the screen's few rows are noted.
+int core_rowof[NSLOT];
+int core_rowstamp[NSLOT];
+int core_stamp;
+int core_viewalt = -1;
+
+void tlineviewprepare() {
+    core_stamp++;
+    core_viewalt = try tisaltscreen();
+    for (int i = 0; i < term.row; i++) {
+        int line = try term.line[i];
+        if (line == NOLINE) { continue; }
+        try core_rowstamp[line] = core_stamp;
+        try core_rowof[line] = i;
+    }
+}
+
+// The row of a line in the history, NOROW if it is not in it.
+int core_histrow(int line) {
+    int at = try core_histpos[line];
+    if (try term.hist[at] != line) { return NOROW; }
+    int i = (at - (term.histi - term.histn + 1) + 2 * HISTSIZE) % HISTSIZE;
+    return i < term.histn ? i - (term.histn - term.scr) : NOROW;
+}
+
+int tlineviewrow(int line, int alt) {
+    if (line == NOLINE || alt != core_viewalt || alt != try tisaltscreen()) { return NOROW; }
+    if (line >= 0 && line < NSLOT) {
+        if (try core_rowstamp[line] == core_stamp) { return try core_rowof[line] + (alt != 0 ? 0 : term.scr); }
+        int row = alt != 0 ? NOROW : try core_histrow(line);
+        if (row != NOROW) { return row; }
+    }
+    // A line an app-driven glide pushed out, still drawn past the edge.
+    return try smoothscroll_copy_row(line);
+}
+
+int tlineviewrowslow(int line, int alt) {
+    if (line == NOLINE || alt != try tisaltscreen()) { return NOROW; }
+    for (int i = 0; i < term.row; i++) {
+        if (try term.line[i] == line) { return alt != 0 ? i : i + term.scr; }
+    }
+    if (alt != 0 || line < 0 || line >= NSLOT) { return NOROW; }
+    return try core_histrow(line);
+}
+
+// How much of a line is written on: without the blanks at its end, unless it
+// goes on in the next one.
+int core_linelen(int line, int col) {
+    if (line == NOLINE || col <= 0) { return 0; }
+    if ((try glyphs[line].g[col - 1].mode & ATTR_WRAP) != 0) { return col; }
+    int i = col;
+    while (i > 0 && try glyphs[line].g[i - 1].u == ' ') { i--; }
+    return i;
+}
+
+int tlinelen(int y) { return try core_linelen(try tlineof(y), term.col); }
+
+// Rows to draw again --------------------------------------------------------
+
+void tsetdirt(int top, int bot) {
+    int a = try iclamp(top, 0, term.row - 1);
+    int b = try iclamp(bot, 0, term.row - 1);
+    for (int i = a; i <= b; i++) { try term.dirty[i] = true; }
+}
+
+void tfulldirt() { try tsetdirt(0, term.row - 1); }
+
+bool core_lineattr(int line, int attr) {
+    for (int j = 0; j < term.col - 1; j++) {
+        if ((try glyphs[line].g[j].mode & attr) != 0) { return true; }
+    }
+    return false;
+}
+
+int tattrset(int attr) {
+    for (int i = 0; i < term.row - 1; i++) {
+        if (try core_lineattr(try term.line[i], attr)) { return 1; }
+    }
+    return 0;
+}
+
+void tsetdirtattr(int attr) {
+    for (int i = 0; i < term.row - 1; i++) {
+        if (try core_lineattr(try term.line[i], attr)) { try tsetdirt(i, i); }
+    }
+}
+
+// The cursor ----------------------------------------------------------------
+
+TCursor core_saved[2];              // DECSC: one for each screen
+
+void tcursor(bool save) {
+    int alt = try tisaltscreen();
+    if (save) { try core_saved[alt] = term.c; return; }
+    term.c = try core_saved[alt];
+    try tmoveto(term.c.x, term.c.y);
+}
+
+void tmoveto(int x, int y) {
+    int miny = 0; int maxy = term.row - 1;
+    if ((term.c.state & CURSOR_ORIGIN) != 0) { miny = term.top; maxy = term.bot; }
+    term.c.state &= ~CURSOR_WRAPNEXT;
+    term.c.x = try iclamp(x, 0, term.col - 1);
+    term.c.y = try iclamp(y, miny, maxy);
+}
+
+// for absolute user moves, when decom is set
+void tmoveato(int x, int y) {
+    try tmoveto(x, y + ((term.c.state & CURSOR_ORIGIN) != 0 ? term.top : 0));
+}
+
+void tputtab(int n) {
+    int x = term.c.x;
+    int left = n;
+    while (x < term.col && left > 0) {
+        left--;
+        x++;
+        while (x < term.col && !(try term.tabs[x])) { x++; }
+    }
+    while (x > 0 && left < 0) {
+        left++;
+        x--;
+        while (x > 0 && !(try term.tabs[x])) { x--; }
+    }
+    term.c.x = try iclamp(x, 0, term.col - 1);
+}
+
+// Starting and resetting ----------------------------------------------------
+
+void tnew(int col, int row) {
+    Term none;
+    term = none;
+    term.c.attr.fg = defaultfg;
+    term.c.attr.bg = defaultbg;
+    for (int i = 0; i < HISTSIZE; i++) { try term.hist[i] = NOLINE; }
+    try core_linesmake();
+    try selinit();
+    try tresize(col, row);
+    try treset();
+}
+
+void treset() {
+    try graphics_reset();
+    try smoothscroll_decsclm(0);
+    try smoothscroll_app_mode(0);
+    TCursor c;
+    c.attr.fg = defaultfg;
+    c.attr.bg = defaultbg;
+    term.c = c;
+    for (int i = 0; i < term.col; i++) { try term.tabs[i] = i > 0 && i % TABSPACES == 0; }
+    term.top = 0;
+    term.bot = term.row - 1;
+    term.mode = MODE_WRAP | MODE_UTF8;
+    for (int i = 0; i < 4; i++) { try term.trantbl[i] = CS_USA; }
+    term.charset = 0;
+    for (int i = 0; i < 2; i++) {
+        try tmoveto(0, 0);
+        try tcursor(true);
+        try tclearregion(0, 0, term.col - 1, term.row - 1);
+        try tswapscreen();
+    }
+}
+
+void tswapscreen() {
+    for (int i = 0; i < term.row; i++) {
+        int line = try term.line[i];
+        try term.line[i] = try term.alt[i];
+        try term.alt[i] = line;
+    }
+    term.mode ^= MODE_ALTSCREEN;
+    try tfulldirt();
+}
+
+// Scrolling -----------------------------------------------------------------
+
+void kscrolldown(int by) {
+    int n = by < 0 ? term.row + by : by;
+    if (n > term.scr) { n = term.scr; }
+    if (term.scr > 0) {
+        term.scr -= n;
+        try selscroll(0, -n);
+        try tfulldirt();
+    }
+}
+
+void kscrollup(int by) {
+    int n = by < 0 ? term.row + by : by;
+    if (n > term.histn - term.scr) { n = term.histn - term.scr; }
+    if (n > 0) {
+        term.scr += n;
+        try selscroll(0, n);
+        try tfulldirt();
+    }
+}
+
+void tscrolldown(int orig, int by, bool copyhist) {
+    bool hadgraphics = try graphics_placement_count() != 0;
+    int bot = term.bot;
+    int n = try iclamp(by, 0, bot - orig + 1);
+    try smoothscroll_region(term.top, bot, orig, -n);
+
+    if (copyhist) {
+        term.histi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
+        int line = try term.hist[term.histi];
+        if (hadgraphics) { try graphics_recycle_line(line); }
+        if (line == NOLINE) { line = try tnewslot(term.maxcol); }
+        try thistset(term.histi, try term.line[bot]);
+        try term.line[bot] = line;
+        // The valid part of the ring moves back by one, so its oldest row may be
+        // one that never was.
+        if (term.histn > 0) {
+            int oldest = (term.histi - term.histn + 1 + HISTSIZE) % HISTSIZE;
+            if (try term.hist[oldest] == NOLINE) { try thistset(oldest, try tnewslot(term.maxcol)); }
+        }
+    } else if (hadgraphics) {
+        for (int i = bot - n + 1; i <= bot; i++) { try graphics_recycle_line(try term.line[i]); }
+    }
+
+    try tsetdirt(orig, bot - n);
+    try tclearregion(0, bot - n + 1, term.col - 1, bot);
+
+    for (int i = bot; i >= orig + n; i--) {
+        int line = try term.line[i];
+        try term.line[i] = try term.line[i - n];
+        try term.line[i - n] = line;
+    }
+
+    if (term.scr == 0) { try selscroll(orig, n); }
+    if (hadgraphics) { try tfulldirt(); }
+}
+
+void tscrollup(int orig, int by, bool copyhist) {
+    bool hadgraphics = try graphics_placement_count() != 0;
+    int bot = term.bot;
+    int n = try iclamp(by, 0, bot - orig + 1);
+    try smoothscroll_region(term.top, bot, orig, n);
+
+    if (copyhist) {
+        term.histi = (term.histi + 1) % HISTSIZE;
+        int line = try term.hist[term.histi];
+        if (hadgraphics) { try graphics_recycle_line(line); }
+        if (line == NOLINE) { line = try tnewslot(term.maxcol); }
+        try thistset(term.histi, try term.line[orig]);
+        try term.line[orig] = line;
+        if (term.histn < HISTSIZE) { term.histn++; }
+    } else if (hadgraphics) {
+        for (int i = orig; i < orig + n; i++) { try graphics_recycle_line(try term.line[i]); }
+    }
+
+    if (term.scr > 0 && term.scr < HISTSIZE) { term.scr = try imin(term.scr + n, HISTSIZE - 1); }
+
+    try tclearregion(0, orig, term.col - 1, orig + n - 1);
+    try tsetdirt(orig + n, bot);
+
+    if (n == 1) {
+        int line = try term.line[orig];
+        for (int i = orig; i < bot; i++) { try term.line[i] = term.line[i + 1]; }
+        try term.line[bot] = line;
+    } else {
+        for (int i = orig; i <= bot - n; i++) {
+            int line = try term.line[i];
+            try term.line[i] = try term.line[i + n];
+            try term.line[i + n] = line;
+        }
+    }
+
+    if (term.scr == 0) { try selscroll(orig, -n); }
+    if (hadgraphics) { try tfulldirt(); }
+}
+
+void tnewline(bool first_col) {
+    int y = term.c.y;
+    if (y == term.bot) { try tscrollup(term.top, 1, true); }
+    else { y++; }
+    try tmoveto(first_col ? 0 : term.c.x, y);
+}
+
+void tsetscroll(int t, int b) {
+    int top = try iclamp(t, 0, term.row - 1);
+    int bot = try iclamp(b, 0, term.row - 1);
+    term.top = try imin(top, bot);
+    term.bot = try imax(top, bot);
+}
+
+// Cells ---------------------------------------------------------------------
+
+void tclearregion(int xa, int ya, int xb, int yb) {
+    int x1 = try iclamp(try imin(xa, xb), 0, term.maxcol - 1);
+    int x2 = try iclamp(try imax(xa, xb), 0, term.maxcol - 1);
+    int y1 = try iclamp(try imin(ya, yb), 0, term.row - 1);
+    int y2 = try iclamp(try imax(ya, yb), 0, term.row - 1);
+    Glyph g;
+    g.u = ' '; g.fg = term.c.attr.fg; g.bg = term.c.attr.bg;
+    for (int y = y1; y <= y2; y++) {
+        try term.dirty[y] = true;
+        int line = try term.line[y];
+        int x = x1;
+        while (sel.ob.x != -1 && x <= x2) {     // until the selection is touched
+            if (try selected(x, y)) { try selclear(); }
+            try glyphs[line].g[x] = g;
+            x++;
+        }
+        try core_fillcells(line, x, x2 + 1, g);
+    }
+}
+
+void tdeletechar(int by) {
+    int n = try iclamp(by, 0, term.col - term.c.x);
+    int line = try term.line[term.c.y];
+    for (int x = term.c.x; x + n < term.col; x++) { try glyphs[line].g[x] = glyphs[line].g[x + n]; }
+    try tclearregion(term.col - n, term.c.y, term.col - 1, term.c.y);
+}
+
+void tinsertblank(int by) {
+    int n = try iclamp(by, 0, term.col - term.c.x);
+    int line = try term.line[term.c.y];
+    for (int x = term.col - 1; x - n >= term.c.x; x--) { try glyphs[line].g[x] = glyphs[line].g[x - n]; }
+    try tclearregion(term.c.x, term.c.y, term.c.x + n - 1, term.c.y);
+}
+
+void tinsertblankline(int n) {
+    if (term.c.y >= term.top && term.c.y <= term.bot) { try tscrolldown(term.c.y, n, false); }
+}
+
+void tdeleteline(int n) {
+    if (term.c.y >= term.top && term.c.y <= term.bot) { try tscrollup(term.c.y, n, false); }
+}
+
+// Drawing -------------------------------------------------------------------
+
+void drawregion(int x1, int y1, int x2, int y2) {
+    try search_invalidate_cache();
+    for (int y = y1; y < y2; y++) {
+        if (!(try term.dirty[y])) { continue; }
+        try term.dirty[y] = false;
+        try xdrawline(try tlineof(y), x1, y, x2);
+    }
+}
+
+// A cell of what is shown.
+Glyph core_viewcell(int x, int y) {
+    int line = try tlineof(y);
+    if (line == NOLINE || x < 0 || x >= MAXCOL) { return try blankglyph(); }
+    return try glyphs[line].g[x];
+}
+
+void draw() {
+    int cx = term.c.x; int ocx = term.ocx; int ocy = term.ocy;
+
+    try smoothscroll_frame();
+    if (!(try xstartdraw())) { return; }
+
+    // Debug mode: force full redraw so overlays clean up when prompt moves
+    if (debug_mode != 0) { try tfulldirt(); }
+
+    // adjust cursor position
+    term.ocx = try iclamp(term.ocx, 0, term.col - 1);
+    term.ocy = try iclamp(term.ocy, 0, term.row - 1);
+    if (term.ocx > 0 && (try glyphs[try term.line[term.ocy]].g[term.ocx].mode & ATTR_WDUMMY) != 0) { term.ocx--; }
+    if (cx > 0 && (try glyphs[try term.line[term.c.y]].g[cx].mode & ATTR_WDUMMY) != 0) { cx--; }
+
+    try drawregion(0, 0, term.col, term.row);
+    try smoothscroll_drawextra();
+
+    if (try tisvimnav()) {
+        int vy = vimnav.y; int vx = vimnav.x; int voy = vimnav.oy; int vox = vimnav.ox;
+
+        // Clamp cursor to valid content (prompt is at term.scr + term.c.y).
+        // Handles Ctrl+L (clear screen) moving the prompt up.
+        // Skip in forced mode on alt screen - full screen is navigable.
+        if (!(vimnav.forced != 0 && (term.mode & MODE_ALTSCREEN) != 0) && vy > term.scr + term.c.y) {
+            vy = term.scr + term.c.y;
+            vimnav.y = vy;
+            if (term.scr == 0) {
+                vx = term.c.x;
+                vimnav.x = vx;
+                vimnav.savedx = vx;
+                vimnav.last_shell_x = term.c.x;
+            }
+        }
+
+        // Sync cursor with shell only when shell cursor actually moved.
+        // This allows h/l movement while still tracking zsh cursor changes.
+        // zsh already handles the vim cursor offset. Terminal-owned modes have
+        // no shell to follow.
+        bool owned = try vimnav_terminal_owned();
+        if (!owned && term.scr == 0 && vy == term.c.y && term.c.x != vimnav.last_shell_x) {
+            vx = term.c.x;
+            vimnav.x = vx;
+            vimnav.savedx = vx;
+            vimnav.last_shell_x = term.c.x;
+        }
+
+        vx = try iclamp(vx, 0, term.col - 1);
+        vy = try iclamp(vy, 0, term.row - 1);
+        vox = try iclamp(vox, 0, term.col - 1);
+        voy = try iclamp(voy, 0, term.row - 1);
+
+        // Forced nav and Ctrl+V use the same emphatic block cursor.
+        int shape = try xgetcursor();
+        if (owned) { try xsetcursor(2); }
+        try xdrawcursor(vx, vy, try core_viewcell(vx, vy), vox, voy, try core_viewcell(vox, voy));
+        if (owned) { try xsetcursor(shape); }
+
+        vimnav.ox = vimnav.x;
+        vimnav.oy = vimnav.y;
+    } else if (term.scr == 0) {
+        try xdrawcursor(cx, term.c.y, try core_viewcell(cx, term.c.y),
+            term.ocx, term.ocy, try core_viewcell(term.ocx, term.ocy));
+    }
+
+    term.ocx = cx;
+    term.ocy = term.c.y;
+    try xfinishdraw();
+    if (ocx != term.ocx || ocy != term.ocy) { try xximspot(term.ocx, term.ocy); }
+}
+
+void redraw() {
+    try tfulldirt();
+    try draw();
+}

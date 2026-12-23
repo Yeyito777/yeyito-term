@@ -1,0 +1,1038 @@
+// CORE. What the program writes: characters, control codes and escape
+// sequences. The second half of st.c, whose names it keeps.
+//
+// The C complains about sequences it does not know on stderr; this passes over
+// them in silence.
+
+const int CS_GRAPHIC0 = 0;
+const int CS_GRAPHIC1 = 1;
+const int CS_UK = 2;
+const int CS_USA = 3;
+
+// term.esc
+const int ESC_START = 1;
+const int ESC_CSI = 2;
+const int ESC_STR = 4;              // DCS, OSC, PM, APC
+const int ESC_ALTCHARSET = 8;
+const int ESC_STR_END = 16;         // a final string was encountered
+const int ESC_TEST = 32;            // Enter in test mode
+const int ESC_UTF8 = 64;
+const int ESC_STR_IGNORE = 128;     // discard an oversized control string through ST
+
+// ESC '[' [[ [<priv>] <arg> [;]] <mode> [<mode>]]
+const int CSI_BUF = 512;
+const int CSI_ARGS = 16;
+byte core_csi[CSI_BUF];
+int core_csilen;
+int core_csiarg[CSI_ARGS];
+int core_csinarg;
+bool core_csipriv;
+int core_csimode;
+int core_csimode2;
+
+// An APC sequence that begins with G is on its way to gfx/, which takes its
+// payload as it comes. Longer than any picture it could be, it is dropped.
+bool core_apc;
+const int CORE_APC_MAX = 89480538;  // GRAPHICS_APC_MAX of graphics.h
+
+// Whatever goes back to the program: ESC and some text.
+byte core_reply[128];
+int core_nreply;
+byte core_text[1024];               // an argument by itself
+
+void core_replybegin(const byte[] s) { core_reply[0] = 27; core_nreply = try sputs(core_reply, 1, s); }
+void core_replytext(const byte[] s) { core_nreply = try sputs(core_reply, core_nreply, s); }
+void core_replyint(int v) { core_nreply = try sputi(core_reply, core_nreply, v); }
+void core_replysend(int may_echo) { try ttywrite(core_reply, core_nreply, may_echo); }
+
+void core_vtiden() { try core_replybegin("[?1;2c"); try core_replysend(0); }
+
+// The program's output -------------------------------------------------------
+
+// A character of UTF-8 of which only the first bytes have come.
+byte core_part[8];
+int core_npart;
+// How far core_write() is in the bytes it was given. It is moved before
+// anything is done about them, so that none is handled twice whatever fails.
+int core_pos;
+
+// Handle buf[from] up to buf[end], or up to where less than `reserve` of the
+// tick's budget is left; returns where it stopped.
+int core_write(const byte[] buf, int from, int end, int reserve) {
+    int at = from;
+    core_pos = at;
+    while (core_npart > 0 && at < end) {
+        try core_part[core_npart] = buf[at];
+        core_npart++;
+        at++;
+        Utf8 r = try utf8decode(core_part, 0, core_npart);
+        if (r.len == 0) { core_pos = at; continue; }
+        if (r.len < core_npart) { at--; }       // that byte is not part of it
+        core_npart = 0;
+        core_pos = at;
+        try tputc(r.u);
+    }
+    while (at < end && budget_left() >= reserve) {
+        int ch = try buf[at];
+        if (term.esc == 0) {
+            if (ch >= 0x20 && ch < 0x7f) {
+                int next = try core_run(buf, at, end, reserve);
+                if (next > at) { at = next; core_pos = at; continue; }
+            } else if (ch == 27) {
+                if (at + 2 < end && try buf[at + 1] == '[') {
+                    int next = try core_fastcsi(buf, at + 2, end);
+                    if (next > 0) { at = next; core_pos = at; try csihandle(); continue; }
+                }
+            } else if (ch == '\n' && (term.mode & MODE_PRINT) == 0) {
+                at++;
+                core_pos = at;
+                try tnewline((term.mode & MODE_CRLF) != 0);
+                term.lastc = 0;
+                continue;
+            }
+        } else if ((term.esc & ESC_STR) != 0) {
+            int next = try core_strrun(buf, at, end);
+            if (next > at) { at = next; continue; }
+        }
+        int u = ch;
+        int n = 1;
+        if (ch >= 0x80 && (term.mode & MODE_UTF8) != 0) {
+            Utf8 r = try utf8decode(buf, at, end - at);
+            if (r.len == 0) {                   // the rest is still to come
+                while (at < end) { try core_part[core_npart] = buf[at]; core_npart++; at++; }
+                core_pos = at;
+                break;
+            }
+            u = r.u;
+            n = r.len;
+        }
+        at += n;
+        core_pos = at;
+        try tputc(u);
+    }
+    return at;
+}
+
+// A run of printable ASCII, written at the cursor and on over the next lines:
+// what tputc() would do for each, without asking everything again for each.
+// Returns where the run ends, or `from` if it is not that simple.
+int core_run(const byte[] buf, int from, int end, int reserve) {
+    if ((term.mode & (MODE_PRINT | MODE_INSERT)) != 0 || sel.ob.x != -1 || try term.trantbl[term.charset] != CS_USA) { return from; }
+    int at = from;
+    int ch = try buf[at];
+    int col = term.col;
+    while (true) {
+        if ((term.c.state & CURSOR_WRAPNEXT) != 0 && (term.mode & MODE_WRAP) != 0) {
+            try glyphs[term.line[term.c.y]].g[term.c.x].mode |= ATTR_WRAP;
+            try tnewline(true);
+        }
+        int line = try term.line[term.c.y];
+        int x = term.c.x;
+        try term.dirty[term.c.y] = true;
+        Glyph g = term.c.attr;
+        while (true) {
+            int old = try glyphs[line].g[x].mode;
+            if ((old & (ATTR_WIDE | ATTR_WDUMMY)) != 0) { try core_unwide(line, x, old); }
+            g.u = ch;
+            try glyphs[line].g[x] = g;
+            x++;
+            at++;
+            if (x >= col || at >= end) { break; }
+            ch = try buf[at];
+            if (ch < 0x20 || ch > 0x7e) { break; }
+        }
+        term.lastc = g.u;
+        core_pos = at;
+        if (x < col) { term.c.x = x; term.c.state &= ~CURSOR_WRAPNEXT; }
+        else { term.c.x = col - 1; term.c.state |= CURSOR_WRAPNEXT; }
+        if (at >= end || budget_left() < reserve) { return at; }
+        ch = try buf[at];
+        if (ch < 0x20 || ch > 0x7e) { return at; }
+    }
+    return at;
+}
+
+// The cell at x is written over and was half of a wide character: the other
+// half becomes a blank.
+void core_unwide(int line, int x, int mode) {
+    if ((mode & ATTR_WIDE) != 0) {
+        if (x + 1 < term.col) {
+            try glyphs[line].g[x + 1].u = ' ';
+            try glyphs[line].g[x + 1].mode &= ~ATTR_WDUMMY;
+        }
+    } else if ((mode & ATTR_WDUMMY) != 0 && x > 0) {
+        try glyphs[line].g[x - 1].u = ' ';
+        try glyphs[line].g[x - 1].mode &= ~ATTR_WIDE;
+    }
+}
+
+// A whole control sequence of numbers, as nearly all are, into core_csi*.
+// `at` is after "ESC [". Returns where it ends, or 0 if it is of another kind
+// or not all there.
+int core_fastcsi(const byte[] buf, int from, int end) {
+    if ((term.mode & MODE_PRINT) != 0) { return 0; }
+    int at = from;
+    bool priv = false;
+    if (try buf[at] == '?') { priv = true; at++; }
+    int n = 0; int v = 0; int digits = 0;
+    while (at < end) {
+        int ch = try buf[at];
+        at++;
+        if (ch >= '0' && ch <= '9') {
+            v = v * 10 + ch - '0';
+            digits++;
+            if (digits > 9) { return 0; }
+            continue;
+        }
+        if (n == CSI_ARGS || (ch != ';' && (ch < 0x40 || ch > 0x7e))) { return 0; }
+        try core_csiarg[n] = v;
+        n++;
+        if (ch == ';') { v = 0; digits = 0; continue; }
+        for (int i = n; i < CSI_ARGS; i++) { try core_csiarg[i] = 0; }
+        core_csinarg = n;
+        core_csipriv = priv;
+        core_csimode = ch;
+        core_csimode2 = 0;
+        core_csilen = 0;
+        return at;
+    }
+    return 0;
+}
+
+// A run of printable ASCII within a control string: an image's payload is
+// megabytes of it. Returns where the run ends, or `from` if tputc() is to do it.
+int core_strrun(const byte[] buf, int from, int end) {
+    if ((term.mode & MODE_PRINT) != 0) { return from; }
+    int at = from;
+    while (at + 4 <= end) {                     // four bytes at once
+        int v = try get_int(buf, at);
+        if ((((v - 0x20202020) | v | (v + 0x01010101)) & 0x80808080) != 0) { break; }
+        at += 4;
+    }
+    while (at < end && try buf[at] >= 0x20 && try buf[at] < 0x7f) { at++; }
+    if (at - from < 2) { return from; }
+    core_pos = at;
+    if ((term.esc & ESC_STR_IGNORE) == 0) { try core_strput(buf, from, at - from); }
+    return at;
+}
+
+// More of a control string. Only what will be looked at is kept.
+void core_strput(const byte[] buf, int from, int n) {
+    int at = from;
+    int left = n;
+    if (strescseq.len == 0 && strescseq.type == '_' && try buf[at] == 'G') {
+        try graphics_apc_begin();
+        core_apc = true;
+        strescseq.len = 1;
+        at++;
+        left--;
+    }
+    if (strescseq.len + left > (core_apc ? CORE_APC_MAX : STR_BUF_MAX - 1)) {
+        try core_apcdrop();
+        term.esc |= ESC_STR_IGNORE;
+        return;
+    }
+    if (core_apc) {
+        if (left > 0) { try graphics_apc_data(buf, at, left); }
+    } else if (strescseq.type == ']' || strescseq.type == 'k') {
+        for (int i = 0; i < left; i++) { try strbuf[strescseq.len + i] = buf[at + i]; }
+    }
+    strescseq.len += left;
+}
+
+// The string being sent to gfx/ will not be finished.
+void core_apcdrop() {
+    if (core_apc) { core_apc = false; try graphics_apc_abort(); }
+}
+
+// Characters -----------------------------------------------------------------
+
+bool iscontrolc1(int u) { return u >= 0x80 && u <= 0x9f; }
+
+void tputc(int u) {
+    bool control = u < 0x20 || (u >= 0x7f && u <= 0x9f);
+    if ((term.mode & MODE_PRINT) != 0) { try core_print(u); }
+
+    // STR sequence must be checked before anything else because it uses all
+    // following characters until it receives a ESC, a SUB, a ST or any other C1
+    // control character.
+    if ((term.esc & ESC_STR) != 0) {
+        if (u == 7 || u == 24 || u == 26 || u == 27 || try iscontrolc1(u)) {
+            term.esc &= ~(ESC_START | ESC_STR);
+            term.esc |= ESC_STR_END;
+        } else {
+            if ((term.esc & ESC_STR_IGNORE) != 0) { return; }
+            byte one[4];
+            int n = 1;
+            if (u < 127 || (term.mode & MODE_UTF8) == 0) { one[0] = (byte)u; }
+            else { n = try utf8encode(u, one, 0); }
+            try core_strput(one, 0, n);
+            return;
+        }
+    }
+
+    // Actions of control codes must be performed as soon they arrive because
+    // they can be embedded inside a control sequence, and they must not cause
+    // conflicts with sequences.
+    if (control) {
+        // in UTF-8 mode ignore handling C1 control characters
+        if ((term.mode & MODE_UTF8) != 0 && try iscontrolc1(u)) { return; }
+        try tcontrolcode(u);
+        if (term.esc == 0) { term.lastc = 0; }
+        return;
+    }
+    if ((term.esc & ESC_START) != 0) {
+        if (core_apc && !(u == '\\' && (term.esc & (ESC_CSI | ESC_UTF8 | ESC_ALTCHARSET | ESC_TEST)) == 0)) { try core_apcdrop(); }
+        if ((term.esc & ESC_CSI) != 0) {
+            try core_csi[core_csilen] = (byte)u;
+            core_csilen++;
+            if ((u >= 0x40 && u <= 0x7e) || core_csilen >= CSI_BUF - 1) {
+                term.esc = 0;
+                try csiparse();
+                try csihandle();
+            }
+            return;
+        }
+        if ((term.esc & ESC_UTF8) != 0) { try tdefutf8(u & 255); }
+        else if ((term.esc & ESC_ALTCHARSET) != 0) { try tdeftran(u & 255); }
+        else if ((term.esc & ESC_TEST) != 0) { try tdectest(u & 255); }
+        else if (!(try eschandle(u & 255))) { return; }
+        term.esc = 0;
+        return;
+    }
+    try core_putchar(u);
+}
+
+// A character that is shown.
+void core_putchar(int u) {
+    if ((u == 0xfe0e || u == 0xfe0f) && try on_mac()) { try core_presentation(u); return; }
+    int width = u < 127 || (term.mode & MODE_UTF8) == 0 ? 1 : try runewidth(u);
+    if (width < 0) { width = 1; }
+
+    if (sel.ob.x != -1 && try selected(term.c.x, term.c.y)) { try selclear(); }
+
+    if ((term.mode & MODE_WRAP) != 0 && (term.c.state & CURSOR_WRAPNEXT) != 0) {
+        try glyphs[term.line[term.c.y]].g[term.c.x].mode |= ATTR_WRAP;
+        try tnewline(true);
+    }
+
+    if ((term.mode & MODE_INSERT) != 0 && term.c.x + width < term.col) {
+        int line = try term.line[term.c.y];
+        for (int x = term.col - 1; x - width >= term.c.x; x--) { try glyphs[line].g[x] = glyphs[line].g[x - width]; }
+        try glyphs[line].g[term.c.x].mode &= ~ATTR_WIDE;
+    }
+
+    if (term.c.x + width > term.col) {
+        if ((term.mode & MODE_WRAP) != 0) { try tnewline(true); }
+        else { try tmoveto(term.col - width, term.c.y); }
+    }
+
+    int x = term.c.x;
+    try tsetchar(u, x, term.c.y);
+    term.lastc = u;
+
+    if (width == 2) {
+        int line = try term.line[term.c.y];
+        try glyphs[line].g[x].mode |= ATTR_WIDE;
+        if (x + 1 < term.col) {
+            if (try glyphs[line].g[x + 1].mode == ATTR_WIDE && x + 2 < term.col) {
+                try glyphs[line].g[x + 2].u = ' ';
+                try glyphs[line].g[x + 2].mode &= ~ATTR_WDUMMY;
+            }
+            try glyphs[line].g[x + 1].u = 0;
+            try glyphs[line].g[x + 1].mode = ATTR_WDUMMY;
+        }
+    }
+    if (x + width < term.col) { try tmoveto(x + width, term.c.y); }
+    else { term.c.state |= CURSOR_WRAPNEXT; }
+}
+
+// On macOS the selectors after a character say whether it is shown as an emoji,
+// two columns wide, or as text (macos/emoji.c).
+void core_presentation(int u) {
+    int line = try term.line[term.c.y];
+    bool wrapnext = (term.c.state & CURSOR_WRAPNEXT) != 0;
+    int x = wrapnext ? term.c.x : term.c.x - 1;
+    if (x >= 0 && (try glyphs[line].g[x].mode & ATTR_WDUMMY) != 0) { x--; }
+    if (x < 0) { return; }
+    try term.dirty[term.c.y] = true;
+    if (u == 0xfe0e) { try glyphs[line].g[x].mode &= ~ATTR_EMOJI; return; }
+    try glyphs[line].g[x].mode |= ATTR_EMOJI;
+    if (wrapnext || term.c.x != x + 1 || x + 1 >= term.col || (try glyphs[line].g[x].mode & ATTR_WIDE) != 0) { return; }
+    try glyphs[line].g[x].mode |= ATTR_WIDE;
+    try glyphs[line].g[x + 1].u = 0;
+    try glyphs[line].g[x + 1].mode = ATTR_WDUMMY;
+    if (x + 2 < term.col) { try tmoveto(x + 2, term.c.y); }
+    else {
+        term.c.x = x;
+        term.c.state |= CURSOR_WRAPNEXT;
+    }
+}
+
+// The line-drawing characters of the VT100, 0x41 to 0x7e; 0 for the others.
+int core_vt100(int u) {
+    switch (u) {
+        case 'A': return 0x2191;    // ↑
+        case 'B': return 0x2193;    // ↓
+        case 'C': return 0x2192;    // →
+        case 'D': return 0x2190;    // ←
+        case 'E': return 0x2588;    // █
+        case 'F': return 0x259a;    // ▚
+        case 'G': return 0x2603;    // ☃
+        case '_': return ' ';
+        case '`': return 0x25c6;    // ◆
+        case 'a': return 0x2592;    // ▒
+        case 'b': return 0x2409;    // ␉
+        case 'c': return 0x240c;    // ␌
+        case 'd': return 0x240d;    // ␍
+        case 'e': return 0x240a;    // ␊
+        case 'f': return 0xb0;      // °
+        case 'g': return 0xb1;      // ±
+        case 'h': return 0x2424;    // ␤
+        case 'i': return 0x240b;    // ␋
+        case 'j': return 0x2518;    // ┘
+        case 'k': return 0x2510;    // ┐
+        case 'l': return 0x250c;    // ┌
+        case 'm': return 0x2514;    // └
+        case 'n': return 0x253c;    // ┼
+        case 'o': return 0x23ba;    // ⎺
+        case 'p': return 0x23bb;    // ⎻
+        case 'q': return 0x2500;    // ─
+        case 'r': return 0x23bc;    // ⎼
+        case 's': return 0x23bd;    // ⎽
+        case 't': return 0x251c;    // ├
+        case 'u': return 0x2524;    // ┤
+        case 'v': return 0x2534;    // ┴
+        case 'w': return 0x252c;    // ┬
+        case 'x': return 0x2502;    // │
+        case 'y': return 0x2264;    // ≤
+        case 'z': return 0x2265;    // ≥
+        case '{': return 0x3c0;     // π
+        case '|': return 0x2260;    // ≠
+        case '}': return 0xa3;      // £
+        case '~': return 0xb7;      // ·
+        default: return 0;
+    }
+    return 0;
+}
+
+// Put a character with the cursor's attributes in a cell of the screen.
+void tsetchar(int u, int x, int y) {
+    int shown = u;
+    if (try term.trantbl[term.charset] == CS_GRAPHIC0 && u >= 0x41 && u <= 0x7e) {
+        int drawn = try core_vt100(u);
+        if (drawn != 0) { shown = drawn; }
+    }
+    int line = try term.line[y];
+    int old = try glyphs[line].g[x].mode;
+    if ((old & (ATTR_WIDE | ATTR_WDUMMY)) != 0) { try core_unwide(line, x, old); }
+    try term.dirty[y] = true;
+    Glyph g = term.c.attr;
+    g.u = shown;
+    try glyphs[line].g[x] = g;
+}
+
+// Control codes and short sequences ------------------------------------------
+
+void csireset() {
+    core_csilen = 0;
+    core_csinarg = 0;
+    core_csipriv = false;
+    core_csimode = 0;
+    core_csimode2 = 0;
+    fill(core_csiarg, 0);
+}
+
+void tcontrolcode(int ascii) {
+    switch (ascii) {
+        case '\t': try tputtab(1); return;
+        case 8: try tmoveto(term.c.x - 1, term.c.y); return;
+        case 13: try tmoveto(0, term.c.y); return;
+        case 10, 11, 12:                        // LF, VT, FF
+            // go to first col if the mode is set
+            try tnewline((term.mode & MODE_CRLF) != 0);
+            return;
+        case 7:                                 // BEL
+            // backwards compatibility to xterm
+            if ((term.esc & ESC_STR_END) != 0) { try strhandle(); }
+            else { try xbell(); }
+        case 27:
+            try csireset();
+            term.esc &= ~(ESC_CSI | ESC_ALTCHARSET | ESC_TEST);
+            term.esc |= ESC_START;
+            return;
+        case 14, 15:                            // SO, SI: locking shift 1 and 0
+            term.charset = 15 - ascii;
+            return;
+        case 26:                                // SUB
+            try tsetchar('?', term.c.x, term.c.y);
+            try csireset();
+        case 24: try csireset();                // CAN
+        case 5, 0, 17, 19, 127: return;         // ENQ, NUL, XON, XOFF, DEL (IGNORED)
+        case 0x85: try tnewline(true);          // NEL -- Next line, always to the first col
+        case 0x88: try term.tabs[term.c.x] = true;      // HTS -- Horizontal tab stop
+        case 0x9a: try core_vtiden();           // DECID -- Identify Terminal
+        case 0x90: try tstrsequence('P'); return;
+        case 0x9d: try tstrsequence(']'); return;
+        case 0x9e: try tstrsequence('^'); return;
+        case 0x9f: try tstrsequence('_'); return;
+        default:
+    }
+    // only CAN, SUB, \a and C1 chars interrupt a sequence
+    try core_apcdrop();
+    term.esc &= ~(ESC_STR_END | ESC_STR | ESC_STR_IGNORE);
+}
+
+void tstrsequence(int c) {
+    try core_apcdrop();
+    STREscape none;
+    strescseq = none;
+    strescseq.type = c;
+    term.esc &= ~ESC_STR_IGNORE;
+    term.esc |= ESC_STR;
+}
+
+void tdefutf8(int ascii) {
+    if (ascii == 'G') { term.mode |= MODE_UTF8; }
+    else if (ascii == '@') { term.mode &= ~MODE_UTF8; }
+}
+
+void tdeftran(int ascii) {
+    if (ascii == '0') { try term.trantbl[term.icharset] = CS_GRAPHIC0; }
+    else if (ascii == 'B') { try term.trantbl[term.icharset] = CS_USA; }
+}
+
+void tdectest(int c) {
+    if (c != '8') { return; }                   // DEC screen alignment test.
+    for (int x = 0; x < term.col; x++) {
+        for (int y = 0; y < term.row; y++) { try tsetchar('E', x, y); }
+    }
+}
+
+// true when the sequence is finished, false when more characters belong to it
+bool eschandle(int ascii) {
+    switch (ascii) {
+        case '[': term.esc |= ESC_CSI; return false;
+        case '#': term.esc |= ESC_TEST; return false;
+        case '%': term.esc |= ESC_UTF8; return false;
+        case 'P', '_', '^', ']', 'k':           // DCS, APC, PM, OSC, old title set
+            try tstrsequence(ascii);
+            return false;
+        case 'n', 'o':                          // LS2, LS3 -- Locking shift 2 and 3
+            term.charset = 2 + (ascii - 'n');
+        case '(', ')', '*', '+':                // set charset G0 to G3
+            term.icharset = ascii - '(';
+            term.esc |= ESC_ALTCHARSET;
+            return false;
+        case 'D':                               // IND -- Linefeed
+            if (term.c.y == term.bot) { try tscrollup(term.top, 1, true); }
+            else { try tmoveto(term.c.x, term.c.y + 1); }
+        case 'E': try tnewline(true);           // NEL -- Next line
+        case 'H': try term.tabs[term.c.x] = true;       // HTS -- Horizontal tab stop
+        case 'M':                               // RI -- Reverse index
+            if (term.c.y == term.top) { try tscrolldown(term.top, 1, true); }
+            else { try tmoveto(term.c.x, term.c.y - 1); }
+        case 'Z': try core_vtiden();            // DECID -- Identify Terminal
+        case 'c':                               // RIS -- Reset to initial state
+            try treset();
+            try resettitle();
+            try xloadcols();
+            try xresetmode();
+        case '=': try xsetmode(1, MODE_APPKEYPAD);      // DECPAM
+        case '>': try xsetmode(0, MODE_APPKEYPAD);      // DECPNM
+        case '7': try tcursor(true);            // DECSC -- Save Cursor
+        case '8': try tcursor(false);           // DECRC -- Restore Cursor
+        case '\\':                              // ST -- String Terminator
+            if ((term.esc & ESC_STR_END) != 0) { try strhandle(); }
+        default:
+    }
+    return true;
+}
+
+// Control sequences ----------------------------------------------------------
+
+struct Strtol { int v; int end; }
+
+// C's strtol() on core_csi from `at`, which a zero byte ends. Without digits
+// `end` is `at`; a number too large for a long is -1.
+Strtol core_strtol(int from) {
+    Strtol r;
+    r.end = from;
+    int at = from;
+    while (try core_csi[at] == ' ' || (try core_csi[at] >= 9 && try core_csi[at] <= 13)) { at++; }
+    bool minus = try core_csi[at] == '-';
+    if (minus || try core_csi[at] == '+') { at++; }
+    long v = 0L;
+    bool much = false;
+    while (try core_csi[at] >= '0' && try core_csi[at] <= '9') {
+        int d = try core_csi[at] - '0';
+        if (v > (9223372036854775807L - d) / 10L) { much = true; }
+        v = v * 10L + d;
+        at++;
+        r.end = at;
+    }
+    if (minus) { v = -v; }
+    if (much || v == 9223372036854775807L) { v = -1L; }
+    r.v = (int)v;
+    return r;
+}
+
+void csiparse() {
+    int p = 0;
+    int sep = ';';                              // colon or semi-colon, but not both
+    core_csinarg = 0;
+    if (core_csi[0] == '?') { core_csipriv = true; p++; }
+    try core_csi[core_csilen] = 0;
+    while (p < core_csilen) {
+        Strtol n = try core_strtol(p);
+        try core_csiarg[core_csinarg] = n.v;
+        core_csinarg++;
+        p = n.end;
+        int ch = try core_csi[p];
+        if (sep == ';' && ch == ':') { sep = ':'; }     // allow override to colon once
+        if (ch != sep || core_csinarg == CSI_ARGS) { break; }
+        p++;
+    }
+    core_csimode = try core_csi[p];
+    core_csimode2 = p + 1 < core_csilen ? try core_csi[p + 1] : 0;
+}
+
+// The first number, or 1 where it is 0 or not there.
+int core_csi1() { return core_csiarg[0] != 0 ? core_csiarg[0] : 1; }
+
+void csihandle() {
+    int a = core_csiarg[0];
+
+    // Kitty keyboard protocol push/pop. We only need enough of the progressive
+    // enhancement protocol to report key release events to apps that request
+    // them (CSI > flags u / CSI < u).
+    if (core_csilen >= 2 && try core_csi[core_csilen - 1] == 'u') {
+        if (core_csi[0] == '>') {
+            Strtol flags = try core_strtol(1);
+            try xsetmode(flags.v & 2, MODE_KITTYKBD);
+            return;
+        }
+        if (core_csi[0] == '<') { try xsetmode(0, MODE_KITTYKBD); return; }
+    }
+
+    // DECRQM replies for supported DEC private modes.
+    if (core_csipriv && core_csimode == '$' && core_csimode2 == 'p') {
+        int state = 0;
+        switch (a) {
+            case 2032:
+                int app = try smoothscroll_app_state();
+                state = app < 0 ? 4 : app != 0 ? 1 : 2;
+            // 2033: image clip regions for mode 2032 (OSC 2032 ; k). Nothing to
+            // set: permanently set while app-driven smooth scrolling is
+            // available, permanently reset when it is configured off.
+            case 2033: state = try smoothscroll_app_state() < 0 ? 4 : 3;
+            case 2026: state = try xismode(MODE_SYNC) ? 1 : 2;
+            case 5522: state = try xismode(MODE_PASTEEVENT) ? 1 : 2;
+            case 7778: state = try xismode(MODE_MODREPORT) ? 1 : 2;
+            default:
+        }
+        if (state != 0) {
+            try core_replybegin("[?");
+            try core_replyint(a);
+            try core_replytext(";");
+            try core_replyint(state);
+            try core_replytext("$y");
+            try core_replysend(0);
+        }
+        return;
+    }
+
+    int n = try core_csi1();
+    switch (core_csimode) {
+        case '@': try tinsertblank(n);                          // ICH
+        case 'A': try tmoveto(term.c.x, term.c.y - n);          // CUU
+        case 'B', 'e': try tmoveto(term.c.x, term.c.y + n);     // CUD, VPR
+        case 'i':                                               // MC -- Media Copy
+            switch (a) {
+                case 0: try tdump();
+                case 1: try tdumpline(term.c.y);
+                case 2: try tdumpsel();
+                case 4: term.mode &= ~MODE_PRINT;
+                case 5: term.mode |= MODE_PRINT;
+                default:
+            }
+        case 'c': if (a == 0) { try core_vtiden(); }            // DA
+        case 'b':                                               // REP
+            int times = try iclamp(a, 1, 65535);
+            if (term.lastc != 0) {
+                while (times > 0 && budget_left() > 1000000) {
+                    if ((term.mode & MODE_PRINT) != 0) { try core_print(term.lastc); }
+                    try core_putchar(term.lastc);
+                    times--;
+                }
+            }
+        case 'C', 'a': try tmoveto(term.c.x + n, term.c.y);     // CUF, HPR
+        case 'D': try tmoveto(term.c.x - n, term.c.y);          // CUB
+        case 'E': try tmoveto(0, term.c.y + n);                 // CNL
+        case 'F': try tmoveto(0, term.c.y - n);                 // CPL
+        case 'g':                                               // TBC
+            if (a == 0) { try term.tabs[term.c.x] = false; }
+            else if (a == 3) { for (int i = 0; i < term.col; i++) { try term.tabs[i] = false; } }
+        case 'G', '`': try tmoveto(n - 1, term.c.y);            // CHA, HPA
+        case 'H', 'f': try tmoveato((core_csiarg[1] != 0 ? core_csiarg[1] : 1) - 1, n - 1);     // CUP, HVP
+        case 'I': try tputtab(n);                               // CHT
+        case 'J': try core_erase(a);                            // ED
+        case 'K':                                               // EL
+            if (a == 0) { try tclearregion(term.c.x, term.c.y, term.col - 1, term.c.y); }
+            else if (a == 1) { try tclearregion(0, term.c.y, term.c.x, term.c.y); }
+            else if (a == 2) { try tclearregion(0, term.c.y, term.col - 1, term.c.y); }
+        case 'S': if (!core_csipriv) { try tscrollup(term.top, n, false); }     // SU
+        case 'T': try tscrolldown(term.top, n, false);          // SD
+        case 't':                   // XTWINOPS -- report drawable and cell pixel geometry
+            if (!core_csipriv && (a == 14 || a == 16)) {
+                try core_replybegin(a == 14 ? "[4;" : "[6;");
+                try core_replyint(a == 14 ? win.th : win.ch);
+                try core_replytext(";");
+                try core_replyint(a == 14 ? win.tw : win.cw);
+                try core_replytext("t");
+                try core_replysend(0);
+            }
+        case 'L': try tinsertblankline(n);                      // IL
+        case 'l': try tsetmode(false);                          // RM
+        case 'M': try tdeleteline(n);                           // DL
+        case 'X': try tclearregion(term.c.x, term.c.y, term.c.x + n - 1, term.c.y);     // ECH
+        case 'P': try tdeletechar(n);                           // DCH
+        case 'Z': try tputtab(-n);                              // CBT
+        case 'd': try tmoveato(term.c.x, n - 1);                // VPA
+        case 'h': try tsetmode(true);                           // SM
+        case 'm': try tsetattr();                               // SGR
+        case 'n':                                               // DSR
+            if (a == 5) { try core_replybegin("[0n"); try core_replysend(0); }
+            else if (a == 6) {
+                try core_replybegin("[");
+                try core_replyint(term.c.y + 1);
+                try core_replytext(";");
+                try core_replyint(term.c.x + 1);
+                try core_replytext("R");
+                try core_replysend(0);
+            }
+        case 'r':                                               // DECSTBM
+            if (!core_csipriv) {
+                try tsetscroll(n - 1, (core_csiarg[1] != 0 ? core_csiarg[1] : term.row) - 1);
+                try tmoveato(0, 0);
+            }
+        case 's': try tcursor(true);                            // DECSC (ANSI.SYS)
+        case 'u': if (!core_csipriv) { try tcursor(false); }    // DECRC (ANSI.SYS)
+        case ' ': if (core_csimode2 == 'q') { try xsetcursor(a); }      // DECSCUSR
+        default:
+    }
+}
+
+void core_erase(int what) {
+    int x = term.c.x; int y = term.c.y;
+    if (what == 0) {                            // below
+        try tclearregion(x, y, term.col - 1, y);
+        if (y < term.row - 1) { try tclearregion(0, y + 1, term.col - 1, term.row - 1); }
+    } else if (what == 1) {                     // above
+        if (y > 0) { try tclearregion(0, 0, term.col - 1, y - 1); }
+        try tclearregion(0, y, x, y);
+    } else if (what == 2) {                     // all
+        try graphics_clear_buffer(try tisaltscreen());
+        if ((term.mode & MODE_ALTSCREEN) == 0) {
+            // What is on the screen goes into the history, except the last line
+            // written on: that is the prompt, which will be drawn again.
+            int last = term.row - 1;
+            while (last >= 0 && try tlinelen(last) == 0) { last--; }
+            for (int i = 0; i < last; i++) { try tscrollup(0, 1, true); }
+        }
+        try tclearregion(0, 0, term.col - 1, term.row - 1);
+    }
+}
+
+// The colour that follows a 38, 48 or 58 at core_csiarg[at].
+struct DefColor { int color; int at; }
+DefColor tdefcolor(int at) {
+    DefColor d;
+    d.color = -1;
+    d.at = at;
+    int n = core_csinarg;
+    int kind = at + 1 < CSI_ARGS ? try core_csiarg[at + 1] : 0;
+    if (kind == 2 && at + 4 < n) {              // direct color in RGB space
+        int r = try core_csiarg[at + 2]; int g = try core_csiarg[at + 3]; int b = try core_csiarg[at + 4];
+        d.at = at + 4;
+        if (r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255) { d.color = 1 << 24 | r << 16 | g << 8 | b; }
+    } else if (kind == 5 && at + 2 < n) {       // indexed color
+        d.at = at + 2;
+        int i = try core_csiarg[at + 2];
+        if (i >= 0 && i <= 255) { d.color = i; }
+    }
+    return d;
+}
+
+void tsetattr() {
+    for (int i = 0; i < core_csinarg; i++) {
+        int a = try core_csiarg[i];
+        switch (a) {
+            case 0:
+                term.c.attr.mode &= ~255;       // ATTR_BOLD to ATTR_STRUCK
+                term.c.attr.fg = defaultfg;
+                term.c.attr.bg = defaultbg;
+            case 1: term.c.attr.mode |= ATTR_BOLD;
+            case 2: term.c.attr.mode |= ATTR_FAINT;
+            case 3: term.c.attr.mode |= ATTR_ITALIC;
+            case 4: term.c.attr.mode |= ATTR_UNDERLINE;
+            case 5, 6: term.c.attr.mode |= ATTR_BLINK;          // slow, rapid
+            case 7: term.c.attr.mode |= ATTR_REVERSE;
+            case 8: term.c.attr.mode |= ATTR_INVISIBLE;
+            case 9: term.c.attr.mode |= ATTR_STRUCK;
+            case 22: term.c.attr.mode &= ~ATTR_BOLD_FAINT;
+            case 23: term.c.attr.mode &= ~ATTR_ITALIC;
+            case 24: term.c.attr.mode &= ~ATTR_UNDERLINE;
+            case 25: term.c.attr.mode &= ~ATTR_BLINK;
+            case 27: term.c.attr.mode &= ~ATTR_REVERSE;
+            case 28: term.c.attr.mode &= ~ATTR_INVISIBLE;
+            case 29: term.c.attr.mode &= ~ATTR_STRUCK;
+            case 38, 48, 58:
+                // 58 is the underline's colour, which st does not have.
+                DefColor d = try tdefcolor(i);
+                i = d.at;
+                if (d.color >= 0 && a == 38) { term.c.attr.fg = d.color; }
+                if (d.color >= 0 && a == 48) { term.c.attr.bg = d.color; }
+            case 39: term.c.attr.fg = defaultfg;
+            case 49: term.c.attr.bg = defaultbg;
+            default:
+                if (a >= 30 && a <= 37) { term.c.attr.fg = a - 30; }
+                else if (a >= 40 && a <= 47) { term.c.attr.bg = a - 40; }
+                else if (a >= 90 && a <= 97) { term.c.attr.fg = a - 90 + 8; }
+                else if (a >= 100 && a <= 107) { term.c.attr.bg = a - 100 + 8; }
+        }
+    }
+}
+
+void core_termmode(bool set, int bit) {
+    if (set) { term.mode |= bit; } else { term.mode &= ~bit; }
+}
+
+void tsetmode(bool set) {
+    int on = set ? 1 : 0;
+    for (int i = 0; i < core_csinarg; i++) {
+        int a = try core_csiarg[i];
+        if (!core_csipriv) {
+            switch (a) {
+                case 2: try xsetmode(on, MODE_KBDLOCK);
+                case 4: try core_termmode(set, MODE_INSERT);    // IRM
+                case 12: try core_termmode(!set, MODE_ECHO);    // SRM -- Send/Receive
+                case 20: try core_termmode(set, MODE_CRLF);     // LNM -- Linefeed/new line
+                default:
+            }
+            continue;
+        }
+        switch (a) {
+            case 1: try xsetmode(on, MODE_APPCURSOR);           // DECCKM
+            case 5: try xsetmode(on, MODE_REVERSE);             // DECSCNM -- Reverse video
+            case 6:                                             // DECOM -- Origin
+                if (set) { term.c.state |= CURSOR_ORIGIN; } else { term.c.state &= ~CURSOR_ORIGIN; }
+                try tmoveato(0, 0);
+            case 7: try core_termmode(set, MODE_WRAP);          // DECAWM -- Auto wrap
+            case 4: try smoothscroll_decsclm(on);               // DECSCLM -- Smooth scroll (region opt-in)
+            case 2032:                                          // app-driven smooth scrolling
+                try smoothscroll_app_mode(on);
+                try tfulldirt();
+            case 25: try xsetmode(1 - on, MODE_HIDE);           // DECTCEM
+            case 9: try core_mousemode(on, MODE_MOUSEX10, 0);   // X10 mouse compatibility mode
+            case 1000: try core_mousemode(on, MODE_MOUSEBTN, 0);        // report button press
+            case 1002: try core_mousemode(on, MODE_MOUSEMOTION, 0);     // report motion on button press
+            case 1003: try core_mousemode(on, MODE_MOUSEMANY, on);      // enable all mouse motions
+            // 1004, focus events: accepted and not sent, as in the C.
+            case 1006: try xsetmode(on, MODE_MOUSESGR);         // extended reporting mode
+            case 1034: try xsetmode(on, MODE_8BIT);             // 8-bit mode for keyboard input
+            case 1049, 47, 1047:                                // swap screen; 1049 with the cursor
+                if (!ALLOW_ALTSCREEN) { continue; }
+                if (a == 1049) { try tcursor(set); }
+                bool alt = (term.mode & MODE_ALTSCREEN) != 0;
+                // 1049 enters a freshly cleared alternate screen, and leaving it
+                // clears it too: its images go with its text.
+                if (alt || (set && a == 1049)) { try graphics_clear_buffer(1); }
+                if (alt) { try tclearregion(0, 0, term.col - 1, term.row - 1); }
+                if (set != alt) { try tswapscreen(); }
+                if (a == 1049) { try tcursor(set); }
+            case 1048: try tcursor(set);                        // save/restore cursor (like DECSC/DECRC)
+            case 2004: try xsetmode(on, MODE_BRCKTPASTE);       // bracketed paste mode
+            case 2026: try xsetmode(on, MODE_SYNC);             // synchronized output
+            case 5522: try xsetmode(on, MODE_PASTEEVENT);       // DEC private paste-event mode
+            case 7778: try xsetmode(on, MODE_MODREPORT);        // modifier change reports
+            default:
+        }
+    }
+}
+
+void core_mousemode(int on, int bit, int motion) {
+    try xsetpointermotion(motion);
+    try xsetmode(0, MODE_MOUSE);
+    try xsetmode(on, bit);
+}
+
+// Strings --------------------------------------------------------------------
+
+// Cut strbuf at its semicolons. A zero byte ends it, as it does a C string.
+void strparse() {
+    strescseq.narg = 0;
+    if (strescseq.len == 0 || strbuf[0] == 0) { return; }
+    int from = 0;
+    for (int i = 0; i <= strescseq.len; i++) {
+        int c = i < strescseq.len ? try strbuf[i] : 0;
+        if (c != ';' && c != 0) { continue; }
+        try strescseq.args[strescseq.narg] = from;
+        try strescseq.argn[strescseq.narg] = i - from;
+        strescseq.narg++;
+        from = i + 1;
+        if (c == 0 || strescseq.narg == STR_ARG_SIZ) { return; }
+    }
+}
+
+bool strargis(int i, const byte[] text) {
+    if (i >= strescseq.narg) { return false; }
+    return try sis(strbuf, try strescseq.args[i], try strescseq.argn[i], text);
+}
+
+int strargint(int i) { return try satoi(strbuf, try strescseq.args[i], try strescseq.argn[i]); }
+
+// An argument alone in core_text, cut at its size, for those who take a text
+// from its beginning. Returns its length.
+int strargcopy(int i) {
+    int n = try imin(try strescseq.argn[i], len(core_text) - 1);
+    try sput(core_text, 0, strbuf, try strescseq.args[i], n);
+    try core_text[n] = 0;
+    return n;
+}
+
+void osc5522_error() {
+    try core_replybegin("]5522;type=read:status=EPERM");
+    byte st[2];
+    st[0] = 27; st[1] = '\\';
+    try core_replytext(st);
+    try core_replysend(0);
+}
+
+// The answer to a question for a colour: `num` as it was asked, `index` ours.
+void osc_color_response(int num, int index, bool osc4) {
+    int c = try xgetcolor(index);
+    if (c < 0) { return; }
+    try core_replybegin(osc4 ? "]4;" : "]");
+    try core_replyint(num);
+    try core_replytext(";rgb:");
+    for (int i = 0; i < 3; i++) {
+        int v = (c >> (16 - 8 * i)) & 255;
+        for (int k = 0; k < 4; k++) {
+            int d = k % 2 == 0 ? v >> 4 : v & 15;
+            try core_reply[core_nreply] = (byte)(d < 10 ? '0' + d : 'a' + d - 10);
+            core_nreply++;
+        }
+        if (i < 2) { try core_replytext("/"); }
+    }
+    byte bel[1];
+    bel[0] = 7;
+    try core_replytext(bel);
+    try core_replysend(1);
+}
+
+// Set colour j to argument i, by name or as "#rrggbb"; true if it is one.
+bool core_setcolor(int j, int i) {
+    if (try strescseq.argn[i] == 0) { return false; }
+    int n = try strargcopy(i);
+    return try xsetcolorname(j, core_text, n) == 0;
+}
+
+void core_graphics() {
+    core_apc = false;
+    GraphicsCommandResult r = try graphics_apc_end(try term.line[term.c.y], term.c.x, try tisaltscreen(),
+        win.cw, win.ch, term.row, try xgraphicsavailable());
+    if (r.response_len > 0) { try ttywrite(graphics_response, r.response_len, 0); }
+    if (r.move_cursor != 0) {
+        // Kitty placements advance like a cell rectangle: preserve the starting
+        // column while visiting its remaining rows, then leave the cursor right of
+        // the last row (wrapping once when necessary).
+        for (int row = 1; row < r.rows && row <= HISTSIZE; row++) { try tnewline(false); }
+        if (term.c.x + r.columns >= term.col) { try tnewline(true); }
+        else { try tmoveto(term.c.x + r.columns, term.c.y); }
+    }
+    if (r.redraw != 0) { try tfulldirt(); }
+}
+
+void strhandle() {
+    bool ignored = (term.esc & ESC_STR_IGNORE) != 0;
+    term.esc &= ~(ESC_STR_END | ESC_STR | ESC_STR_IGNORE);
+    if (ignored) { return; }
+    if (core_apc) { try core_graphics(); return; }
+    if (strescseq.type != ']' && strescseq.type != 'k') { return; }     // DCS, APC, PM
+    try strparse();
+    int narg = strescseq.narg;
+    int one = strescseq.args[1]; int onelen = strescseq.argn[1];
+    if (strescseq.type == 'k') {                // old title set compatibility
+        try xsettitle(strbuf, strescseq.args[0], narg > 0 ? strescseq.argn[0] : 0);
+        return;
+    }
+
+    int par = narg > 0 ? try strargint(0) : 0;
+    switch (par) {
+        case 0:
+            if (narg > 1) { try xsettitle(strbuf, one, onelen); try xseticontitle(strbuf, one, onelen); }
+        case 1: if (narg > 1) { try xseticontitle(strbuf, one, onelen); }
+        case 2: if (narg > 1) { try xsettitle(strbuf, one, onelen); }
+        case 52:                                // manipulate selection data
+            if (narg > 2 && ALLOW_WINDOWOPS) { try osc52(strbuf, strescseq.args[2], strescseq.argn[2]); }
+        case 5522:                              // Kitty clipboard read request
+            if (narg == 3) { try xclip5522read(); }     // calls osc5522_error() if it is none
+            else { try osc5522_error(); }
+        case 10, 11, 12:                        // foreground, background, cursor
+            int which = par == 10 ? defaultfg : par == 11 ? defaultbg : defaultcs;
+            if (narg < 2) { return; }
+            if (try strargis(1, "?")) { try osc_color_response(par, which, false); }
+            else if (try core_setcolor(which, 1)) { try tfulldirt(); }
+        case 4:                                 // color set
+            if (narg < 3) { return; }
+            int j = try strargint(1);
+            if (try strargis(2, "?")) { try osc_color_response(j, j, true); }
+            else if (try core_setcolor(j, 2)) { try tfulldirt(); }
+        case 104:                               // color reset
+            if (narg <= 1) { try xloadcols(); }
+            else if (try xsetcolorname(try strargint(1), "", 0) == 0) { try tfulldirt(); }
+        case 110, 111, 112:                     // their resets
+            int back = par == 110 ? defaultfg : par == 111 ? defaultbg : defaultcs;
+            if (narg == 1 && try xsetcolorname(back, "", 0) == 0) { try tfulldirt(); }
+        case 777: try core_osc777(narg);
+        case 778:                               // st custom: SSH indicator
+            if (narg >= 3 && try strargis(1, "ssh")) {
+                if (try strargis(2, "exit")) { try sshind_hide(); try xresetmode(); }
+                else { int n = try strargcopy(2); try sshind_show(core_text, n); }
+            }
+        case 2032:                              // app-driven smooth scrolling offsets
+            try smoothscroll_app_osc();
+            try tfulldirt();
+        case 779:                               // st custom: CWD reporting
+            if (narg > 1 && onelen > 0) {
+                try xsetcwd(strbuf, one, onelen);
+                try persist_set_cwd(strbuf, one, onelen);
+            }
+        case 780:                               // st custom: command reporting
+            if (narg > 1 && onelen > 0) { try persist_set_altcmd(strbuf, one, onelen); }
+        default:
+    }
+}
+
+// st custom: vim-mode and cursor notifications from zsh, and what applications
+// ask of the window.
+void core_osc777(int narg) {
+    if (narg < 3) { return; }
+    if (try strargis(1, "vim-mode")) {
+        if (try strargis(2, "enter")) { try vimnav_enter(); }
+        else if (try strargis(2, "exit")) { try vimnav_exit(); }
+    } else if (try strargis(1, "cursor")) {
+        try vimnav_set_zsh_cursor(try strargint(2));
+    } else if (try strargis(1, "visual")) {
+        if (try strargis(2, "end")) { try vimnav_set_zsh_visual(0, 0, 0); }
+        else if (narg >= 5 && try strargis(2, "start")) {
+            try vimnav_set_zsh_visual(1, try strargint(3), try strargis(4, "line") ? 1 : 0);
+        }
+    } else if (try strargis(1, "mouseshape")) {
+        // text: the bar; pointer: the arrow; hand
+        try xsetmousecursor(try strargis(2, "pointer") ? SHAPE_ARROW : try strargis(2, "hand") ? SHAPE_HAND : SHAPE_TEXT);
+    } else if (try strargis(1, "graphics-cells")) {
+        try xsetgraphicsmode(try strargis(2, "enter") ? 1 : 0);
+    }
+}

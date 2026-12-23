@@ -1,16 +1,226 @@
-// CORE. The pty and the program in it. STUB.
+// CORE. The pty and the program in it, and printing.
+
+int core_pty;                       // 0: none yet
+bool core_ptyended;
+
+// What was read and not handled yet: core_in[core_inat..core_inend).
+byte core_in[262144];
+int core_inat;
+int core_inend;
+
+// Of the tick's budget, what handling output leaves for drawing, and how long
+// it goes on in one tick.
+const int CORE_RESERVE = 8000000;
+const int CORE_READ_US = 12000;
+
+// Append "NAME=value" or "NAME" and a zero byte.
+byte core_env[65536];
+int core_nenv;
+void core_putenv(const byte[] name, const byte[] value, int n) {
+    core_nenv = try sputs(core_env, core_nenv, name);
+    core_nenv = try sput(core_env, core_nenv, value, 0, n);
+    try core_env[core_nenv] = 0;
+    core_nenv++;
+}
 
 // Start the shell, or the n bytes of `args`: a program and its arguments with
-// a zero byte between them. env and dir as pty_open() takes them.
-void ttynew(const byte[] args, int n, const byte[] env, int m, const byte[] dir) { }
-int ttyread() { return 0; }                     // read and handle what is there; how many bytes
-void ttywrite(const byte[] s, int n, int may_echo) { }
-void ttyresize(int tw, int th) { }              // the text area's size in pixels
-void ttyhangup() { }
-bool ttyended() { return false; }               // the program is over: the window closes
-int ttypid() { return 0; }
+// a zero byte between them. env (which counts over what is set here) and dir as
+// pty_open() takes them; without a dir, it is the one saved with the session.
+void ttynew(const byte[] args, int n, const byte[] env, int m, const byte[] dir) {
+    core_nenv = 0;
+    try core_putenv("COLUMNS", "", 0);
+    try core_putenv("LINES", "", 0);
+    try core_putenv("TERMCAP", "", 0);
+    try core_putenv("TERM=", "st-256color", 11);
+    core_nenv = try sput(core_env, core_nenv, env, 0, m);
 
-void sendbreak() { }
-void toggleprinter() { }
-void printscreen() { }
-void printsel() { }
+    byte where[4096];
+    if (try slen(dir) > 0) { copy(where, dir); }
+    else { try where[try imin(try persist_get_cwd(where), len(where) - 1)] = 0; }
+
+    // The command of a session that was brought back runs in the user's shell.
+    byte run[32768];
+    int nrun = 0;
+    if (n == 0 && try persist_is_ephemeral()) {
+        byte cmd[16384];
+        int ncmd = try persist_get_altcmd(cmd);
+        byte shell[1024];
+        int nshell = env_read("SHELL", shell);
+        if (ncmd > 0) {
+            if (nshell > 0 && nshell < len(shell)) { nrun = try sput(run, 0, shell, 0, nshell); }
+            else { nrun = try sputs(run, 0, "/bin/sh"); }
+            nrun = try sputs(run, nrun + 1, "-ic");
+            nrun = try sput(run, nrun + 1, cmd, 0, try imin(ncmd, len(cmd)));
+        }
+    }
+    core_ptyended = false;
+    core_inat = 0; core_inend = 0; core_npart = 0;
+    if (nrun > 0) { core_pty = try pty_open(run, nrun, core_env, core_nenv, where, term.col, term.row); }
+    else { core_pty = try pty_open(args, n, core_env, core_nenv, where, term.col, term.row); }
+}
+
+// Read what the program has written and handle it; how many bytes. What a tick
+// has no time for waits for the next (ttywaiting).
+int ttyread() {
+    long start = time_us();
+    int handled = 0;
+    try core_echoflush();
+    while (true) {
+        if (core_inat >= core_inend) {
+            if (core_pty == 0 || core_ptyended) { break; }
+            int n = pty_read(core_pty, core_in) catch -1;
+            if (n < 0) { core_ptyended = true; }
+            if (n <= 0) { break; }
+            core_inat = 0;
+            core_inend = n;
+        }
+        int from = core_inat;
+        core_write(core_in, core_inat, core_inend, CORE_RESERVE) catch (e) {
+            handled += core_pos - core_inat;
+            core_inat = core_pos;
+            fail e;
+        }
+        core_inat = core_pos;
+        handled += core_inat - from;
+        try core_echoflush();
+        if (core_inat < core_inend || time_us() - start > CORE_READ_US) { break; }
+    }
+    return handled;
+}
+
+// Whether there is output that was read and not handled: another ttyread() is
+// due without waiting for anything.
+bool ttywaiting() { return core_inat < core_inend; }
+
+// Bytes as if the program had written them. What ends in the middle of a UTF-8
+// character is kept for the next call.
+void ttyparse(const byte[] data, int n) {
+    try core_write(data, 0, n, 0);
+    try core_echoflush();
+}
+
+// A test hears here what would have gone to the program and to the printer.
+bool core_tapped;
+byte core_tap[4194304];
+int core_ntap;
+byte core_tapprn[4194304];
+int core_ntapprn;
+
+void core_send(const byte[] s, int n) {
+    if (core_tapped) { core_ntap = try sput(core_tap, core_ntap, s, 0, n); }
+    if (core_pty != 0 && n > 0) { pty_write(core_pty, s, n) catch { } }
+}
+
+// Bytes to the program. Never waits: what it does not read is kept, up to 48 MB.
+void ttywrite(const byte[] s, int n, int may_echo) {
+    if (term.scr > 0) { try kscrolldown(term.scr); }
+    if (may_echo != 0 && (term.mode & MODE_ECHO) != 0) { core_necho = try sput(core_echo, core_necho, s, 0, n); }
+    if ((term.mode & MODE_CRLF) == 0) { try core_send(s, n); return; }
+
+    // This is similar to how the kernel handles ONLCR for ttys
+    byte out[4096];
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        int ch = try s[i];
+        try out[k] = (byte)ch;
+        k++;
+        if (ch == 13) { try out[k] = 10; k++; }
+        if (k >= len(out) - 2) { try core_send(out, k); k = 0; }
+    }
+    try core_send(out, k);
+}
+
+// Echo ------------------------------------------------------------------------
+
+// With SRM reset, what is sent is shown as well. ttywrite() is called from
+// within the handling of output too, so it only notes it; it is shown when that
+// is done.
+byte core_echo[65536];
+int core_necho;
+
+void core_echoflush() {
+    if (core_necho == 0) { return; }
+    int n = core_necho;
+    core_necho = 0;
+    int at = 0;
+    while (at < n) {
+        int u = try core_echo[at];
+        int k = 1;
+        if (u >= 0x80 && (term.mode & MODE_UTF8) != 0) {
+            Utf8 r = try utf8decode(core_echo, at, n - at);
+            if (r.len == 0) { return; }
+            u = r.u;
+            k = r.len;
+        }
+        at += k;
+        if (u >= 0x80 && u <= 0x9f) {
+            u &= 0x7f;
+            try tputc('^');
+            try tputc('[');
+        } else if ((u < 32 || u == 127) && u != 10 && u != 13 && u != 9) {
+            u ^= 0x40;
+            try tputc('^');
+        }
+        try tputc(u);
+    }
+}
+
+// The rest --------------------------------------------------------------------
+
+void ttyresize(int tw, int th) {
+    if (core_pty != 0) { pty_resize(core_pty, term.col, term.row, tw, th) catch { } }
+}
+
+// The program is told its terminal is gone.
+void ttyhangup() {
+    if (core_pty != 0) { pty_close(core_pty) catch { } core_pty = 0; }
+}
+
+bool ttyended() { return core_ptyended; }       // the program is over: the window closes
+int ttypid() { return core_pty != 0 ? pty_pid(core_pty) : 0; }
+int ttystatus() { return core_pty != 0 ? pty_status(core_pty) : -1; }
+
+void sendbreak() { }                // a pty has no line to break: in the C this does nothing either
+
+// Printing ----------------------------------------------------------------------
+// What is printed goes to standard output, as in the C without -o. The floor
+// writes it a line at a time, so what does not end in a newline waits.
+
+byte core_prn[4096];
+int core_nprn;
+
+void core_prnbyte(int b) {
+    if (b == 0) { return; }
+    if (core_tapped) { try core_tapprn[core_ntapprn] = (byte)b; core_ntapprn++; return; }
+    if (b != 10) { try core_prn[core_nprn] = (byte)b; core_nprn++; }
+    if (b == 10 || core_nprn == len(core_prn) - 1) {
+        print(core_prn);
+        for (int i = 0; i < core_nprn; i++) { try core_prn[i] = 0; }
+        core_nprn = 0;
+    }
+}
+
+void core_print(int u) {
+    if (u < 127 || (term.mode & MODE_UTF8) == 0) { try core_prnbyte(u & 255); return; }
+    byte one[4];
+    int n = try utf8encode(u, one, 0);
+    for (int i = 0; i < n; i++) { try core_prnbyte(try one[i]); }
+}
+
+void toggleprinter() { term.mode ^= MODE_PRINT; }
+void printscreen() { try tdump(); }
+void printsel() { try tdumpsel(); }
+
+void tdumpsel() {
+    int n = try getsel();
+    for (int i = 0; i < n; i++) { try core_prnbyte(try seltext[i]); }
+}
+
+void tdumpline(int y) {
+    int line = try term.line[y];
+    int n = try imin(try tlinelen(y), term.col);
+    for (int x = 0; x < n; x++) { try core_print(try glyphs[line].g[x].u); }
+    try core_prnbyte(10);
+}
+
+void tdump() { for (int i = 0; i < term.row; i++) { try tdumpline(i); } }

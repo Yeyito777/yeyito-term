@@ -1,0 +1,71 @@
+// CORE. How many columns a character takes: the system's wcwidth(), from which
+// the C st takes it and which programs in the terminal count with. glibc and
+// macOS disagree about some 5,900 characters, so each platform has its own
+// table. Made by term/tests/core/widths.py from the C function's answers
+// (glibc 2.43, macOS 15.6).
+
+const int CORE_WIDTHS = 1;          // raise it when the tables below change
+int core_widthver;                  // the CORE_WIDTHS that core_width was made with, 100 more on macOS
+byte core_width[131072];            // the first two planes; the rest is in runewidth()
+
+// 1 Linux, 2 macOS. A test may set it before anything else.
+int core_platform;
+bool on_mac() {
+    if (core_platform == 0) {
+        byte home[64];
+        env_read("HOME", home);
+        core_platform = gpu_backend() == GPU_METAL || try sbegins(home, 0, 7, "/Users/") ? 2 : 1;
+    }
+    return core_platform == 2;
+}
+
+// Set the characters in `ranges`, "start" or "start,count" in hex, to w.
+void core_widthset(const byte[] ranges, int w) {
+    int from = 0; int v = 0; bool counting = false;
+    for (int i = 0; i <= len(ranges); i++) {
+        int ch = i < len(ranges) ? try ranges[i] : ' ';
+        if (ch == ',') { from = v; v = 0; counting = true; }
+        else if (ch == ' ') {
+            if (!counting) { from = v; v = 1; }
+            for (int k = 0; k < v; k++) { try core_width[from + k] = (byte)w; }
+            v = 0; counting = false;
+        }
+        else { v = v * 16 + (ch >= 'a' ? ch - 'a' + 10 : ch - '0'); }
+    }
+}
+
+void core_widthmake() {
+    bool mac = try on_mac();
+    fill(core_width, 1);
+    if (mac) {
+        try core_widthset("0 300,70 483,7 591,2d 5bf 5c1,2 5c4,2 5c7 600,6 610,b 61c 64b,15 670 6d6,8 6df,6 6e7,2 6ea,4 70f 711 730,1b 7a6,b 7eb,9 7fd 816,4 81b,9 825,3 829,5 859,3 890,2 898,8 8ca,3a 93a,3 93e,12 951,7 962,2 981,3 9bc 9be,7 9c7,2 9cb,3 9d7 9e2,2 9fe a01,3 a3c a3e,5 a47,2 a4b,3 a51 a70,2 a75 a81,3 abc abe,8 ac7,3 acb,3 ae2,2 afa,6 b01,3 b3c b3e,7 b47,2 b4b,3 b55,3 b62,2 b82 bbe,5 bc6,3 bca,4 bd7 c00,5 c3c c3e,7 c46,3 c4a,4 c55,2 c62,2 c81,3 cbc cbe,7 cc6,3 cca,4 cd5,2 ce2,2 cf3 d00,4 d3b,2 d3e,7 d46,3 d4a,4 d57 d62,2 d81,3 dca dcf,6 dd6 dd8,8 df2,2 e31 e34,7 e47,8 eb1 eb4,9 ec8,7 f18,2 f35 f37 f39 f3e,2 f71,14 f86,2 f8d,b f99,24 fc6 102b,14 1056,4 105e,3 1062,3 1067,7 1071,4 1082,c 108f 109a,4 1160,a0 135d,3 1712,4 1732,3 1752,2 1772,2 17b4,20 17dd 180b,5 1885,2 18a9 1920,c 1930,c 1a17,5 1a55,a 1a60,1d 1a7f 1ab0,1f 1b00,5 1b34,11 1b6b,9 1b80,3 1ba1,d 1be6,e 1c24,14 1cd0,3 1cd4,15 1ced 1cf4 1cf7,3 1dc0,40 200b,5 2028,7 2060,5 2066,a 20d0,21 2cef,3 2d7f 2de0,20 302a,4 3099,2 a66f,4 a674,a a69e,2 a6f0,2 a802 a806 a80b a823,5 a82c a880,2 a8b4,12 a8e0,12 a8ff a926,8 a947,d a980,4 a9b3,e a9e5 aa29,e aa43 aa4c,2 aa7b,3 aab0 aab2,3 aab7,2 aabe,2 aac1 aaeb,5 aaf5,2 abe3,8 abec,2 fb1e fe00,10 fe20,10 fff9,3 101fd 102e0 10376,5 10a01,3 10a05,2 10a0c,4 10a38,3 10a3f 10ae5,2 10d24,4 10eab,2 10efd,3 10f46,b 10f82,4 11000,3 11038,f 11070 11073,2 1107f,4 110b0,b 110bd 110c2 110cd 11100,3 11127,e 11145,2 11173 11180,3 111b3,e 111c9,4 111ce,2 1122c,c 1123e 11241 112df,c 11300,4 1133b,2 1133e,7 11347,2 1134b,3 11357 11362,2 11366,7 11370,5 11435,12 1145e 114b0,14 115af,7 115b8,9 115dc,2 11630,11 116ab,d 1171d,f 1182c,f 11930,6 11937,2 1193b,4 11940 11942,2 119d1,7 119da,7 119e4 11a01,a 11a33,7 11a3b,4 11a47 11a51,b 11a8a,10 11c2f,8 11c38,8 11c92,16 11ca9,e 11d31,6 11d3a 11d3c,2 11d3f,7 11d47 11d8a,5 11d90,2 11d93,5 11ef3,4 11f00,2 11f03 11f34,7 11f3e,5 13430,11 13447,f 16af0,5 16b30,7 16f4f 16f51,37 16f8f,4 16fe4 1bc9d,2 1bca0,4 1cf00,2e 1cf30,17 1d165,5 1d16d,16 1d185,7 1d1aa,4 1d242,3 1da00,37 1da3b,32 1da75 1da84 1da9b,5 1daa1,f 1e000,7 1e008,11 1e01b,7 1e023,2 1e026,5 1e08f 1e130,7 1e2ae 1e2ec,4 1e4ec,4 1e8d0,7 1e944,7", 0);
+        try core_widthset("1100,60 231a,2 2329,2 23e9,4 23f0 23f3 25fd,2 2614,2 2648,c 267f 2693 26a1 26aa,2 26bd,2 26c4,2 26ce 26d4 26ea 26f2,2 26f5 26fa 26fd 2705 270a,2 2728 274c 274e 2753,3 2757 2795,3 27b0 27bf 2b1b,2 2b50 2b55 2e80,1a 2e9b,59 2f00,d6 2ff0,c 3000,2a 302e,11 3041,56 309b,65 3105,2b 3131,5e 3190,54 31f0,2f 3220,28 3250,1b70 4e00,568d a490,37 a960,1d ac00,2ba4 f900,16e fa70,6a fe10,a fe30,23 fe54,13 fe68,4 ff01,60 ffe0,7 16fe0,4 16ff0,2 17000,17f8 18800,4d6 18d00,9 1aff0,4 1aff5,7 1affd,2 1b000,123 1b132 1b150,3 1b155 1b164,4 1b170,18c 1f004 1f0cf 1f18e 1f191,a 1f200,3 1f210,2c 1f240,9 1f250,2 1f260,6 1f300,21 1f32d,9 1f337,46 1f37e,16 1f3a0,2b 1f3cf,5 1f3e0,11 1f3f4 1f3f8,47 1f440 1f442,bb 1f4ff,3f 1f54b,4 1f550,18 1f57a 1f595,2 1f5a4 1f5fb,55 1f680,46 1f6cc 1f6d0,3 1f6d5,3 1f6dc,4 1f6eb,2 1f6f4,9 1f7e0,c 1f7f0 1f90c,2f 1f93c,a 1f947,b9 1fa70,d 1fa80,9 1fa90,2e 1fabf,7 1face,e 1fae0,9 1faf0,9", 2);
+    } else {
+        try core_widthset("0 300,70 483,7 591,2d 5bf 5c1,2 5c4,2 5c7 610,b 61c 64b,15 670 6d6,7 6df,6 6e7,2 6ea,4 711 730,1b 7a6,b 7eb,9 7fd 816,4 81b,9 825,3 829,5 859,3 897,9 8ca,18 8e3,20 93a 93c 941,8 94d 951,7 962,2 981 9bc 9c1,4 9cd 9e2,2 9fe a01,2 a3c a41,2 a47,2 a4b,3 a51 a70,2 a75 a81,2 abc ac1,5 ac7,2 acd ae2,2 afa,6 b01 b3c b3f b41,4 b4d b55,2 b62,2 b82 bc0 bcd c00 c04 c3c c3e,3 c46,3 c4a,4 c55,2 c62,2 c81 cbc cbf cc6 ccc,2 ce2,2 d00,2 d3b,2 d41,4 d4d d62,2 d81 dca dd2,3 dd6 e31 e34,7 e47,8 eb1 eb4,9 ec8,7 f18,2 f35 f37 f39 f71,e f80,5 f86,2 f8d,b f99,24 fc6 102d,4 1032,6 1039,2 103d,2 1058,2 105e,3 1071,4 1082 1085,2 108d 109d 1160,a0 135d,3 1712,3 1732,2 1752,2 1772,2 17b4,2 17b7,7 17c6 17c9,b 17dd 180b,5 1885,2 18a9 1920,3 1927,2 1932 1939,3 1a17,2 1a1b 1a56 1a58,7 1a60 1a62 1a65,8 1a73,a 1a7f 1ab0,2e 1ae0,c 1b00,4 1b34 1b36,5 1b3c 1b42 1b6b,9 1b80,2 1ba2,4 1ba8,2 1bab,3 1be6 1be8,2 1bed 1bef,3 1c2c,8 1c36,2 1cd0,3 1cd4,d 1ce2,7 1ced 1cf4 1cf8,2 1dc0,40 200b,5 202a,5 2060,5 2066,a 20d0,21 2cef,3 2d7f 2de0,20 302a,4 3099,2 3164 a66f,4 a674,a a69e,2 a6f0,2 a802 a806 a80b a825,2 a82c a8c4,2 a8e0,12 a8ff a926,8 a947,b a980,3 a9b3 a9b6,4 a9bc,2 a9e5 aa29,6 aa31,2 aa35,2 aa43 aa4c aa7c aab0 aab2,3 aab7,2 aabe,2 aac1 aaec,2 aaf6 abe5 abe8 abed d7b0,17 d7cb,31 fb1e fe00,10 fe20,10 feff ffa0 101fd 102e0 10376,5 10a01,3 10a05,2 10a0c,4 10a38,3 10a3f 10ae5,2 10d24,4 10d69,5 10eab,2 10efa,6 10f46,b 10f82,4 11001 11038,f 11070 11073,2 1107f,3 110b3,4 110b9,2 110c2 11100,3 11127,5 1112d,8 11173 11180,2 111b6,9 111c9,4 111cf 1122f,3 11234 11236,2 1123e 11241 112df 112e3,8 11300,2 1133b,2 11340 11366,7 11370,5 113bb,6 113ce 113d0 113d2 113e1,2 11438,8 11442,3 11446 1145e 114b3,6 114ba 114bf,2 114c2,2 115b2,4 115bc,2 115bf,2 115dc,2 11633,8 1163d 1163f,2 116ab 116ad 116b0,6 116b7 1171d 1171f 11722,4 11727,5 1182f,9 11839,2 1193b,2 1193e 11943 119d4,4 119da,2 119e0 11a01,a 11a33,6 11a3b,4 11a47 11a51,6 11a59,3 11a8a,d 11a98,2 11b60 11b62,3 11b66 11c30,7 11c38,6 11c3f 11c92,16 11caa,7 11cb2,2 11cb5,2 11d31,6 11d3a 11d3c,2 11d3f,7 11d47 11d90,2 11d95 11d97 11ef3,2 11f00,2 11f36,5 11f40 11f42 11f5a 13440 13447,f 1611e,c 1612d,3 16af0,5 16b30,7 16f4f 16f8f,4 16fe4 1bc9d,2 1bca0,4 1cf00,2e 1cf30,17 1d167,3 1d173,10 1d185,7 1d1aa,4 1d242,3 1da00,37 1da3b,32 1da75 1da84 1da9b,5 1daa1,f 1e000,7 1e008,11 1e01b,7 1e023,2 1e026,5 1e08f 1e130,7 1e2ae 1e2ec,4 1e4ec,4 1e5ee,2 1e6e3 1e6e6 1e6ee,2 1e6f5 1e8d0,7 1e944,7", 0);
+        try core_widthset("1100,60 231a,2 2329,2 23e9,4 23f0 23f3 25fd,2 2614,2 2630,8 2648,c 267f 268a,6 2693 26a1 26aa,2 26bd,2 26c4,2 26ce 26d4 26ea 26f2,2 26f5 26fa 26fd 2705 270a,2 2728 274c 274e 2753,3 2757 2795,3 27b0 27bf 2b1b,2 2b50 2b55 2e80,1a 2e9b,59 2f00,d6 2ff0,3a 302e,11 3041,56 309b,65 3105,2b 3131,33 3165,2a 3190,56 31ef,30 3220,726d a490,37 a960,1d ac00,2ba4 f900,16e fa70,6a fe10,a fe30,23 fe54,13 fe68,4 ff01,60 ffe0,7 16fe0,4 16ff0,7 17000,1cd6 18cff,20 18d80,73 1aff0,4 1aff5,7 1affd,2 1b000,123 1b132 1b150,3 1b155 1b164,4 1b170,18c 1d300,57 1d360,17 1f004 1f0cf 1f18e 1f191,a 1f200,3 1f210,2c 1f240,9 1f250,2 1f260,6 1f300,21 1f32d,9 1f337,46 1f37e,16 1f3a0,2b 1f3cf,5 1f3e0,11 1f3f4 1f3f8,47 1f440 1f442,bb 1f4ff,3f 1f54b,4 1f550,18 1f57a 1f595,2 1f5a4 1f5fb,55 1f680,46 1f6cc 1f6d0,3 1f6d5,4 1f6dc,4 1f6eb,2 1f6f4,9 1f7e0,c 1f7f0 1f90c,2f 1f93c,a 1f947,b9 1fa70,d 1fa80,b 1fa8e,39 1fac8 1facd,10 1fadf,c 1faef,a", 2);
+    }
+    core_widthver = CORE_WIDTHS + (mac ? 100 : 0);
+}
+
+// -1 for control characters, 0 for what combines with the character before it.
+// (Where wcwidth() has no answer, for characters nobody has defined, it is 1.)
+int runewidth(int u) {
+    if (u < 127) { return u >= 32 ? 1 : u == 0 ? 0 : -1; }
+    if (u < 160) { return -1; }
+    if (u < 0x20000) {
+        if (core_widthver % 100 != CORE_WIDTHS) { try core_widthmake(); }
+        return try core_width[u];
+    }
+    if (u < 0x40000) {
+        // CJK: only what is assigned is wide.
+        bool wide = u <= 0x2a6df || (u >= 0x2a700 && u <= 0x2b81d) || (u >= 0x2b820 && u <= 0x2cead)
+            || (u >= 0x2ceb0 && u <= 0x2ebe0) || (u >= 0x2ebf0 && u <= 0x2ee5d) || (u >= 0x2f800 && u <= 0x2fa1d)
+            || (u >= 0x30000 && u <= 0x3134a) || (u >= 0x31350 && u <= 0x33479);
+        if (wide && try on_mac()) {
+            wide = !((u >= 0x2b73a && u <= 0x2b73f) || (u >= 0x2cea2 && u <= 0x2cead) || (u >= 0x2ebf0 && u <= 0x2ee5d) || u > 0x323af);
+        }
+        return wide ? 2 : 1;
+    }
+    if (u == 0xe0001 || (u >= 0xe0020 && u <= 0xe007f) || (u >= 0xe0100 && u <= 0xe01ef)) { return 0; }
+    return 1;
+}
