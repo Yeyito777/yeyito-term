@@ -20,7 +20,7 @@ if kind == 'c':
     run = f'exec env DYLD_INSERT_LIBRARIES={D}/drive.dylib DRIVE={F} ST_SMOOTHSCROLL_LOG={D}/c.log ST_FRAME_LOG={D}/c.frames {st} -T scroll-c -g 120x40 -e python3 {here}/screen.py {D}/c.ready'
 else:
     sp.run(f'mkdir -p {term}/data; rm -f {term}/data/smoothscroll.log', shell=True)
-    run = f'exec env ST_SMOOTHSCROLL_LOG=1 {cbang} --bare --many --allow pty,clipboard,files --class st {term} -- -T scroll-cb -g 120x40 -e python3 {here}/screen.py {D}/cb.ready'
+    run = f'exec env ST_SMOOTHSCROLL_LOG=1 {cbang} --bare --hidden --many --allow pty,clipboard,files --class st {term} -- -T scroll-cb -g 120x40 -e python3 {here}/screen.py {D}/cb.ready'
 before = sp.run('aerospace list-workspaces --focused', shell=True, capture_output=True, text=True).stdout
 sp.Popen(['aerospace', 'spawn', '--workspace', 'cbtest', '--', '/bin/sh', '-c', f'echo $$ > {D}/{kind}.pid; {run} > {D}/{kind}.out 2>&1'], start_new_session=True)
 for i in range(400):
@@ -47,7 +47,9 @@ for p in ps: p.wait()
 out = {n: dict(cpu_ms=got[b][0] - got[a][0], wall_ms=got[b][1] - got[a][1], a=a, b=b) for n, (a, b) in parts.items()}
 json.dump(out, open(f'{D}/{kind}.cpu', 'w')); print(json.dumps(out)); print(copies)
 if kind == 'cb':
-    for c in ('perf', 'gpu'): print(sp.run([cbang, c, me], capture_output=True, text=True).stdout)
+    for c in ('perf', 'gpu'):
+        q = sp.run([cbang, c, me], capture_output=True, text=True).stdout; print(q)
+        if 'GPU: 0 frames' in q: print('NOTHING WAS SHOWN: these numbers mean little')
     sp.run([cbang, 'type', me, 'x']); time.sleep(.3); sp.run(f'cp {term}/data/smoothscroll.log {D}/cb.log', shell=True)
 print(sp.run("aerospace list-windows --monitor all --format '%{window-id} %{workspace} %{window-title}' | grep scroll-", shell=True, capture_output=True, text=True).stdout)
 after = sp.run('aerospace list-workspaces --focused', shell=True, capture_output=True, text=True).stdout

@@ -6,7 +6,7 @@
 // how many ms after its refresh the frame was begun. Create the file, scroll,
 // read it, delete it. With ST_SMOOTHSCROLL_LOG set it is begun at the start.
 
-byte ss_logged[262144];         // the lines of this glide, written once it is at rest
+byte ss_logged[262144];         // the lines of this glide, written with its last
 int ss_nlogged;
 bool ss_logging;
 bool ss_logbegun;
@@ -45,7 +45,7 @@ void ss_log(double now, bool moving) {
             at = try ss_putfixed(at, (double)(time_us() - frame_us()) / 1000.0d, 3);
         }
         ss_nlogged = try sputs(ss_logged, at, "\n");
-        return;
+        if (moving) { return; }
     }
     ss_logging = false;
     int n = file_read("smoothscroll.log", ss_logfile) catch 0;
