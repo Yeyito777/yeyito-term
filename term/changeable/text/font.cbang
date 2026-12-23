@@ -191,6 +191,13 @@ GlyphBitmap font_draw(int face, int glyph, int size, bool light) {
 }
 void font_outline(int face, int glyph, int size) {
     ft_np = 0; ft_nc = 0; ft_overlap = false; ft_evenodd = false;
+    if (try font_faces[face].kind == FACE_CFF) {
+        int scale = try ft_divfix(size, try font_faces[face].upem);
+        try cff_glyph(face, glyph, scale, true);
+        glyf_pen.x1 = 0;
+        glyf_pen.x2 = try ft_mulfix((try font_width(face, glyph)).advance, scale);
+        return;
+    }
     if (try font_faces[face].kind != FACE_TRUETYPE) { fail FontError; }
     glyf_face = face;
     glyf_scale = try ft_divfix(size, try font_faces[face].upem);

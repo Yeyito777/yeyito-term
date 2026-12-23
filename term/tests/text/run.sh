@@ -11,6 +11,7 @@ job() { # LOOK FONT INDEX SIZES...
     [ -f "$font" ] || { echo "not here: $font"; return 0; }
     for px in "$@"; do echo "$font $index $((px * 64)) $look 0 100000" >> "$out/jobs.txt"; done
 }
+part() { [ -f "$2" ] || { echo "not here: $2"; return 0; }; echo "$2 $3 $(($4 * 64)) $1 $5 $6" >> "$out/jobs.txt"; } # LOOK FONT INDEX SIZE FROM TO
 . "$here/jobs.sh"
 "$out/ref" "$out/jobs.txt" > "$out/ref.txt"
 sh "$here/../prog.sh" "$out/prog" "$here/main.cbang" "$out/jobs.txt"

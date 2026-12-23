@@ -1,0 +1,459 @@
+// TEXT. Fonts whose outlines are PostScript charstrings (the CFF table): Noto
+// Sans CJK and, on macOS, SF Mono. Reads the table and runs the charstrings;
+// cffhint.cbang moves their points to pixels as FreeType's Adobe engine does.
+
+// A list of byte strings, as CFF stores them.
+struct CffIndex { int count; int size; int offsets; int data; int end; }
+struct CffFont {
+    int face; int file;
+    CffIndex glyphs; CffIndex globals;
+    int select;                         // which part a glyph is of; 0: there is one part
+    int first; int parts;               // its rows in cff_parts
+}
+struct CffPart {
+    CffIndex locals;
+    double upem;                        // 0: the font's
+    int blue_n; int other_n; int family_n; int family_other_n;
+    int blue[14]; int other[10]; int family[14]; int family_other[10];
+    int blue_scale; int blue_shift; int blue_fuzz;
+    int language;
+}
+CffFont cff_fonts[*];
+CffPart cff_parts[*];
+
+CffIndex cff_index(int file, int at) {
+    CffIndex x;
+    x.count = try font_u16(file, at);
+    if (x.count == 0) { x.end = at + 2; return x; }
+    x.size = try font_u8(file, at + 2);
+    if (x.size < 1 || x.size > 4) { fail FontError; }
+    x.offsets = at + 3;
+    x.data = x.offsets + (x.count + 1) * x.size - 1;
+    x.end = x.data + try cff_offset(file, x, x.count);
+    return x;
+}
+int cff_offset(int file, CffIndex x, int i) {
+    int v = 0;
+    int at = x.offsets + i * x.size;
+    for (int k = 0; k < x.size; k++) { v = (v << 8) | try font_u8(file, at + k); }
+    return v;
+}
+
+// A number of a dictionary, as FreeType keeps it: digits and a power of ten,
+// or a 16.16 value.
+struct CffNumber { long digits; int power; int length; bool minus; bool whole; int value; }
+CffNumber cff_args[64]; int cff_arg_n; int cff_at;
+CffNumber cff_real(int file) {
+    CffNumber r;
+    bool high = true; bool point = false; int mode = 0; int exponent = 0; int unit = 1;
+    for (int guard = 0; guard < 200; guard++) {
+        int b = try font_u8(file, cff_at);
+        int nib = high ? b >> 4 : b & 15;
+        high = !high;
+        if (high) { cff_at++; }
+        if (nib == 15) { if (!high) { cff_at++; } break; }
+        if (nib == 14) { r.minus = true; continue; }
+        if (nib == 10) { point = true; continue; }
+        if (nib == 11 || nib == 12) { mode = 1; if (nib == 12) { unit = -1; } continue; }
+        if (nib > 9) { continue; }
+        if (mode == 1) { if (exponent < 1000) { exponent = exponent * 10 + nib; } continue; }
+        if (!point) {
+            if (r.digits >= 214748364L) { r.power++; }
+            else if (nib != 0 || r.digits != 0L) { r.digits = r.digits * 10L + (long)nib; r.length++; }
+        }
+        else if (nib == 0 && r.digits == 0L) { r.power--; }
+        else if (r.digits < 214748364L && r.whole == false && r.value < 9) { r.value++; r.digits = r.digits * 10L + (long)nib; }
+    }
+    // value held how many digits came after the point
+    r.power += exponent * unit - r.value;
+    r.value = 0;
+    return r;
+}
+// The number times 10^power as 16.16.
+int cff_fixed(CffNumber v, int power) {
+    if (v.whole) {
+        long w = (long)v.value;
+        for (int i = 0; i < power; i++) { w *= 10L; }
+        return w > 32767L ? 0x7FFFFFFF : w < -32767L ? -0x7FFFFFFF : (int)(w * 65536L);
+    }
+    long n = v.digits;
+    if (n == 0L) { return 0; }
+    int fraction = -(v.power + power);
+    long result = 0L;
+    if (fraction > 0) {
+        while (fraction > 9) { n /= 10L; fraction--; }
+        long by = 1L;
+        for (int i = 0; i < fraction; i++) { by *= 10L; }
+        if (try n / by > 32767L) { result = 0x7FFFFFFFL; } else { result = try ((n << 16) + (by >> 1)) / by; }
+    } else {
+        for (int i = 0; i < -fraction && n < 100000L; i++) { n *= 10L; }
+        result = n > 32767L ? 0x7FFFFFFFL : n << 16;
+    }
+    return v.minus ? -(int)result : (int)result;
+}
+int cff_whole(CffNumber v) { return v.whole ? v.value : try cff_fixed(v, 0) >> 16; }
+double cff_double(CffNumber v) {
+    if (v.whole) { return (double)v.value; }
+    double d = (double)v.digits;
+    for (int i = v.power; i < 0; i++) { d /= 10.0d; }
+    for (int i = v.power; i > 0; i--) { d *= 10.0d; }
+    return v.minus ? -d : d;
+}
+
+// The next operator of a dictionary (1200 + the second byte for the long
+// ones), its numbers in cff_args; -1 at the end.
+int cff_next(int file, int end) {
+    cff_arg_n = 0;
+    while (cff_at < end) {
+        int b = try font_u8(file, cff_at);
+        cff_at++;
+        if (b == 12) { cff_at++; return 1200 + try font_u8(file, cff_at - 1); }
+        if (b <= 21) { return b; }
+        CffNumber v;
+        v.whole = true;
+        if (b == 28) { v.value = try font_s16(file, cff_at); cff_at += 2; }
+        else if (b == 29) { v.value = try font_u32(file, cff_at); cff_at += 4; }
+        else if (b == 30) { v = try cff_real(file); }
+        else if (b >= 32 && b <= 246) { v.value = b - 139; }
+        else if (b >= 247 && b <= 250) { v.value = (b - 247) * 256 + try font_u8(file, cff_at) + 108; cff_at++; }
+        else if (b >= 251 && b <= 254) { v.value = -(b - 251) * 256 - try font_u8(file, cff_at) - 108; cff_at++; }
+        else { continue; }
+        if (cff_arg_n >= 64) { fail FontError; }
+        try cff_args[cff_arg_n] = v;
+        cff_arg_n++;
+    }
+    return -1;
+}
+// Numbers each told by how far it is from the one before.
+int cff_deltas(int[] dst) {
+    int n = try imin(cff_arg_n, len(dst));
+    int v = 0;
+    for (int i = 0; i < n; i++) { v += try cff_fixed(try cff_args[i], 0); try dst[i] = v; }
+    return n;
+}
+// What a font matrix makes of the em.
+double cff_upem() {
+    if (cff_arg_n < 6) { return 0.0d; }
+    double a = try cff_double(cff_args[3]);
+    return a > 0.0d ? 1.0d / a : 0.0d;
+}
+
+CffPart cff_part(int file, int at, int size) {
+    CffPart p;
+    p.blue_scale = 2596864; p.blue_shift = 7; p.blue_fuzz = 1;
+    if (at == 0 || size == 0) { return p; }
+    cff_at = at;
+    int subrs = 0;
+    while (true) {
+        int op = try cff_next(file, at + size);
+        if (op < 0) { break; }
+        switch (op) {
+            case 6: p.blue_n = try cff_deltas(p.blue) & ~1;
+            case 7: p.other_n = try cff_deltas(p.other) & ~1;
+            case 8: p.family_n = try cff_deltas(p.family) & ~1;
+            case 9: p.family_other_n = try cff_deltas(p.family_other) & ~1;
+            case 1209: if (cff_arg_n > 0) { p.blue_scale = try cff_fixed(cff_args[0], 3); }
+            case 1210: if (cff_arg_n > 0) { p.blue_shift = try cff_whole(cff_args[0]); }
+            case 1211: if (cff_arg_n > 0) { p.blue_fuzz = try cff_whole(cff_args[0]); }
+            case 1217: if (cff_arg_n > 0) { p.language = try cff_whole(cff_args[0]); }
+            case 19: if (cff_arg_n > 0) { subrs = try cff_whole(cff_args[0]); }
+            default: { }
+        }
+    }
+    if (p.blue_shift > 1000 || p.blue_shift < 0) { p.blue_shift = 7; }
+    if (p.blue_fuzz > 1000 || p.blue_fuzz < 0) { p.blue_fuzz = 1; }
+    if (subrs != 0) { p.locals = try cff_index(file, at + subrs); }
+    return p;
+}
+
+// The table of a face, read once.
+int cff_font(int face) {
+    for (int i = 0; i < len(cff_fonts); i++) { if (try cff_fonts[i].face == face) { return i; } }
+    CffFont f;
+    f.face = face;
+    f.file = try font_faces[face].file;
+    int base = try font_faces[face].cff.at;
+    CffIndex names = try cff_index(f.file, base + try font_u8(f.file, base + 2));
+    CffIndex tops = try cff_index(f.file, names.end);
+    CffIndex strings = try cff_index(f.file, tops.end);
+    f.globals = try cff_index(f.file, strings.end);
+    if (tops.count < 1) { fail FontError; }
+    cff_at = tops.data + try cff_offset(f.file, tops, 0);
+    int end = tops.data + try cff_offset(f.file, tops, 1);
+    int chars = 0; int private_at = 0; int private_size = 0; int parts = 0;
+    double upem = 0.0d;
+    while (true) {
+        int op = try cff_next(f.file, end);
+        if (op < 0) { break; }
+        switch (op) {
+            case 17: chars = try cff_whole(cff_args[0]);
+            case 18: private_size = try cff_whole(cff_args[0]); private_at = try cff_whole(cff_args[1]);
+            case 1207: upem = try cff_upem();
+            case 1236: parts = try cff_whole(cff_args[0]);
+            case 1237: f.select = base + try cff_whole(cff_args[0]);
+            default: { }
+        }
+    }
+    if (chars == 0) { fail FontError; }
+    f.glyphs = try cff_index(f.file, base + chars);
+    f.first = len(cff_parts);
+    if (parts == 0) {
+        f.select = 0;
+        try push(cff_parts, try cff_part(f.file, private_at == 0 ? 0 : base + private_at, private_size));
+        f.parts = 1;
+    } else {
+        CffIndex dicts = try cff_index(f.file, base + parts);
+        for (int i = 0; i < dicts.count; i++) {
+            cff_at = dicts.data + try cff_offset(f.file, dicts, i);
+            int stop = dicts.data + try cff_offset(f.file, dicts, i + 1);
+            int at = 0; int size = 0; double own = 0.0d;
+            while (true) {
+                int op = try cff_next(f.file, stop);
+                if (op < 0) { break; }
+                if (op == 18) { size = try cff_whole(cff_args[0]); at = base + try cff_whole(cff_args[1]); }
+                if (op == 1207) { own = try cff_upem(); }
+            }
+            CffPart p = try cff_part(f.file, at, size);
+            // A part's own em counts beside the font's.
+            if (own > 0.0d) { p.upem = upem > 0.0d && upem > 1.5d && own > 1.5d ? own * upem / (own < upem ? own : upem) : own; }
+            if (own > 0.0d && upem > 0.0d && (upem <= 1.5d || own <= 1.5d)) { p.upem = own * upem; }
+            double whole = upem > 0.0d ? upem : (double)try font_faces[face].upem;
+            p.upem = p.upem > 0.0d ? p.upem / whole : 0.0d;     // now: how many times the font's
+            if (p.upem > 0.999d && p.upem < 1.001d) { p.upem = 0.0d; }
+            try push(cff_parts, p);
+        }
+        f.parts = dicts.count;
+    }
+    try push(cff_fonts, f);
+    return len(cff_fonts) - 1;
+}
+// Which part of the font a glyph is of.
+int cff_part_of(CffFont f, int glyph) {
+    if (f.select == 0) { return f.first; }
+    int part = 0;
+    if (try font_u8(f.file, f.select) == 0) { part = try font_u8(f.file, f.select + 1 + glyph); }
+    else {
+        int low = 0;
+        int high = try font_u16(f.file, f.select + 1);
+        while (high - low > 1) {
+            int mid = (low + high) / 2;
+            if (try font_u16(f.file, f.select + 3 + 3 * mid) <= glyph) { low = mid; } else { high = mid; }
+        }
+        part = try font_u8(f.file, f.select + 5 + 3 * low);
+    }
+    return f.first + (part < f.parts ? part : f.parts - 1);
+}
+
+// ---- charstrings ----
+
+int cff_stack[48]; int cff_depth;
+int cff_store[32];
+int cff_back_at[20]; int cff_back_end[20];
+int cff_x; int cff_y;                   // the pen, 16.16 font units
+
+int cff_pop() { if (cff_depth < 1) { fail FontError; } cff_depth--; return try cff_stack[cff_depth]; }
+void cff_push(int v) { if (cff_depth >= 48) { fail FontError; } try cff_stack[cff_depth] = v; cff_depth++; }
+int cff_arg(int i) { if (i >= cff_depth) { fail FontError; } return try cff_stack[i]; }
+
+// Lines and curves whose numbers lie on the stack from i on.
+void cff_line(int i) { cff_x += try cff_arg(i); cff_y += try cff_arg(i + 1); try cfh_line(cff_x, cff_y); }
+void cff_curve(int dx1, int dy1, int dx2, int dy2, int dx3, int dy3) {
+    int x1 = cff_x + dx1; int y1 = cff_y + dy1;
+    int x2 = x1 + dx2; int y2 = y1 + dy2;
+    cff_x = x2 + dx3; cff_y = y2 + dy3;
+    try cfh_curve(x1, y1, x2, y2, cff_x, cff_y);
+}
+void cff_curve6(int i) { try cff_curve(try cff_arg(i), try cff_arg(i + 1), try cff_arg(i + 2), try cff_arg(i + 3), try cff_arg(i + 4), try cff_arg(i + 5)); }
+
+// Two curves in one: given has a bit for each of the 12 numbers that is on
+// the stack; last: the final one is for the direction that went further.
+void cff_flex(int given, bool last) {
+    int v[14];
+    v[0] = cff_x; v[1] = cff_y;
+    int at = 0;
+    bool flat = (given & 512) == 0;
+    int top = flat ? 9 : 10;
+    for (int i = 0; i < top; i++) {
+        try v[i + 2] = try v[i];
+        if ((given >> i & 1) != 0) { try v[i + 2] += try cff_arg(at); at++; }
+    }
+    if (flat) { v[11] = cff_y; }
+    if (last) {
+        int d = try cff_arg(at);
+        if (try cff_abs(v[10] - cff_x) > try cff_abs(v[11] - cff_y)) { v[12] = v[10] + d; v[13] = cff_y; }
+        else { v[12] = cff_x; v[13] = v[11] + d; }
+    } else {
+        if ((given & 1024) != 0) { v[12] = v[10] + try cff_arg(at); at++; } else { v[12] = cff_x; }
+        if ((given & 2048) != 0) { v[13] = v[11] + try cff_arg(at); } else { v[13] = cff_y; }
+    }
+    try cfh_curve(v[2], v[3], v[4], v[5], v[6], v[7]);
+    try cfh_curve(v[8], v[9], v[10], v[11], v[12], v[13]);
+    cff_depth = 0;
+    cff_x = v[12]; cff_y = v[13];
+}
+int cff_abs(int v) { return v < 0 ? -v : v; }
+
+// Horizontal stems are what is hinted; of vertical ones only the number counts.
+void cff_stems(bool vertical) {
+    int at = 0;
+    for (int i = cff_depth & 1; i + 1 < cff_depth; i += 2) {
+        int from = at + try cff_stack[i];
+        at = from + try cff_stack[i + 1];
+        if (vertical) { cfh_vstems++; } else { try cfh_stem(from, at); }
+    }
+    cff_depth = 0;
+}
+
+// Run a glyph's charstring into the outline.
+void cff_run(CffFont f, CffPart part, int glyph) {
+    if (glyph < 0 || glyph >= f.glyphs.count) { fail FontError; }
+    int file = f.file;
+    int at = f.glyphs.data + try cff_offset(file, f.glyphs, glyph);
+    int end = f.glyphs.data + try cff_offset(file, f.glyphs, glyph + 1);
+    int level = 0;
+    cff_depth = 0; cff_x = 0; cff_y = 0;
+    fill(cff_store, 0);
+    for (int guard = 0; guard < 1000000; guard++) {
+        int op = level > 0 ? 11 : 14;
+        if (at < end) { op = try font_u8(file, at); at++; }
+        if (op >= 32 || op == 28) {
+            if (op == 28) { try cff_push(try font_u16(file, at) << 16); at += 2; }
+            else if (op <= 246) { try cff_push((op - 139) << 16); }
+            else if (op <= 250) { try cff_push(((op - 247) * 256 + try font_u8(file, at) + 108) << 16); at++; }
+            else if (op <= 254) { try cff_push((-(op - 251) * 256 - try font_u8(file, at) - 108) << 16); at++; }
+            else { try cff_push(try font_u32(file, at)); at += 4; }
+            continue;
+        }
+        switch (op) {
+            case 1, 18: if (!cfh_mask_valid) { try cff_stems(false); }                      // hstem
+            case 3, 23: if (!cfh_mask_valid) { try cff_stems(true); }                       // vstem
+            case 4: cff_y += try cff_pop(); try cfh_move(cff_x, cff_y);
+            case 21: cff_y += try cff_pop(); cff_x += try cff_pop(); try cfh_move(cff_x, cff_y);
+            case 22: cff_x += try cff_pop(); try cfh_move(cff_x, cff_y);
+            case 5: for (int i = 0; i < cff_depth; i += 2) { try cff_line(i); }             // rlineto
+            case 6, 7:                                                                      // hlineto, vlineto
+                bool across = op == 6;
+                for (int i = 0; i < cff_depth; i++) {
+                    if (across) { cff_x += try cff_stack[i]; } else { cff_y += try cff_stack[i]; }
+                    across = !across;
+                    try cfh_line(cff_x, cff_y);
+                }
+            case 8, 24:                                                                     // rrcurveto, rcurveline
+                int i = 0;
+                for (; i + 6 <= cff_depth; i += 6) { try cff_curve6(i); }
+                if (op == 24) { try cff_line(i); }
+            case 25:                                                                        // rlinecurve
+                int i = 0;
+                for (; i + 6 < cff_depth; i += 2) { try cff_line(i); }
+                for (; i < cff_depth; i += 6) { try cff_curve6(i); }
+            case 26, 27:                                                                    // vvcurveto, hhcurveto
+                int count = cff_depth & ~2;
+                int i = cff_depth - count;
+                while (i < count) {
+                    int side = 0;
+                    if (((count - i) & 1) != 0) { side = try cff_arg(i); i++; }
+                    int a = try cff_arg(i); int b = try cff_arg(i + 1); int c = try cff_arg(i + 2); int d = try cff_arg(i + 3);
+                    if (op == 26) { try cff_curve(side, a, b, c, 0, d); } else { try cff_curve(a, side, b, c, d, 0); }
+                    i += 4;
+                }
+            case 30, 31:                                                                    // vhcurveto, hvcurveto
+                int count = cff_depth & ~2;
+                int i = cff_depth - count;
+                bool across = op == 31;
+                while (i < count) {
+                    int a = try cff_arg(i); int b = try cff_arg(i + 1); int c = try cff_arg(i + 2); int d = try cff_arg(i + 3);
+                    int e = 0;
+                    if (count - i == 5) { e = try cff_arg(i + 4); i++; }
+                    if (across) { try cff_curve(a, 0, b, c, e, d); } else { try cff_curve(0, a, b, c, d, e); }
+                    across = !across;
+                    i += 4;
+                }
+            case 10, 29:                                                                    // callsubr, callgsubr
+                CffIndex subrs = op == 10 ? part.locals : f.globals;
+                int n = (try cff_pop() >> 16) + (subrs.count < 1240 ? 107 : subrs.count < 33900 ? 1131 : 32768);
+                if (level > 16 || n < 0 || n >= subrs.count) { fail FontError; }
+                try cff_back_at[level] = at; try cff_back_end[level] = end;
+                level++;
+                at = subrs.data + try cff_offset(file, subrs, n);
+                end = subrs.data + try cff_offset(file, subrs, n + 1);
+                continue;
+            case 11:                                                                        // return
+                if (level < 1) { fail FontError; }
+                level--;
+                at = try cff_back_at[level]; end = try cff_back_end[level];
+                continue;
+            case 14:                                                                        // endchar
+                // Two glyphs put together, of old fonts, are not done.
+                if (cff_depth > 1) { fail FontError; }
+                try cfh_close();
+                return;
+            case 19, 20:                                                                    // hintmask, cntrmask
+                if (cff_depth > 1 && cfh_mask_valid) { cff_depth = 0; continue; }
+                try cff_stems(true);
+                int bits = cfh_stems + cfh_vstems;
+                if (bits > 96) { fail FontError; }
+                int bytes = (bits + 7) >> 3;
+                byte mask[12];
+                for (int k = 0; k < bytes; k++) { try mask[k] = (byte)try font_u8(file, at + k); }
+                at += bytes;
+                try cfh_mask_set(mask, bits, op == 20);
+            case 12:
+                int what = try font_u8(file, at);
+                at++;
+                if (try cff_escape(what)) { continue; }
+            default: { }
+        }
+        cff_depth = 0;
+    }
+    fail FontError;
+}
+// The operators of two bytes. True: what is on the stack stays.
+bool cff_escape(int op) {
+    switch (op) {
+        case 34: try cff_flex(0x55D, false);        // hflex
+        case 35: try cff_flex(0xFFF, false);        // flex
+        case 36: try cff_flex(0x75F, false);        // hflex1
+        case 37: try cff_flex(0x3FF, true);         // flex1
+        case 3: int b = try cff_pop(); int a = try cff_pop(); try cff_push(a != 0 && b != 0 ? 65536 : 0);
+        case 4: int b = try cff_pop(); int a = try cff_pop(); try cff_push(a != 0 || b != 0 ? 65536 : 0);
+        case 5: try cff_push(try cff_pop() == 0 ? 65536 : 0);
+        case 9: try cff_push(try cff_abs(try cff_pop()));
+        case 10: int b = try cff_pop(); int a = try cff_pop(); try cff_push(a + b);
+        case 11: int b = try cff_pop(); int a = try cff_pop(); try cff_push(a - b);
+        case 12: int b = try cff_pop(); int a = try cff_pop(); try cff_push(try ft_divfix(a, b));
+        case 14: try cff_push(-try cff_pop());
+        case 15: int b = try cff_pop(); int a = try cff_pop(); try cff_push(a == b ? 65536 : 0);
+        case 18: int gone = try cff_pop();
+        case 20: int i = try cff_pop() >> 16; int v = try cff_pop(); if (i >= 0 && i < 32) { try cff_store[i] = v; }
+        case 21: int i = try cff_pop() >> 16; if (i >= 0 && i < 32) { try cff_push(try cff_store[i]); }
+        case 22:
+            int c2 = try cff_pop(); int c1 = try cff_pop(); int b = try cff_pop(); int a = try cff_pop();
+            try cff_push(c1 <= c2 ? a : b);
+        case 24: int b = try cff_pop(); int a = try cff_pop(); try cff_push(try ft_mulfix(a, b));
+        case 27: int a = try cff_pop(); try cff_push(a); try cff_push(a);
+        case 28: int b = try cff_pop(); int a = try cff_pop(); try cff_push(b); try cff_push(a);
+        case 29:
+            int i = try cff_pop() >> 16;
+            if (cff_depth > 0) { try cff_push(try cff_stack[try iclamp(cff_depth - 1 - i, 0, cff_depth - 1)]); }
+        case 30:
+            int by = try cff_pop() >> 16; int n = try cff_pop() >> 16;
+            if (n < 2 || n > cff_depth) { return true; }
+            int kept[48];
+            int base = cff_depth - n;
+            for (int i = 0; i < n; i++) { try kept[i] = try cff_stack[base + i]; }
+            for (int i = 0; i < n; i++) { try cff_stack[base + (((i + by) % n) + n) % n] = try kept[i]; }
+        default: return false;
+    }
+    return true;
+}
+
+// A glyph's outline in 26.6 pixels; scale as FreeType has it.
+void cff_glyph(int face, int glyph, int scale, bool hinted) {
+    CffFont f = try cff_fonts[try cff_font(face)];
+    int row = try cff_part_of(f, glyph);
+    CffPart part = try cff_parts[row];
+    if (part.upem > 0.0d) { scale = (int)((double)scale / part.upem + 0.5d); }
+    try cfh_begin(row, part, scale, hinted);
+    try cff_run(f, part, glyph);
+    try cfh_end();
+}

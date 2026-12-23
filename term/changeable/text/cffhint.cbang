@@ -1,0 +1,454 @@
+// TEXT. From a charstring's points to an outline in pixels: FreeType's Adobe
+// engine (src/psaux/psblues.c, pshints.c). Only heights are hinted: the edges
+// of horizontal stems are moved to whole pixels and all between them follows.
+
+// Edges of stems, in font units (cs) and pixels (ds), both 16.16, with the
+// scale from each one up to the next.
+const int CFH_GHOST_BOTTOM = 1;
+const int CFH_GHOST_TOP = 2;
+const int CFH_PAIR_BOTTOM = 4;
+const int CFH_PAIR_TOP = 8;
+const int CFH_LOCKED = 16;
+const int CFH_MADE = 32;
+const int CFH_TOP = 10;
+const int CFH_BOTTOM = 5;
+const int CFH_PAIR = 12;
+struct CfhEdge { int flags; int stem; int cs; int ds; int scale; }
+// The maps from font units to pixels: the one all others begin from, that of
+// the contour's start, the one in force, and one for counter masks.
+const int CFH_FIRST_OF_ALL = 0;
+const int CFH_AT_START = 1;
+const int CFH_NOW = 2;
+const int CFH_COUNTER = 3;
+CfhEdge cfh_edge[4][192];
+int cfh_count[4]; int cfh_last[4]; bool cfh_valid[4];
+
+// Zones that letters' tops and bottoms align to.
+struct CfhZone { bool bottom; int low; int high; int flat; int ds; }
+CfhZone cfh_zone[12]; int cfh_zones;
+int cfh_scale; bool cfh_hinted;
+int cfh_row = -1; int cfh_row_scale; bool cfh_row_hinted;
+bool cfh_no_overshoot; int cfh_blue_shift; int cfh_blue_fuzz;
+bool cfh_em; CfhEdge cfh_em_low; CfhEdge cfh_em_high;
+
+int cfh_from[192]; int cfh_to[192]; bool cfh_used[192]; int cfh_from_ds[192]; int cfh_to_ds[192];
+int cfh_stems; int cfh_vstems;
+byte cfh_mask[24]; int cfh_mask_bits; bool cfh_mask_valid; bool cfh_mask_new;
+int cfh_later[192]; int cfh_later_up[192];
+
+// The path: a line or curve is kept back until the next one comes, as the map
+// may change between them.
+int cfh_sx; int cfh_sy; int cfh_cx; int cfh_cy; int cfh_px; int cfh_py;
+bool cfh_moving; bool cfh_open; bool cfh_closing; int cfh_kept;     // 0 nothing, 1 a line, 2 a curve
+int cfh_x1; int cfh_y1; int cfh_x2; int cfh_y2; int cfh_x3; int cfh_y3;
+bool cfh_begun;                         // the contour has points
+int cfh_contour_at;
+
+int cfh_round(int v) { return (v + 0x8000) & ~0xFFFF; }
+
+void cfh_begin(int row, CffPart part, int scale, bool hinted) {
+    cfh_hinted = hinted;
+    // Unhinted: whole font units, brought to pixels at the end.
+    int s = hinted ? (scale + 32) / 64 : 1024;
+    cfh_final = hinted ? 0 : scale;
+    if (row != cfh_row || s != cfh_row_scale || hinted != cfh_row_hinted) {
+        cfh_scale = s;
+        try cfh_blues(part);
+        cfh_row = row; cfh_row_scale = s; cfh_row_hinted = hinted;
+    }
+    for (int m = 0; m < 4; m++) { try cfh_count[m] = 0; try cfh_last[m] = 0; try cfh_valid[m] = false; }
+    cfh_stems = 0; cfh_vstems = 0;
+    cfh_mask_valid = false; cfh_mask_new = false; cfh_mask_bits = 0;
+    cfh_sx = 0; cfh_sy = 0; cfh_cx = 0; cfh_cy = 0; cfh_px = 0; cfh_py = 0;
+    cfh_moving = true; cfh_open = false; cfh_closing = false; cfh_kept = 0;
+    cfh_begun = false; cfh_contour_at = 0;
+}
+int cfh_final;
+void cfh_end() {
+    try cfh_contour_end();
+    if (cfh_final != 0) {
+        for (int i = 0; i < ft_np; i++) { try ft_x[i] = try ft_mulfix(try ft_x[i], cfh_final); try ft_y[i] = try ft_mulfix(try ft_y[i], cfh_final); }
+    }
+}
+
+// ---- zones ----
+
+int cfh_near(int flat, int other, int least, int unit) {
+    int d = try cff_abs(flat - other);
+    return d < least && d < unit ? d : -1;
+}
+void cfh_blues(CffPart p) {
+    int scale = cfh_scale;
+    cfh_zones = 0; cfh_no_overshoot = false; cfh_em = false;
+    cfh_blue_shift = p.blue_shift << 16; cfh_blue_fuzz = p.blue_fuzz << 16;
+    int low = -120 << 16; int high = 880 << 16;
+    if (p.language == 1 && (p.blue_n == 0 || (p.blue_n == 4 && p.blue[0] < low && p.blue[1] < low && p.blue[2] > high && p.blue[3] > high))) {
+        // Chinese characters: the em box itself is what they align to.
+        cfh_em_low.cs = low - 1;
+        cfh_em_low.ds = try cfh_round(try ft_mulfix(low - 1, scale)) - 0x8000;
+        cfh_em_low.scale = scale;
+        cfh_em_low.flags = CFH_GHOST_BOTTOM | CFH_LOCKED | CFH_MADE;
+        cfh_em_high.cs = high + 1;
+        cfh_em_high.ds = try cfh_round(try ft_mulfix(high + 1, scale)) + 0x8000;
+        cfh_em_high.scale = scale;
+        cfh_em_high.flags = CFH_GHOST_TOP | CFH_LOCKED | CFH_MADE;
+        cfh_em = true;
+        return;
+    }
+    int tallest = 0;
+    for (int i = 0; i < p.blue_n + p.other_n; i += 2) {
+        CfhZone z;
+        bool other = i >= p.blue_n;
+        z.low = other ? try p.other[i - p.blue_n] : try p.blue[i];
+        z.high = other ? try p.other[i - p.blue_n + 1] : try p.blue[i + 1];
+        if (z.high - z.low < 0) { continue; }
+        tallest = try imax(tallest, z.high - z.low);
+        z.bottom = i == 0 || other;
+        z.flat = z.bottom ? z.high : z.low;
+        try cfh_zone[cfh_zones] = z;
+        cfh_zones++;
+    }
+    // Close to a zone of the font's family that one's edge is taken.
+    int unit = try ft_divfix(65536, scale);
+    for (int i = 0; i < cfh_zones; i++) {
+        int flat = try cfh_zone[i].flat;
+        int least = 0x7FFFFFFF;
+        if (try cfh_zone[i].bottom) {
+            for (int j = 0; j < p.family_other_n; j += 2) {
+                int d = try cfh_near(flat, try p.family_other[j + 1], least, unit);
+                if (d >= 0) { try cfh_zone[i].flat = try p.family_other[j + 1]; least = d; if (d == 0) { break; } }
+            }
+            if (p.family_n >= 2 && try cfh_near(flat, p.family[1], least, unit) >= 0) { try cfh_zone[i].flat = p.family[1]; }
+        } else {
+            for (int j = 2; j < p.family_n; j += 2) {
+                int d = try cfh_near(flat, try p.family[j], least, unit);
+                if (d >= 0) { try cfh_zone[i].flat = try p.family[j]; least = d; if (d == 0) { break; } }
+            }
+        }
+    }
+    int blue_scale = try ft_divfix(p.blue_scale, 1000 << 16);
+    if (tallest > 0) { blue_scale = try imin(blue_scale, try ft_divfix(65536, tallest)); }
+    int boost = 0;
+    if (scale < blue_scale) {
+        cfh_no_overshoot = true;
+        boost = try imin(39322 - try ft_muldiv(39322, scale, blue_scale), 0x7FFF);
+    }
+    for (int i = 0; i < cfh_zones; i++) {
+        int at = try ft_mulfix(try cfh_zone[i].flat, scale);
+        try cfh_zone[i].ds = try cfh_round(try cfh_zone[i].bottom ? at - boost : at + boost);
+    }
+}
+
+// ---- stems and maps ----
+
+void cfh_stem(int from, int to) {
+    if (cfh_stems >= 192) { fail FontError; }
+    try cfh_from[cfh_stems] = from; try cfh_to[cfh_stems] = to; try cfh_used[cfh_stems] = false;
+    try cfh_from_ds[cfh_stems] = 0; try cfh_to_ds[cfh_stems] = 0;
+    cfh_stems++;
+}
+void cfh_mask_set(const byte[] mask, int bits, bool counter) {
+    if (counter) {
+        try cfh_count[CFH_COUNTER] = 0; try cfh_last[CFH_COUNTER] = 0; try cfh_valid[CFH_COUNTER] = false;
+        byte kept[24]; copy(kept, cfh_mask);
+        int kept_bits = cfh_mask_bits; bool kept_valid = cfh_mask_valid; bool kept_new = cfh_mask_new;
+        fill(cfh_mask, 0);
+        copy(cfh_mask, mask);
+        cfh_mask_bits = bits; cfh_mask_valid = true;
+        if (cfh_hinted) { try cfh_build(CFH_COUNTER); }
+        copy(cfh_mask, kept);
+        cfh_mask_bits = kept_bits; cfh_mask_valid = kept_valid; cfh_mask_new = kept_new;
+        return;
+    }
+    fill(cfh_mask, 0);
+    copy(cfh_mask, mask);
+    cfh_mask_bits = bits; cfh_mask_valid = true; cfh_mask_new = true;
+}
+void cfh_mask_all() {
+    int bits = cfh_stems + cfh_vstems;
+    if (bits > 96) { fail FontError; }
+    fill(cfh_mask, 0);
+    for (int i = 0; i < bits; i++) { try cfh_mask[i >> 3] |= (byte)(0x80 >> (i & 7)); }
+    cfh_mask_bits = bits; cfh_mask_valid = true; cfh_mask_new = true;
+}
+
+CfhEdge cfh_edge_of(int stem, bool bottom) {
+    CfhEdge e;
+    int from = try cfh_from[stem]; int to = try cfh_to[stem];
+    int width = to - from;
+    if (width == -21 << 16) { if (bottom) { e.cs = to; e.flags = CFH_GHOST_BOTTOM; } }
+    else if (width == -20 << 16) { if (!bottom) { e.cs = from; e.flags = CFH_GHOST_TOP; } }
+    else {
+        e.cs = bottom == (width >= 0) ? from : to;
+        e.flags = bottom ? CFH_PAIR_BOTTOM : CFH_PAIR_TOP;
+    }
+    e.scale = cfh_scale;
+    e.stem = stem;
+    if (e.flags != 0 && try cfh_used[stem]) {
+        e.ds = (e.flags & CFH_TOP) != 0 ? try cfh_to_ds[stem] : try cfh_from_ds[stem];
+        e.flags |= CFH_LOCKED;
+    }
+    else { e.ds = try ft_mulfix(e.cs, cfh_scale); }
+    return e;
+}
+
+// How far a zone moves a stem; -0x80000000: no zone has it.
+int cfh_capture(CfhEdge low, CfhEdge high) {
+    for (int i = 0; i < cfh_zones; i++) {
+        CfhZone z = try cfh_zone[i];
+        if (z.bottom && (low.flags & CFH_BOTTOM) != 0 && z.low - cfh_blue_fuzz <= low.cs && low.cs <= z.high + cfh_blue_fuzz) {
+            int to = 0;
+            if (cfh_no_overshoot) { to = z.ds; }
+            else if (z.high - low.cs >= cfh_blue_shift) { to = try imin(try cfh_round(low.ds), z.ds - 65536); }
+            else { to = try cfh_round(low.ds); }
+            return to - low.ds;
+        }
+        if (!z.bottom && (high.flags & CFH_TOP) != 0 && z.low - cfh_blue_fuzz <= high.cs && high.cs <= z.high + cfh_blue_fuzz) {
+            int to = 0;
+            if (cfh_no_overshoot) { to = z.ds; }
+            else if (high.cs - z.low >= cfh_blue_shift) { to = try imax(try cfh_round(high.ds), z.ds + 65536); }
+            else { to = try cfh_round(high.ds); }
+            return to - high.ds;
+        }
+    }
+    return -2147483647 - 1;
+}
+
+int cfh_map(int m, int cs) {
+    int count = try cfh_count[m];
+    if (count == 0 || !cfh_hinted) { return try ft_mulfix(cs, cfh_scale); }
+    int i = try cfh_last[m];
+    while (i < count - 1 && cs >= try cfh_edge[m][i + 1].cs) { i++; }
+    while (i > 0 && cs < try cfh_edge[m][i].cs) { i--; }
+    try cfh_last[m] = i;
+    CfhEdge e = try cfh_edge[m][i];
+    return try ft_mulfix(cs - e.cs, i == 0 && cs < e.cs ? cfh_scale : e.scale) + e.ds;
+}
+
+// Put a stem's edges into a map, if there is room between those it has.
+void cfh_insert(int m, CfhEdge low, CfhEdge high) {
+    bool pair = low.flags != 0 && high.flags != 0;
+    CfhEdge first = low.flags != 0 ? low : high;
+    CfhEdge second = high;
+    if (pair && high.cs < low.cs) { return; }
+    int count = try cfh_count[m];
+    int at = 0;
+    while (at < count && try cfh_edge[m][at].cs < first.cs) { at++; }
+    if (at < count) {
+        CfhEdge there = try cfh_edge[m][at];
+        if (there.cs == first.cs || (pair && there.cs <= second.cs) || (there.flags & CFH_PAIR_TOP) != 0) { return; }
+    }
+    if (try cfh_valid[CFH_FIRST_OF_ALL] && (first.flags & CFH_LOCKED) == 0) {
+        if (pair) {
+            int middle = try cfh_map(CFH_FIRST_OF_ALL, first.cs + (second.cs - first.cs) / 2);
+            int half = try ft_mulfix((second.cs - first.cs) / 2, cfh_scale);
+            first.ds = middle - half;
+            second.ds = middle + half;
+        }
+        else { first.ds = try cfh_map(CFH_FIRST_OF_ALL, first.cs); }
+    }
+    if (at > 0 && first.ds < try cfh_edge[m][at - 1].ds) { return; }
+    if (at < count && (pair ? second.ds : first.ds) > try cfh_edge[m][at].ds) { return; }
+    int by = pair ? 2 : 1;
+    if (count - 1 + by >= 192) { return; }
+    for (int i = count - 1; i >= at; i--) { try cfh_edge[m][i + by] = try cfh_edge[m][i]; }
+    try cfh_edge[m][at] = first;
+    if (pair) { try cfh_edge[m][at + 1] = second; }
+    try cfh_count[m] = count + by;
+}
+
+// Move the edges that no zone holds to whole pixels, keeping half a pixel free
+// between stems.
+void cfh_adjust(int m) {
+    int count = try cfh_count[m];
+    int later = 0;
+    for (int i = 0; i < count; i++) {
+        CfhEdge e = try cfh_edge[m][i];
+        bool pair = (e.flags & CFH_PAIR) != 0;
+        int j = pair ? i + 1 : i;
+        if (j >= count) { fail FontError; }
+        int low = e.ds;
+        int high = try cfh_edge[m][j].ds;
+        if ((e.flags & CFH_LOCKED) == 0) {
+            int part_low = low & 0xFFFF; int part_high = high & 0xFFFF;
+            int up = try imin(part_low == 0 ? 0 : 65536 - part_low, part_high == 0 ? 0 : 65536 - part_high);
+            int down = try imax(-part_low, -part_high);
+            int move = 0;
+            bool later_up = false;
+            bool room_below = i == 0 || try cfh_edge[m][i - 1].ds <= low + down - 0x8000;
+            if (j >= count - 1 || try cfh_edge[m][j + 1].ds >= high + up + 0x8000) {
+                move = room_below && -down < up ? down : up;
+            }
+            else if (room_below) { move = down; later_up = up < -down; }
+            else { later_up = true; }
+            if (later_up && j < count - 1 && (try cfh_edge[m][j + 1].flags & CFH_LOCKED) == 0) {
+                try cfh_later[later] = j; try cfh_later_up[later] = up - move;
+                later++;
+            }
+            try cfh_edge[m][i].ds = low + move;
+            if (pair) { try cfh_edge[m][j].ds = high + move; }
+        }
+        if (i > 0 && try cfh_edge[m][i].cs != try cfh_edge[m][i - 1].cs) { try cfh_slope(m, i - 1); }
+        if (pair) {
+            if (try cfh_edge[m][j].cs != try cfh_edge[m][j - 1].cs) { try cfh_slope(m, j - 1); }
+            i++;
+        }
+    }
+    // From the top down: what could not go up may do so now.
+    for (int k = later - 1; k >= 0; k--) {
+        int j = try cfh_later[k]; int up = try cfh_later_up[k];
+        if (try cfh_edge[m][j + 1].ds >= try cfh_edge[m][j].ds + up + 0x8000) {
+            try cfh_edge[m][j].ds += up;
+            if ((try cfh_edge[m][j].flags & CFH_PAIR) != 0) { try cfh_edge[m][j - 1].ds += up; }
+        }
+    }
+}
+void cfh_slope(int m, int i) {
+    try cfh_edge[m][i].scale = try ft_divfix(try cfh_edge[m][i + 1].ds - try cfh_edge[m][i].ds, try cfh_edge[m][i + 1].cs - try cfh_edge[m][i].cs);
+}
+
+// Make a map of the stems the mask names.
+depth(3) void cfh_build(int m) {
+    bool initial = m == CFH_FIRST_OF_ALL;
+    CfhEdge none;
+    if (!initial && !try cfh_valid[CFH_FIRST_OF_ALL]) {
+        byte kept[24]; copy(kept, cfh_mask);
+        int bits = cfh_mask_bits; bool valid = cfh_mask_valid; bool fresh = cfh_mask_new;
+        cfh_mask_valid = false;
+        try cfh_build(CFH_FIRST_OF_ALL);
+        copy(cfh_mask, kept);
+        cfh_mask_bits = bits; cfh_mask_valid = valid; cfh_mask_new = fresh;
+    }
+    if (!cfh_mask_valid) { try cfh_mask_all(); }
+    try cfh_count[m] = 0; try cfh_last[m] = 0;
+    if (cfh_stems > cfh_mask_bits) { return; }
+    if (cfh_em) { try cfh_insert(m, cfh_em_low, none); try cfh_insert(m, none, cfh_em_high); }
+    byte left[24]; copy(left, cfh_mask);
+    for (int i = 0; i < cfh_stems; i++) {
+        int bit = 0x80 >> (i & 7);
+        if ((try left[i >> 3] & bit) == 0) { continue; }
+        CfhEdge low = try cfh_edge_of(i, true);
+        CfhEdge high = try cfh_edge_of(i, false);
+        bool held = ((low.flags | high.flags) & CFH_LOCKED) != 0;
+        if (!held) {
+            int move = try cfh_capture(low, high);
+            if (move != -2147483647 - 1) {
+                held = true;
+                if (low.flags != 0) { low.ds += move; low.flags |= CFH_LOCKED; }
+                if (high.flags != 0) { high.ds += move; high.flags |= CFH_LOCKED; }
+            }
+        }
+        if (held) { try cfh_insert(m, low, high); try left[i >> 3] &= (byte)~bit; }
+    }
+    if (initial) {
+        int count = try cfh_count[m];
+        if (count == 0 || cfh_edge[0][0].cs > 0 || try cfh_edge[m][count - 1].cs < 0) {
+            CfhEdge zero;
+            zero.flags = CFH_GHOST_BOTTOM | CFH_LOCKED | CFH_MADE;
+            zero.scale = cfh_scale;
+            try cfh_insert(m, zero, none);
+        }
+    } else {
+        for (int i = 0; i < cfh_stems; i++) {
+            if ((try left[i >> 3] & (0x80 >> (i & 7))) != 0) { try cfh_insert(m, try cfh_edge_of(i, true), try cfh_edge_of(i, false)); }
+        }
+    }
+    try cfh_adjust(m);
+    if (!initial) {
+        for (int i = 0; i < try cfh_count[m]; i++) {
+            CfhEdge e = try cfh_edge[m][i];
+            if ((e.flags & CFH_MADE) != 0) { continue; }
+            if ((e.flags & CFH_TOP) != 0) { try cfh_to_ds[e.stem] = e.ds; } else { try cfh_from_ds[e.stem] = e.ds; }
+            try cfh_used[e.stem] = true;
+        }
+    }
+    try cfh_valid[m] = true;
+    cfh_mask_new = false;
+}
+
+// ---- the path ----
+
+void cfh_point(int x, int y, int tag) {
+    if (ft_np >= FT_POINTS) { fail FontError; }
+    try ft_x[ft_np] = x >> 10; try ft_y[ft_np] = y >> 10; try ft_tag[ft_np] = (byte)tag;
+    ft_np++;
+}
+void cfh_contour_end() {
+    if (!cfh_begun) { return; }
+    cfh_begun = false;
+    int first = cfh_contour_at;
+    if (ft_np > 1 && try ft_x[first] == try ft_x[ft_np - 1] && try ft_y[first] == try ft_y[ft_np - 1] && try ft_tag[ft_np - 1] == FT_ON) { ft_np--; }
+    if (first >= ft_np - 1) { ft_np = first; return; }
+    if (ft_nc >= len(ft_contour)) { fail FontError; }
+    try ft_contour[ft_nc] = ft_np - 1;
+    ft_nc++;
+}
+void cfh_start_point() {
+    if (cfh_begun) { return; }
+    cfh_begun = true;
+    cfh_contour_at = ft_np;
+    try cfh_point(cfh_px, cfh_py, FT_ON);
+}
+// A line to a point given in font units, unless it is there already.
+void cfh_put_line(int m, int x, int y) {
+    int px = try ft_mulfix(cfh_scale, x); int py = try cfh_map(m, y);
+    if (px == cfh_px && py == cfh_py) { return; }
+    try cfh_start_point();
+    try cfh_point(px, py, FT_ON);
+    cfh_px = px; cfh_py = py;
+}
+// Let go of the line or curve kept back; x, y: where the next one starts.
+void cfh_put(int x, int y, bool close) {
+    int m = close ? CFH_AT_START : CFH_NOW;
+    if (cfh_kept == 1) { try cfh_put_line(m, cfh_x1, cfh_y1); }
+    else {
+        try cfh_start_point();
+        try cfh_point(try ft_mulfix(cfh_scale, cfh_x1), try cfh_map(CFH_NOW, cfh_y1), FT_CUBIC);
+        try cfh_point(try ft_mulfix(cfh_scale, cfh_x2), try cfh_map(CFH_NOW, cfh_y2), FT_CUBIC);
+        cfh_px = try ft_mulfix(cfh_scale, cfh_x3); cfh_py = try cfh_map(CFH_NOW, cfh_y3);
+        try cfh_point(cfh_px, cfh_py, FT_ON);
+    }
+    try cfh_put_line(m, x, y);
+    cfh_kept = 0;
+}
+void cfh_first_point() {
+    if (cfh_hinted && !try cfh_valid[CFH_NOW]) { try cfh_build(CFH_NOW); }
+    try cfh_contour_end();
+    cfh_px = try ft_mulfix(cfh_scale, cfh_cx); cfh_py = try cfh_map(CFH_NOW, cfh_cy);
+    cfh_moving = false; cfh_open = true;
+}
+void cfh_close() {
+    if (!cfh_open) { return; }
+    cfh_closing = true;
+    try cfh_line(cfh_sx, cfh_sy);
+    if (cfh_kept != 0) { try cfh_put(cfh_sx, cfh_sy, true); }
+    cfh_moving = true; cfh_open = false; cfh_closing = false; cfh_kept = 0;
+}
+void cfh_move(int x, int y) {
+    try cfh_close();
+    cfh_cx = x; cfh_cy = y; cfh_sx = x; cfh_sy = y;
+    cfh_moving = true;
+    if (!cfh_hinted) { return; }
+    if (!try cfh_valid[CFH_NOW] || cfh_mask_new) { try cfh_build(CFH_NOW); }
+    int count = try cfh_count[CFH_NOW];
+    for (int i = 0; i < count; i++) { try cfh_edge[CFH_AT_START][i] = try cfh_edge[CFH_NOW][i]; }
+    try cfh_count[CFH_AT_START] = count; try cfh_last[CFH_AT_START] = try cfh_last[CFH_NOW]; try cfh_valid[CFH_AT_START] = try cfh_valid[CFH_NOW];
+}
+void cfh_line(int x, int y) {
+    bool fresh = cfh_mask_new && !cfh_closing && cfh_hinted;
+    if (cfh_cx == x && cfh_cy == y && !fresh) { return; }
+    if (cfh_moving) { try cfh_first_point(); }
+    if (cfh_kept != 0) { try cfh_put(cfh_cx, cfh_cy, false); }
+    cfh_kept = 1;
+    cfh_x1 = x; cfh_y1 = y;
+    if (fresh) { try cfh_build(CFH_NOW); }
+    cfh_cx = x; cfh_cy = y;
+}
+void cfh_curve(int x1, int y1, int x2, int y2, int x3, int y3) {
+    if (cfh_moving) { try cfh_first_point(); }
+    if (cfh_kept != 0) { try cfh_put(cfh_cx, cfh_cy, false); }
+    cfh_kept = 2;
+    cfh_x1 = x1; cfh_y1 = y1; cfh_x2 = x2; cfh_y2 = y2; cfh_x3 = x3; cfh_y3 = y3;
+    if (cfh_mask_new && cfh_hinted) { try cfh_build(CFH_NOW); }
+    cfh_cx = x3; cfh_cy = y3;
+}
