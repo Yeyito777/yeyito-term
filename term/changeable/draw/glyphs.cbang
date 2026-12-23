@@ -1,0 +1,203 @@
+// DRAW. The atlas: one texture with the picture of every character in use,
+// for the grid and the overlays alike. A character's picture is drawn pixel
+// for pixel, so its place on the screen and in the atlas are whole numbers.
+// When it is full it begins anew, twice as high, and the frame is made again.
+
+const int DRAW_ATLAS_W = 1024;
+const int DRAW_GLYPHS = 16384;
+const int DRAW_GHASH = 32768;
+
+const int DRAW_G_BLANK = 0;         // nothing to draw
+const int DRAW_G_MASK = 1;          // drawn in the text's colour
+const int DRAW_G_COLOUR = 2;        // a picture of its own colours
+const int DRAW_G_FIT = 3;           // one that has to be fitted into its cell first: draw_fitglyph()
+
+struct DrawGlyph { int key; int fit; int kind; int x; int y; int w; int h; int left; int top; }
+DrawGlyph draw_glyphs[DRAW_GLYPHS];
+int draw_nglyphs;
+int draw_ghash[DRAW_GHASH];         // number in draw_glyphs + 1
+int draw_gfast[8][256];             // the same for the grid's font and the first 256 characters
+
+int draw_atlas;                     // the texture
+int draw_atlas_h = 1024;
+int draw_penx; int draw_peny; int draw_penh;
+bool draw_newglyphs;                // the atlas is to be begun anew: other fonts or sizes
+bool draw_again;                    // this frame cannot be shown, make another
+bool draw_waiting;                  // a character has no font yet
+int draw_fontversion;
+int draw_pix[262144];               // one character's pixels, 0xAARRGGBB
+
+void draw_forgetglyphs() {
+    draw_nglyphs = 0;
+    fill(draw_ghash, 0);
+    for (int i = 0; i < 8; i++) { try fill(draw_gfast[i], 0); }
+    draw_penx = 1; draw_peny = 1; draw_penh = 0;
+    draw_newglyphs = false;
+    draw_waiting = false;
+    draw_needclear = true;
+}
+
+int draw_glyphslot(int key, int fit) {
+    int h = (key * 0x9E3779B1 ^ fit * 0x85EBCA6B);
+    h = (h ^ (h >> 15)) & (DRAW_GHASH - 1);
+    while (true) {
+        int i = try draw_ghash[h];
+        if (i == 0) { return h; }
+        if (try draw_glyphs[i - 1].key == key && try draw_glyphs[i - 1].fit == fit) { return h; }
+        h = (h + 1) & (DRAW_GHASH - 1);
+    }
+    return 0;
+}
+
+// The atlas has no room: this frame is lost, the next begins a higher one.
+void draw_atlasfull() {
+    if (!draw_again && draw_atlas_h < 8192) {
+        draw_atlas_h *= 2;
+        if (draw_atlas != 0) { gpu_free(draw_atlas) catch { } draw_atlas = 0; }
+    }
+    draw_again = true;
+    draw_newglyphs = true;
+}
+
+// Put w * h of draw_pix into the atlas; g gets the place.
+DrawGlyph draw_place(DrawGlyph g) {
+    if (draw_penx + g.w + 1 >= DRAW_ATLAS_W) { draw_penx = 1; draw_peny += draw_penh + 1; draw_penh = 0; }
+    if (draw_atlas == 0 || draw_peny + g.h + 1 >= draw_atlas_h) {
+        if (g.h + 2 < 8192) { try draw_atlasfull(); }
+        g.kind = DRAW_G_BLANK;
+        return g;
+    }
+    g.x = draw_penx; g.y = draw_peny;
+    try gpu_texture_write_rect(draw_atlas, g.x, g.y, g.w, g.h, draw_pix);
+    draw_penx += g.w + 1;
+    draw_penh = try imax(draw_penh, g.h);
+    return g;
+}
+
+int draw_remember(DrawGlyph g, int slot) {
+    if (draw_nglyphs >= DRAW_GLYPHS) { try draw_atlasfull(); return DRAW_GLYPHS - 1; }
+    try draw_glyphs[draw_nglyphs] = g;
+    draw_nglyphs++;
+    try draw_ghash[slot] = draw_nglyphs;
+    return draw_nglyphs - 1;
+}
+
+// Text looks washed out from bare coverage: drop the faintest fringe and
+// raise the rest a little (gpualpha() of the C).
+int draw_alpha(int a) { return a < 16 ? 0 : try imin(255, (a - 16) * 280 / 239); }
+
+// The number in draw_glyphs of a character. font: 0 the grid's, else an
+// overlay's (draw_ov). style: FONT_*, plus 4 for an emoji by its selector.
+int draw_glyph(int font, int style, int rune) {
+    if (font == 0 && rune >= 0 && rune < 256) {
+        int i = try draw_gfast[style][rune];
+        if (i != 0) { return i - 1; }
+        int made = try draw_findglyph(font, style, rune);
+        if (!draw_again) { try draw_gfast[style][rune] = made + 1; }
+        return made;
+    }
+    return try draw_findglyph(font, style, rune);
+}
+
+int draw_findglyph(int font, int style, int rune) {
+    int key = rune | (style << 21) | (font << 24);
+    int slot = try draw_glyphslot(key, 0);
+    int i = try draw_ghash[slot];
+    if (i != 0) { return i - 1; }
+    DrawGlyph g;
+    g.key = key;
+    GlyphBitmap b = try font_glyph(font == 0 ? draw_cellfont : try draw_ov[font - 1].handle, style, rune, 0, 0);
+    if (b.state == FONT_LATER) { draw_waiting = true; }
+    else if (b.color && b.w > 0 && b.h > 0) { g.kind = DRAW_G_FIT; }
+    else if (b.w > 0 && b.h > 0 && b.w < DRAW_ATLAS_W - 2 && b.w * b.h <= len(draw_pix)) {
+        g.w = b.w; g.h = b.h; g.left = b.left; g.top = b.top;
+        g.kind = DRAW_G_MASK;
+        int n = b.w * b.h;
+        if (font == 0 && !draw_mac) {
+            for (int p = 0; p < n; p++) { int a = try glyph_pixels[p]; try draw_pix[p] = (try draw_alpha(a) << 24) | 0xFFFFFF; }
+        } else {
+            for (int p = 0; p < n; p++) { int a = try glyph_pixels[p]; try draw_pix[p] = (a << 24) | 0xFFFFFF; }
+        }
+        g = try draw_place(g);
+    }
+    return try draw_remember(g, slot);
+}
+
+// A colour picture made to fill a cell of cw * ch pixels to 94%, in the middle
+// of it. left, top: from the cell's top left corner to the picture's, y down.
+int draw_fitglyph(int which, int cw, int ch) {
+    int key = try draw_glyphs[which].key;
+    int slot = try draw_glyphslot(key, (cw << 16) | ch);
+    int i = try draw_ghash[slot];
+    if (i != 0) { return i - 1; }
+    int font = key >> 24;
+    GlyphBitmap b = try font_glyph(font == 0 ? draw_cellfont : try draw_ov[font - 1].handle, (key >> 21) & 7, key & 0x1FFFFF, 0, 0);
+    DrawGlyph g;
+    g.key = key; g.fit = (cw << 16) | ch;
+    if (b.w > 0 && b.h > 0 && b.color) {
+        g.kind = DRAW_G_COLOUR;
+        if (draw_mac) {
+            // The C drew the character, with 2 pixels of nothing around it,
+            // as a picture stretched to its size.
+            double by = fmin((double)cw / b.w, (double)ch / b.h) * 0.94d;
+            double w = (b.w + 4) * by; double h = (b.h + 4) * by;
+            double x = (cw - w) / 2.0d; double y = (ch - h) / 2.0d;
+            g.left = (int)floor(x); g.top = (int)floor(y);
+            g.w = (int)ceil(x + w) - g.left; g.h = (int)ceil(y + h) - g.top;
+            double step = 1.0d / by;
+            try draw_resample(b, g.w, g.h, 0, 0, (g.left + 0.5d - x) * step - 2.5d, step, (g.top + 0.5d - y) * step - 2.5d, step);
+        } else {
+            int x0 = b.w; int y0 = b.h; int x1 = -1; int y1 = -1;
+            for (int y = 0; y < b.h; y++) {
+                for (int x = 0; x < b.w; x++) {
+                    if (try glyph_pixels[(y * b.w + x) * 4 + 3] == 0) { continue; }
+                    if (x < x0) { x0 = x; }
+                    if (x > x1) { x1 = x; }
+                    if (y < y0) { y0 = y; }
+                    if (y > y1) { y1 = y; }
+                }
+            }
+            if (x1 < x0) { x0 = 0; y0 = 0; x1 = b.w - 1; y1 = b.h - 1; }
+            int w = x1 - x0 + 1; int h = y1 - y0 + 1;
+            double by = fmin((double)try imax(cw, ch) / b.w, (double)ch / b.h) * 0.94d;
+            g.w = try imax(1, try draw_round(w * by));
+            g.h = try imax(1, try draw_round(h * by));
+            g.left = (cw - g.w) / 2;
+            g.top = (ch - g.h) / 2;
+            // From the middle of its first pixel to the middle of its last.
+            double sx = (double)(w - 1) / try draw_dmax(1.0d, g.w); double sy = (double)(h - 1) / try draw_dmax(1.0d, g.h);
+            try draw_resample(b, g.w, g.h, x0, y0, sx * 0.5d, sx, sy * 0.5d, sy);
+        }
+        g = try draw_place(g);
+    }
+    return try draw_remember(g, slot);
+}
+
+int draw_texel(GlyphBitmap b, int x, int y, int k) {
+    if (x < 0 || y < 0 || x >= b.w || y >= b.h) { return 0; }
+    return try glyph_pixels[(y * b.w + x) * 4 + k];
+}
+
+// glyph_pixels, seen as a GPU sees a texture between its pixels, into
+// draw_pix. fx, fy: the place of the first pixel in it, 0 being a pixel's middle.
+void draw_resample(GlyphBitmap b, int w, int h, int cropx, int cropy, double fx, double stepx, double fy, double stepy) {
+    if (w * h > len(draw_pix)) { return; }
+    for (int y = 0; y < h; y++) {
+        double sy = fy + y * stepy;
+        int y0 = (int)floor(sy);
+        int wy = try draw_round((sy - y0) * 256.0d);
+        for (int x = 0; x < w; x++) {
+            double sx = fx + x * stepx;
+            int x0 = (int)floor(sx);
+            int wx = try draw_round((sx - x0) * 256.0d);
+            int out = 0;
+            for (int k = 0; k < 4; k++) {
+                int p = try draw_texel(b, cropx + x0, cropy + y0, k) * (256 - wx) + try draw_texel(b, cropx + x0 + 1, cropy + y0, k) * wx;
+                int q = try draw_texel(b, cropx + x0, cropy + y0 + 1, k) * (256 - wx) + try draw_texel(b, cropx + x0 + 1, cropy + y0 + 1, k) * wx;
+                int v = (p * (256 - wy) + q * wy + 32768) >> 16;
+                out |= v << (k == 0 ? 16 : k == 1 ? 8 : k == 2 ? 0 : 24);
+            }
+            try draw_pix[y * w + x] = out;
+        }
+    }
+}

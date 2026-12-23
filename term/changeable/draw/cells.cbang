@@ -1,0 +1,165 @@
+// DRAW. Where a cell is: the font's size, the grid's, and the window's.
+//
+// On Linux the grid is stretched over the window: what is left when its size
+// is no whole number of cells is shared out among them, and the characters
+// grow with it once that makes a pixel. On macOS cells have the same size
+// everywhere and the rest is border.
+
+byte usedfont[512];                 // the font's name as it was asked for
+int usedfont_len;
+double usedfontsize;                // in points, as zoomed
+double defaultfontsize;
+
+int draw_basefont;                  // what the cell's size is measured from
+FontMetrics draw_basem;
+int draw_cellfont;                  // what the grid is written in
+FontMetrics draw_cellm;
+double draw_fontpx;                 // its size in pixels, before rounding
+double draw_scale = 1.0d;           // real pixels in a point
+bool draw_mac;
+int draw_pt = 1;                    // a point in whole pixels: thin lines
+bool draw_graphicsmode;             // cells 0.8 times as high (xsetgraphicsmode)
+bool draw_needclear;                // nothing of the last frame can be used
+
+double draw_cw; double draw_ch;     // a cell as drawn
+double draw_xs = 1.0d; double draw_ys = 1.0d;       // how far the grid is stretched
+
+double draw_dmax(double a, double b) { return a > b ? a : b; }
+int draw_round(double v) { return (int)floor(v + 0.5d); }
+int draw_ceil(double v) { return (int)ceil(v); }
+
+void draw_setplatform() {
+    draw_mac = try on_mac();
+    draw_scale = window_scale();
+    if (draw_scale < 1.0d) { draw_scale = 1.0d; }
+    draw_pt = draw_mac ? try imax(1, try draw_round(draw_scale)) : 1;
+    borderpx = draw_mac ? BORDER_POINTS * draw_pt : BORDER_POINTS;
+}
+
+// The size and stretch of a cell on the screen, from win.
+void draw_geometry() {
+    draw_xs = 1.0d; draw_ys = 1.0d;
+    if (!draw_mac) {
+        if (win.tw > 0 && term.col < MAXCOL) { draw_xs = (double)(win.w - 2 * borderpx) / try draw_dmax(1.0d, win.tw); }
+        if (win.th > 0 && term.row < MAXROW) { draw_ys = (double)(win.h - 2 * borderpx) / try draw_dmax(1.0d, win.th); }
+    }
+    draw_cw = win.cw * draw_xs;
+    draw_ch = win.ch * draw_ys;
+}
+
+int draw_cellx(int x) { return borderpx + try draw_round(x * draw_cw); }
+int draw_celly(int y) { return borderpx + try draw_round(y * draw_ch); }
+
+// Where the characters of row y stand. On macOS the font's ascent has a
+// fraction; font.cbang draws it into the characters, so its whole part is it.
+int draw_baseline(int y) {
+    int top = try draw_celly(y); int bottom = try draw_celly(y + 1);
+    double lineh = draw_cellm.ascent + draw_cellm.descent;
+    if (draw_mac) {
+        double extra = try draw_dmax(0.0d, bottom - top - lineh);
+        return (int)floor(top + ceil(extra / 2.0d / draw_scale) * draw_scale + draw_cellm.ascent);
+    }
+    int extra = try imax(0, bottom - top - (int)lineh);
+    return top + (extra + 1) / 2 + (int)draw_cellm.ascent;
+}
+
+int xdrawrowtop(int row) { return try draw_celly(try iclamp(row, 0, try imax(0, term.row - 1))); }
+int xdrawrowbottom(int row) { return try draw_celly(try iclamp(row, 0, try imax(0, term.row - 1)) + 1); }
+int xdrawcolleft(int col) { return try draw_cellx(col); }
+
+// The cell under a place in the window, always one that is there. Rows sit
+// where the smooth-scrolled grid is drawn at the moment.
+int xcolat(int x) {
+    double at = (x - borderpx) / draw_xs;
+    if (at > win.tw - 1) { at = win.tw - 1; }
+    if (at <= 0.0d) { return 0; }
+    return try ((int)at / imax(1, win.cw));
+}
+
+int xrowat(int y) {
+    int shift = try draw_round(try smoothscroll_view_shift() * draw_ch);
+    double at = (y - borderpx - shift) / draw_ys;
+    if (at > win.th - 1) { at = win.th - 1; }
+    if (at <= 0.0d) { return 0; }
+    return try ((int)at / imax(1, win.ch));
+}
+
+void xloadfonts(const byte[] pattern, int n, double px) {
+    if (n > len(usedfont) - 16) { n = len(usedfont) - 16; }
+    // zoomabs() hands over usedfont itself
+    for (int i = 0; i < n; i++) { try usedfont[i] = try pattern[i]; }
+    usedfont_len = n;
+    try draw_loadfonts(px);
+}
+
+void draw_loadfonts(double px) {
+    try draw_setplatform();
+    if (draw_mac && px > 0.0d && px < 1.0d) { px = 1.0d; }
+    bool own = px <= 0.0d || (!draw_mac && px <= 1.0d);     // the size in the font's name
+    int opened = try font_open(usedfont, usedfont_len, own ? 0.0d : px, draw_scale);
+    if (draw_basefont != 0) { try font_close(draw_basefont); }
+    draw_basefont = opened;
+    draw_basem = try font_metrics(draw_basefont);
+    usedfontsize = own ? draw_basem.px / draw_scale : px;
+    if (own) { defaultfontsize = usedfontsize; }
+    double high = !draw_mac && draw_graphicsmode ? 0.8d : 1.0d;
+    win.cw = try imax(1, (int)ceil(draw_basem.width / draw_scale)) * draw_pt;
+    win.ch = try imax(1, (int)ceil(draw_basem.height * high / draw_scale)) * draw_pt;
+    draw_fontpx = usedfontsize;
+    try draw_opencellfont();
+}
+
+void draw_opencellfont() {
+    if (draw_cellfont != 0) { try font_close(draw_cellfont); draw_cellfont = 0; }
+    byte name[512];
+    int n = try sput(name, 0, usedfont, 0, usedfont_len);
+    if (draw_mac) { draw_cellfont = try font_open(name, n, usedfontsize, draw_scale); }
+    else {
+        n = try sputs(name, n, ":st=cells");
+        draw_cellfont = try font_open(name, n, try draw_dmax(1.0d, try draw_round(draw_fontpx)), 1.0d);
+    }
+    draw_cellm = try font_metrics(draw_cellfont);
+    draw_newglyphs = true;
+    draw_needclear = true;
+}
+
+// The window changed size (0: only the font or the grid did).
+void cresize(int width, int height) {
+    if (width > 0) { win.w = width; }
+    if (height > 0) { win.h = height; }
+    if (draw_basefont != 0 && draw_mac && window_scale() != (float)draw_scale) { try draw_loadfonts(usedfontsize); }
+    int col = try iclamp((win.w - 2 * borderpx) / try imax(1, win.cw), 1, MAXCOL);
+    int row = try iclamp((win.h - 2 * borderpx) / try imax(1, win.ch), 1, MAXROW);
+    try tresize(col, row);
+    win.tw = col * win.cw;
+    win.th = row * win.ch;
+    try draw_geometry();
+    // The characters follow the stretched height; a change of less than a
+    // tenth of a pixel is let go, as it would be made and unmade all the time.
+    double px = try draw_dmax(1.0d, usedfontsize * draw_ys);
+    if (!draw_mac && fabs(px - draw_fontpx) > 0.10d) {
+        int was = try draw_round(draw_fontpx);
+        draw_fontpx = px;
+        if (try draw_round(px) != was) { try draw_opencellfont(); }
+    }
+    draw_needclear = true;
+    try sshind_resize();
+    try notif_resize();
+    try cmdline_resize();
+    try ttyresize(win.tw, win.th);
+}
+
+void zoomabs(double px) {
+    try draw_loadfonts(px);
+    try cresize(0, 0);
+    try redraw();
+}
+
+void zoom(double by) { try zoomabs(usedfontsize + by); }
+void zoomreset() { if (defaultfontsize > 0.0d) { try zoomabs(defaultfontsize); } }
+
+void xsetgraphicsmode(int set) {
+    if ((set != 0) == draw_graphicsmode) { return; }
+    draw_graphicsmode = set != 0;
+    if (!draw_mac) { try zoomabs(usedfontsize); }
+}

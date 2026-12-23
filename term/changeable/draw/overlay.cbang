@@ -1,0 +1,89 @@
+// DRAW. What the overlays (command line, ssh name, notifications) draw with,
+// only from their *_draw functions, which xfinishdraw calls. Later things
+// cover earlier ones.
+
+struct DrawOvFont { int handle; double scale; double size; double window; int used; FontMetrics m; }
+DrawOvFont draw_ov[8];
+bool draw_ovclip; int draw_ovl; int draw_ovt; int draw_ovr; int draw_ovb;
+
+// The terminal's font at its size times scale; ask each frame, do not keep it.
+int ov_font(double scale) {
+    int oldest = 0;
+    for (int i = 0; i < len(draw_ov); i++) {
+        if (try draw_ov[i].handle != 0 && try draw_ov[i].scale == scale && try draw_ov[i].size == usedfontsize && try draw_ov[i].window == draw_scale) {
+            try draw_ov[i].used = draw_frame;
+            return i + 1;
+        }
+        if (try draw_ov[i].handle == 0 || (try draw_ov[oldest].handle != 0 && try draw_ov[i].used < try draw_ov[oldest].used)) { oldest = i; }
+    }
+    // A slot used again: its characters in the atlas are of another font.
+    if (try draw_ov[oldest].handle != 0) { try font_close(try draw_ov[oldest].handle); draw_again = true; draw_newglyphs = true; }
+    DrawOvFont f;
+    f.handle = try font_open(usedfont, usedfont_len, usedfontsize * scale, draw_scale);
+    f.scale = scale; f.size = usedfontsize; f.window = draw_scale; f.used = draw_frame;
+    f.m = try font_metrics(f.handle);
+    try draw_ov[oldest] = f;
+    return oldest + 1;
+}
+
+FontMetrics ov_metrics(int font) { return try draw_ov[font - 1].m; }
+
+int ov_textwidth(int font, const byte[] s, int at, int n) {
+    int handle = try draw_ov[font - 1].handle;
+    int end = at + n;
+    double wide = 0.0d;
+    while (at < end) {
+        Utf8 c = try utf8decode(s, at, end - at);
+        if (c.len == 0) { break; }
+        at += c.len;
+        wide += try font_advance(handle, 0, c.u);
+    }
+    return (int)ceil(wide - 0.001d);
+}
+
+void draw_dynpush(int x, int y, int w, int h, int u, int v, int d) {
+    if (draw_ovclip) {
+        int x0 = try imax(x, draw_ovl); int x1 = try imin(x + w, draw_ovr);
+        int y0 = try imax(y, draw_ovt); int y1 = try imin(y + h, draw_ovb);
+        u += x0 - x; v += y0 - y;
+        x = x0; y = y0; w = x1 - x0; h = y1 - y0;
+    }
+    if (w <= 0 || h <= 0) { return; }
+    int k = draw_dynn >> 6; int at = (draw_dynn & 63) * 4;
+    if (k >= len(draw_dyn)) { try resize(draw_dyn, k + 16); }
+    try draw_dyn[k][at] = (x & 0xFFFF) | (y << 16);
+    try draw_dyn[k][at + 1] = w | (h << 16);
+    try draw_dyn[k][at + 2] = u | (v << 16);
+    try draw_dyn[k][at + 3] = d;
+    draw_dynn++;
+}
+
+void ov_rect(int x, int y, int w, int h, int color) { try draw_dynpush(x, y, w, h, 0, 0, color & 0xFFFFFF); }
+
+void ov_text(int font, int x, int baseline, const byte[] s, int at, int n, int color) {
+    int handle = try draw_ov[font - 1].handle;
+    int high = try draw_round(try draw_ov[font - 1].m.ascent + try draw_ov[font - 1].m.descent);
+    int top = baseline - try draw_round(try draw_ov[font - 1].m.ascent);
+    int end = at + n;
+    double pen = x;
+    while (at < end) {
+        Utf8 c = try utf8decode(s, at, end - at);
+        if (c.len == 0) { break; }
+        at += c.len;
+        double wide = try font_advance(handle, 0, c.u);
+        int px = try draw_round(pen);
+        int i = try draw_glyph(font, FONT_REGULAR, c.u);
+        DrawGlyph g = try draw_glyphs[i];
+        if (g.kind == DRAW_G_MASK) { try draw_dynpush(px + g.left, baseline - g.top, g.w, g.h, g.x, g.y, (color & 0xFFFFFF) | DRAW_K_MASK); }
+        else if (g.kind == DRAW_G_FIT && high > 0) {
+            g = try draw_glyphs[try draw_fitglyph(i, try imax(1, try draw_ceil(wide)), high)];
+            if (g.kind == DRAW_G_COLOUR) { try draw_dynpush(px + g.left, top + g.top, g.w, g.h, g.x, g.y, DRAW_K_COLOUR); }
+        }
+        pen += wide;
+    }
+}
+
+void ov_clip(int x, int y, int w, int h) {
+    draw_ovclip = w != 0;
+    draw_ovl = x; draw_ovt = y; draw_ovr = x + w; draw_ovb = y + h;
+}

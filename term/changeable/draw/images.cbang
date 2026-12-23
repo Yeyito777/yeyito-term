@@ -1,0 +1,173 @@
+// DRAW. Images and videos: quads between the lanes of cells.
+
+float draw_img[*][12];              // place, source rectangle, for a video its colours
+int draw_imgn;
+int draw_imgbuf; int draw_imgbuf_n;
+int draw_imgpipe; int draw_imgseen;
+int draw_vidpipe; int draw_vidseen;
+
+// A texture's (or for a video three textures') bindings, kept while frames use them.
+struct DrawBind { int tex; int cb; int cr; int bind; int frame; }
+DrawBind draw_binds[1024];
+
+int draw_bindfor(int tex, int cb, int cr) {
+    int empty = -1;
+    for (int i = 0; i < len(draw_binds); i++) {
+        int t = try draw_binds[i].tex;
+        if (t == 0) { if (empty < 0) { empty = i; } continue; }
+        if (t == tex && try draw_binds[i].cb == cb && try draw_binds[i].cr == cr) {
+            try draw_binds[i].frame = draw_frame;
+            return try draw_binds[i].bind;
+        }
+    }
+    if (empty < 0) { return 0; }
+    DrawBind b;
+    b.tex = tex; b.cb = cb; b.cr = cr; b.frame = draw_frame;
+    if (cb == 0) { int r[] = { draw_view, tex, 0 }; b.bind = try gpu_bind(draw_imgpipe, r); }
+    else { int r[] = { draw_view, tex, cb, cr, 0 }; b.bind = try gpu_bind(draw_vidpipe, r); }
+    try draw_binds[empty] = b;
+    return b.bind;
+}
+
+// Let go of bindings no image of this frame has, and send the quads.
+void draw_imagesready() {
+    for (int i = 0; i < len(draw_binds); i++) {
+        if (try draw_binds[i].tex == 0 || try draw_binds[i].frame == draw_frame) { continue; }
+        gpu_free(try draw_binds[i].bind) catch { }
+        DrawBind none;
+        try draw_binds[i] = none;
+    }
+    if (draw_imgn == 0) { return; }
+    if (draw_imgn > draw_imgbuf_n || draw_imgbuf == 0) {
+        if (draw_imgbuf != 0) { gpu_free(draw_imgbuf) catch { } }
+        draw_imgbuf_n = try imax(64, draw_imgn * 2);
+        draw_imgbuf = try gpu_buffer(draw_imgbuf_n * 48, GPU_VERTEX);
+    }
+    for (int i = 0; i < draw_imgn; i++) { try gpu_write_floats(draw_imgbuf, i * 48, draw_img[i]); }
+}
+
+void draw_unbindall() {
+    for (int i = 0; i < len(draw_binds); i++) {
+        if (try draw_binds[i].tex != 0) { gpu_free(try draw_binds[i].bind) catch { } }
+        DrawBind none;
+        try draw_binds[i] = none;
+    }
+}
+
+void draw_imagepipes(bool video) {
+    if (draw_imgpipe == 0 || draw_imgseen != asset_version("image.wgsl")) {
+        try draw_unbindall();
+        int p = try draw_pipe("image.wgsl", 4, 3);
+        if (draw_imgpipe != 0) { gpu_free(draw_imgpipe) catch { } }
+        draw_imgpipe = p;
+        draw_imgseen = asset_version("image.wgsl");
+    }
+    if (video && (draw_vidpipe == 0 || draw_vidseen != asset_version("video.wgsl"))) {
+        try draw_unbindall();
+        int p = try draw_pipe("video.wgsl", 4, 3);
+        if (draw_vidpipe != 0) { gpu_free(draw_vidpipe) catch { } }
+        draw_vidpipe = p;
+        draw_vidseen = asset_version("video.wgsl");
+    }
+}
+
+// The pixels a rectangle covers whose sides may lie between pixels: those
+// whose middle is inside, as the GPU has it.
+int draw_edge(double v) { return (int)ceil(v - 0.5d); }
+
+void xdrawimage(GraphicsPlacementView p) {
+    if (draw_again) { return; }
+    double sx = draw_mac ? 1.0d : draw_xs; double sy = draw_mac ? 1.0d : draw_ys;
+    int cx = try draw_cellx(p.column); int cy = try draw_celly(p.row);
+    int cr = try draw_cellx(p.column + p.columns); int cb = try draw_celly(p.row + p.rows);
+    double x = cx + p.pixel_x * sx;
+    double y = cy + p.pixel_y * sy;
+    double w = p.natural_size != 0 ? p.source_width * sx : (double)(cr - cx);
+    double h = p.natural_size != 0 ? p.source_height * sy : (double)(cb - cy);
+    // It moves with the line it hangs on and is cut to that line's band.
+    try smoothscroll_image(p.anchor);
+    try draw_begincell(p.column, p.row);
+    try smoothscroll_image(NOLINE);
+    y += draw_dy;
+    int right = draw_mac ? borderpx + win.tw : win.w - borderpx;
+    int bottom = draw_mac ? borderpx + win.th : win.h - borderpx;
+    if (x >= right || x + w <= borderpx || y >= bottom || y + h <= borderpx) { try draw_endcell(); return; }
+    VideoFrameView v;
+    int bind = 0;
+    if (p.video != 0) {
+        try video_drawn(p.video);
+        v = try video_frame(p.video);
+        if (!v.ok) { try draw_endcell(); return; }
+        try draw_imagepipes(true);
+        bind = try draw_bindfor(v.y, v.cb, v.cr);
+    } else {
+        int tex = try graphics_texture(p.serial);
+        if (tex == 0) { try draw_endcell(); return; }
+        try draw_imagepipes(false);
+        bind = try draw_bindfor(tex, 0, 0);
+    }
+    if (bind == 0 || p.image_width < 1 || p.image_height < 1) { try draw_endcell(); return; }
+
+    // One below the text that copies as text is selected as one thing: its
+    // cells get the selection's background, under it.
+    bool region = draw_selon && try selectedregion(p.column, p.row, p.columns, p.rows);
+    if (region && p.has_text && p.z < 0 && p.z >= -1073741824) {
+        try draw_rect(DRAW_BGS, cx, cy, cr - cx, cb - cy, draw_pal[selectionbg]);
+        try draw_lanesnow();
+    }
+
+    if (draw_imgn >= len(draw_img)) { try resize(draw_img, draw_imgn + 32); }
+    int i = draw_imgn;
+    try draw_img[i][0] = (float)x;
+    try draw_img[i][1] = (float)y;
+    try draw_img[i][2] = (float)w;
+    try draw_img[i][3] = (float)h;
+    if (p.video != 0) {
+        // The source rectangle is in the size it was declared with; the
+        // pictures may be coded in another.
+        double vx = (double)v.width / p.image_width; double vy = (double)v.height / p.image_height;
+        double vw = try draw_dmax(1.0d, v.width); double vh = try draw_dmax(1.0d, v.height);
+        try draw_img[i][4] = (float)((p.source_x * vx + 0.5d) / vw);
+        try draw_img[i][5] = (float)((p.source_y * vy + 0.5d) / vh);
+        try draw_img[i][6] = (float)(((p.source_x + p.source_width) * vx - 0.5d) / vw);
+        try draw_img[i][7] = (float)(((p.source_y + p.source_height) * vy - 0.5d) / vh);
+        try draw_img[i][8] = v.matrix == 0 ? 0.299 : v.matrix == 1 ? 0.2126 : 0.2627;
+        try draw_img[i][9] = v.matrix == 0 ? 0.114 : v.matrix == 1 ? 0.0722 : 0.0593;
+        try draw_img[i][10] = v.fullrange ? 1.0 : 0.0;
+    } else {
+        double iw = p.image_width; double ih = p.image_height;
+        try draw_img[i][4] = (float)((p.source_x + 0.5d) / iw);
+        try draw_img[i][5] = (float)((p.source_y + 0.5d) / ih);
+        try draw_img[i][6] = (float)((p.source_x + p.source_width - 0.5d) / iw);
+        try draw_img[i][7] = (float)((p.source_y + p.source_height - 0.5d) / ih);
+    }
+    draw_imgn++;
+    try draw_addop(p.video != 0 ? DRAW_OP_VIDEO : DRAW_OP_IMAGE, i, bind);
+    int l = borderpx; int t = borderpx; int r = right; int b = bottom;
+    if (draw_clip) {
+        if (draw_mac) { l = try imax(l, draw_cl); t = try imax(t, draw_ct); r = try imin(r, draw_cr); b = try imin(b, draw_cb); }
+        else { l = draw_cl; t = draw_ct; r = draw_cr; b = draw_cb; }
+    }
+    try draw_ops[draw_opn - 1].sx = l;
+    try draw_ops[draw_opn - 1].sy = t;
+    try draw_ops[draw_opn - 1].sw = r - l;
+    try draw_ops[draw_opn - 1].sh = b - t;
+
+    bool chosen = p.selected != 0 || (p.z >= 0 && region);
+    if (chosen) {
+        // All of it is one thing that is selected or not, however many cells.
+        int x0 = try imax(l, try draw_edge(x)); int x1 = try imin(r, try draw_edge(x + w));
+        int y0 = try imax(t, try draw_edge(y)); int y1 = try imin(b, try draw_edge(y + h));
+        try draw_endcell();
+        try draw_rect(DRAW_BGS, x0, y0, x1 - x0, y1 - y0, draw_pal[selectionbg] | DRAW_K_TINT);
+        try draw_lanesnow();
+    }
+    try draw_endcell();                     // the cells over it move and are cut by their own rows
+    GridClip c = try smoothscroll_image_clip(p.column, p.row);
+    ImageOcclusionClip o;
+    o.on = c.on; o.top = c.top; o.end = c.end; o.left = c.left; o.right = c.right;
+    try image_occlusion_draw_clipped(p, term.col, term.row, !chosen, o);
+    try draw_lanesnow();
+}
+
+void xoccludecell(Glyph g, int x, int y) { try draw_cell(g, x, y, true); }

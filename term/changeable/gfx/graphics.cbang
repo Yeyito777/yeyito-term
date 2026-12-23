@@ -61,3 +61,4 @@ void graphics_frame_begin() { }
 int graphics_texture(long serial) { return 0; }
 void graphics_frame_end() { }
 void graphics_hidden() { }                                          // the window cannot be seen: free what can be made again
+bool graphics_prepare(int alt, int first_row, int end_row) { return true; }     // false: a picture is still being unpacked, no frame now

@@ -1,42 +1,527 @@
-// DRAW. Everything that reaches the window: what x.c and render/gpu.c draw on
-// Linux and backend.m and renderer.m on macOS. STUB.
-// Colours are 0xRRGGBB, places are the window's real pixels, unless a function
-// says cells.
+// DRAW. A frame: what x.c and render/gpu.c draw on Linux and backend.m and
+// renderer.m on macOS. Everything is drawn anew in each frame, but the grid's
+// rows are kept as records in GPU memory, and only a row that changed is made
+// and sent again. So a key costs one row, the cursor and one pass.
+//
+// A record is one rectangle, character or picture of a character: four ints,
+// see assets/cells.wgsl. Those of a row are sorted into four lanes, because
+// everything in one lane, of all rows, lies under all of the next: backgrounds,
+// characters, colour pictures, then blocks and lines. What lasts one frame only
+// (the cursor, cells over images, overlays, lines passing by while scrolling)
+// goes into a second buffer, in the order it is drawn.
+//
+// Places are the window's real pixels, unless a function says cells.
 
-// Colours by number (config.cbang), as OSC 4, 10, 11, 12 change them.
-void xloadcols() { }
-int xsetcolorname(int i, const byte[] name, int n) { return 1; }    // "#rrggbb", "rgb:rr/gg/bb" or a name; n 0: the default. 0 if done
-int xgetcolor(int i) { return try colorname(i); }                   // -1 for none
+const int DRAW_BGS = 0;
+const int DRAW_TEXT = 1;
+const int DRAW_PICT = 2;
+const int DRAW_DECO = 3;
+const int DRAW_LANES = 4;
 
-// The font and what follows from it: win.cw, win.ch, win.tw, win.th and, through
-// tresize() and ttyresize(), the grid.
-void xloadfonts(const byte[] pattern, int n, double px) { }         // px 0: the pattern's
-void cresize(int width, int height) { }                             // the window changed size; 0: only the grid did
-void zoom(double by) { }
-void zoomabs(double px) { }
-void zoomreset() { }
-void xsetgraphicsmode(int set) { }                                  // cells of another height for pictures made of half blocks
+const int DRAW_K_RECT = 0;          // the kinds in cells.wgsl, bits 26 up
+const int DRAW_K_MASK = 0x4000000;
+const int DRAW_K_COLOUR = 0x8000000;
+const int DRAW_K_TINT = 0xC000000;
 
-// Only draw() of core/term.cbang calls these, in this order: xstartdraw (false: no
-// frame now), xdrawline for each row that changed, xdrawcursor, xfinishdraw.
-bool xstartdraw() { return false; }
-void xdrawline(int line, int x1, int y, int x2) { }
-void xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og) { }
-void xfinishdraw() { }                      // calls graphics_draw_rows and the overlays' draw functions
-void xneedclear() { }                       // the next frame begins from nothing
+const int DRAW_CHUNK = 64;          // records sent at a time
+const int DRAW_LANECHUNKS = 64;
+int draw_lane[DRAW_LANES][DRAW_LANECHUNKS][256];
+int draw_lanen[DRAW_LANES];
 
-int xdrawrowtop(int row) { return borderpx + row * win.ch; }
-int xdrawrowbottom(int row) { return borderpx + (row + 1) * win.ch; }
+int draw_rowbuf;                    // the kept rows: row y's lane l begins at record y * draw_stride + draw_laneat[l]
+int draw_rowbuf_rows;
+int draw_stride;
+int draw_laneat[DRAW_LANES];
+int draw_stridecols;
+int draw_rown[MAXROW][DRAW_LANES];  // how many records each has
+int draw_rowframe[MAXROW];          // the frame it was last made in
 
-// Called back by gfx/ while xfinishdraw draws a layer of images.
-void xdrawimage(GraphicsPlacementView p) { }
-void xoccludecell(Glyph g, int x, int y) { }        // draw this cell again over the image
+int draw_dyn[*][256];               // this frame's other records
+int draw_dynn;
+int draw_dynbuf; int draw_dynbuf_chunks;
 
-// Overlays (command line, ssh name, notifications) draw with these, only from
-// their *_draw functions. Later ones cover earlier ones.
-int ov_font(double scale) { return 0; }     // the terminal's font at its size times scale; ask each frame, do not keep it
-FontMetrics ov_metrics(int font) { FontMetrics m; return m; }
-int ov_textwidth(int font, const byte[] s, int at, int n) { return 0; }     // UTF-8
-void ov_rect(int x, int y, int w, int h, int color) { }
-void ov_text(int font, int x, int baseline, const byte[] s, int at, int n, int color) { }
-void ov_clip(int x, int y, int w, int h) { }        // until the next ov_clip; w 0: none
+struct DrawRange { int lane; int first; int count; }
+DrawRange draw_extra[*];            // lines that are no kept row: pieces of draw_dyn by lane
+int draw_extran;
+
+// What the pass does, in order.
+const int DRAW_OP_DYN = 0;          // records first..first+count of draw_dyn
+const int DRAW_OP_LANE = 1;         // lane `first` of all rows
+const int DRAW_OP_IMAGE = 2;        // record `first` of draw_img with bindings `count`
+const int DRAW_OP_VIDEO = 3;
+struct DrawOp { int op; int first; int count; int sx; int sy; int sw; int sh; }
+DrawOp draw_ops[*];
+int draw_opn;
+
+int draw_view;                      // uniform: the canvas's size
+int draw_cellpipe; int draw_cellbind; int draw_cellseen; int draw_bindatlas;
+byte draw_src[16384];
+int draw_frame;
+int draw_canvasw; int draw_canvash;
+
+// The records being made are moved by draw_dy and, with draw_clip, cut to a
+// rectangle: smooth scrolling (reference/smooth-scroll.md).
+int draw_dy;
+bool draw_clip; int draw_cl; int draw_cr; int draw_ct; int draw_cb;
+
+int draw_curline;                   // asked once a frame
+Point draw_prompt;
+bool draw_selon; bool draw_matchon;
+int draw_clear;                     // the colour behind everything
+bool draw_wasreverse;
+
+void draw_push(int lane, int a, int b, int c, int d) {
+    int n = try draw_lanen[lane];
+    int k = n >> 6; int at = (n & 63) * 4;
+    if (k >= DRAW_LANECHUNKS) { return; }
+    try draw_lane[lane][k][at] = a;
+    try draw_lane[lane][k][at + 1] = b;
+    try draw_lane[lane][k][at + 2] = c;
+    try draw_lane[lane][k][at + 3] = d;
+    try draw_lanen[lane] = n + 1;
+}
+
+// w * h pixels at x, y; u, v: where they begin in the atlas.
+void draw_quad(int lane, int x, int y, int w, int h, int u, int v, int d) {
+    y += draw_dy;
+    if (draw_clip) {
+        int x0 = x > draw_cl ? x : draw_cl; int x1 = x + w < draw_cr ? x + w : draw_cr;
+        int y0 = y > draw_ct ? y : draw_ct; int y1 = y + h < draw_cb ? y + h : draw_cb;
+        if (x1 <= x0 || y1 <= y0) { return; }
+        u += x0 - x; v += y0 - y;
+        x = x0; y = y0; w = x1 - x0; h = y1 - y0;
+    }
+    if (w <= 0 || h <= 0) { return; }
+    try draw_push(lane, (x & 0xFFFF) | (y << 16), w | (h << 16), u | (v << 16), d);
+}
+
+void draw_rect(int lane, int x, int y, int w, int h, int colour) { try draw_quad(lane, x, y, w, h, 0, 0, colour); }
+
+// The shift and clip of the cells from (x, y) on, to the end of their segment.
+void draw_begincell(int x, int y) {
+    draw_dy = try draw_round(try smoothscroll_shift(x, y) * draw_ch);
+    GridClip c = try smoothscroll_clip(x, y);
+    draw_clip = c.on;
+    if (c.on) {
+        draw_ct = try draw_celly(c.top);
+        draw_cb = try draw_celly(c.end);
+        draw_cl = c.left == 0 ? 0 : try draw_cellx(c.left);
+        draw_cr = c.right >= term.col ? win.w : try draw_cellx(c.right);
+    }
+}
+
+void draw_endcell() { draw_dy = 0; draw_clip = false; }
+
+bool draw_isblock(int u) { return BLOCKDRAW && (u == 0x2580 || u == 0x2584 || u == 0x2588); }
+
+// What stands in a cell: its character and the lines on it. cw: how wide the
+// cell is, uw: its first column alone, which is as far as lines go.
+void draw_content(Glyph g, int cx, int cy, int cw, int uw, int ch, int base, int fg) {
+    int u = g.u;
+    if (u != ' ' && u != 0) {
+        if (try draw_isblock(u)) {
+            // Exact rectangles: a font's own leave hairlines between cells.
+            int top = u == 0x2584 ? ch / 2 : 0;
+            int high = u == 0x2580 ? (ch + 1) / 2 : ch - top;
+            try draw_rect(DRAW_DECO, cx, cy + top, cw, high, fg);
+        } else {
+            int style = ((g.mode & ATTR_ITALIC) != 0 ? 1 : 0) | ((g.mode & ATTR_BOLD) != 0 ? 2 : 0) | ((g.mode & ATTR_EMOJI) != 0 ? 4 : 0);
+            int i = try draw_glyph(0, style, u);
+            int kind = try draw_glyphs[i].kind;
+            if (kind == DRAW_G_MASK) {
+                DrawGlyph p = try draw_glyphs[i];
+                try draw_quad(DRAW_TEXT, cx + p.left, base - p.top, p.w, p.h, p.x, p.y, fg | DRAW_K_MASK);
+            } else if (kind == DRAW_G_FIT) {
+                DrawGlyph p = try draw_glyphs[try draw_fitglyph(i, cw, ch)];
+                if (p.kind == DRAW_G_COLOUR) { try draw_quad(DRAW_PICT, cx + p.left, cy + p.top, p.w, p.h, p.x, p.y, DRAW_K_COLOUR); }
+            }
+        }
+    }
+    if ((g.mode & (ATTR_UNDERLINE | ATTR_STRUCK)) != 0) {
+        if ((g.mode & ATTR_UNDERLINE) != 0) { try draw_rect(DRAW_DECO, cx, base + draw_pt, uw, draw_pt, fg); }
+        if ((g.mode & ATTR_STRUCK) != 0) { try draw_rect(DRAW_DECO, cx, cy + ch / 2, uw, draw_pt, fg); }
+    }
+}
+
+// One cell with its background, whatever that is: over an image, under the cursor.
+void draw_cell(Glyph g, int x, int y, bool highlights) {
+    if (g.mode == ATTR_WDUMMY) { return; }
+    if (highlights && !try smoothscroll_plain()) {
+        if (draw_selon && try selected(x, y)) { g.mode |= ATTR_SELECTED; }
+        if (draw_matchon && try search_matched(x, y)) { g.mode |= ATTR_MATCH; }
+    }
+    DrawPair c = try draw_resolve(g, try smoothscroll_plain() ? NOROW : y);
+    int cx = try draw_cellx(x); int cy = try draw_celly(y);
+    int uw = try draw_cellx(x + 1) - cx;
+    int cw = (g.mode & ATTR_WIDE) != 0 ? try draw_cellx(x + 2) - cx : uw;
+    int ch = try draw_celly(y + 1) - cy;
+    try draw_begincell(x, y);
+    try draw_rect(DRAW_BGS, cx, cy, cw, ch, c.bg);
+    // Concealed text paints nothing.
+    if ((g.mode & ATTR_INVISIBLE) == 0) { try draw_content(g, cx, cy, cw, uw, ch, try draw_baseline(y), c.fg); }
+    try draw_endcell();
+}
+
+// A piece of a line whose cells share one shift and clip.
+void draw_segment(int line, int x1, int y, int x2) {
+    bool plain = try smoothscroll_plain();
+    int hy = plain ? NOROW : y;
+    bool selon = draw_selon && !plain; bool matchon = draw_matchon && !plain;
+    int cy = try draw_celly(y); int ch = try draw_celly(y + 1) - cy;
+    int base = try draw_baseline(y);
+    int dfg = draw_pal[defaultfg]; int dbg = draw_pal[defaultbg];
+    bool simple = (win.mode & MODE_REVERSE) == 0 && debug_mode == 0 && (hy == NOROW || hy != draw_curline);
+    int runx = 0; int runw = 0; int runbg = draw_clear;
+    int next = try draw_cellx(x1);
+    try draw_begincell(x1, y);
+    for (int x = x1; x < x2; x++) {
+        int cx = next;
+        next = borderpx + (int)floor((x + 1) * draw_cw + 0.5d);
+        Glyph g = try glyphs[line].g[x];
+        if (g.mode == ATTR_WDUMMY) { continue; }
+        if (selon && try selected(x, y)) { g.mode |= ATTR_SELECTED; }
+        if (matchon && try search_matched(x, y)) { g.mode |= ATTR_MATCH; }
+        int fg; int bg;
+        if (simple && g.bg == defaultbg && (g.mode & (ATTR_SELECTED | ATTR_MATCH | ATTR_BOLD_FAINT | ATTR_REVERSE | ATTR_BLINK | ATTR_INVISIBLE)) == 0) {
+            fg = g.fg == defaultfg ? dfg : try draw_colour(g.fg);
+            bg = dbg;
+        } else {
+            DrawPair c = try draw_resolve(g, hy);
+            fg = c.fg; bg = c.bg;
+        }
+        int cw = next - cx;
+        if ((g.mode & ATTR_WIDE) != 0) { cw = try draw_cellx(x + 2) - cx; }
+        if (bg == runbg && runx + runw == cx) { runw += cw; }
+        else {
+            if (runbg != draw_clear) { try draw_rect(DRAW_BGS, runx, cy, runw, ch, runbg); }
+            runx = cx; runw = cw; runbg = bg;
+        }
+        if ((g.u == ' ' && (g.mode & (ATTR_UNDERLINE | ATTR_STRUCK)) == 0) || (g.mode & ATTR_INVISIBLE) != 0) { continue; }
+        try draw_content(g, cx, cy, cw, next - cx, ch, base, fg);
+    }
+    if (runbg != draw_clear) { try draw_rect(DRAW_BGS, runx, cy, runw, ch, runbg); }
+    if (debug_mode != 0 && !plain && draw_prompt.x >= 0 && y >= draw_prompt.x && y <= draw_prompt.y) { try draw_promptlabel(x1, y, cy, ch, base); }
+    try draw_endcell();
+}
+
+// With -d the lines taken for the prompt say so, after their text.
+void draw_promptlabel(int x1, int y, int cy, int ch, int base) {
+    byte label[16];
+    copy(label, "     prompt line");
+    int at = try draw_cellx(try imax(0, try tlinelen(y)));
+    int wide = len(label) * win.cw;
+    if (at + wide > win.w - borderpx) { return; }
+    try draw_rect(DRAW_DECO, at, cy, wide, ch, draw_pal[debug_prompt_bg]);
+    for (int i = 0; i < len(label); i++) {
+        DrawGlyph p = try draw_glyphs[try draw_glyph(0, FONT_REGULAR, try label[i])];
+        if (p.kind == DRAW_G_MASK) { try draw_quad(DRAW_DECO, at + i * win.cw + p.left, base - p.top, p.w, p.h, p.x, p.y, draw_pal[debug_prompt_fg] | DRAW_K_MASK); }
+    }
+}
+
+// Move the lanes to the end of this frame's records, one lane after the other.
+void draw_lanestodyn(bool extra) {
+    for (int l = 0; l < DRAW_LANES; l++) {
+        int n = try draw_lanen[l];
+        if (n == 0) { continue; }
+        if (extra) {
+            DrawRange r;
+            r.lane = l; r.first = draw_dynn; r.count = n;
+            if (draw_extran >= len(draw_extra)) { try resize(draw_extra, draw_extran + 64); }
+            try draw_extra[draw_extran] = r;
+            draw_extran++;
+        }
+        while (((draw_dynn + n) >> 6) >= len(draw_dyn)) { try resize(draw_dyn, len(draw_dyn) + 16); }
+        for (int i = 0; i < n; i++) {
+            int k = draw_dynn >> 6; int at = (draw_dynn & 63) * 4;
+            int from = (i & 63) * 4;
+            for (int j = 0; j < 4; j++) { try draw_dyn[k][at + j] = try draw_lane[l][i >> 6][from + j]; }
+            draw_dynn++;
+        }
+        try draw_lanen[l] = 0;
+    }
+}
+
+void draw_addop(int op, int first, int count) {
+    if (op == DRAW_OP_DYN) {
+        if (count <= 0) { return; }
+        if (draw_opn > 0 && try draw_ops[draw_opn - 1].op == DRAW_OP_DYN && try draw_ops[draw_opn - 1].first + try draw_ops[draw_opn - 1].count == first) {
+            try draw_ops[draw_opn - 1].count += count;
+            return;
+        }
+    }
+    if (draw_opn >= len(draw_ops)) { try resize(draw_ops, draw_opn + 64); }
+    DrawOp o;
+    o.op = op; o.first = first; o.count = count;
+    try draw_ops[draw_opn] = o;
+    draw_opn++;
+}
+
+// The lanes as they are now are the next thing drawn.
+void draw_lanesnow() {
+    int first = draw_dynn;
+    try draw_lanestodyn(false);
+    try draw_addop(DRAW_OP_DYN, first, draw_dynn - first);
+}
+
+void xdrawline(int line, int x1, int y, int x2) {
+    if (line == NOLINE || draw_again) { return; }
+    for (int x = x1; x < x2; ) {
+        int end = try smoothscroll_segment(y, x, x2);
+        if (end <= x) { end = x2; }
+        try draw_segment(line, x, y, end);
+        x = end;
+    }
+    bool kept = y >= 0 && y < term.row && x1 == 0 && !try smoothscroll_plain() && try draw_rowframe[y] != draw_frame;
+    if (!kept) { try draw_lanestodyn(true); return; }
+    try draw_rowframe[y] = draw_frame;
+    for (int l = 0; l < DRAW_LANES; l++) {
+        int n = try draw_lanen[l];
+        try draw_rown[y][l] = n;
+        int at = (y * draw_stride + try draw_laneat[l]) * 16;
+        for (int k = 0; k * DRAW_CHUNK < n; k++) { try gpu_write_ints(draw_rowbuf, at + k * DRAW_CHUNK * 16, draw_lane[l][k]); }
+        try draw_lanen[l] = 0;
+    }
+}
+
+int draw_shader(const byte[] name) {
+    fill(draw_src, 0);
+    int n = try asset_read(name, draw_src);
+    return try gpu_shader(draw_src);
+}
+
+int draw_pipe(const byte[] name, int attr, int attrs) {
+    int s = try draw_shader(name);
+    int options[14];
+    options[0] = GPU_INSTANCE_ATTRS;
+    for (int i = 0; i < attrs; i++) { try options[1 + i] = attr; }
+    try options[attrs + 1] = GPU_BLEND;
+    try options[attrs + 2] = GPU_BLEND_ALPHA;
+    try options[attrs + 3] = GPU_TOPOLOGY;
+    try options[attrs + 4] = GPU_TRIANGLE_STRIP;
+    int p = try gpu_pipeline_with(s, options);
+    try gpu_free(s);
+    return p;
+}
+
+// Everything on the GPU that has to be there before a frame.
+void draw_prepare() {
+    if (draw_view == 0) { draw_view = try gpu_buffer(16, GPU_UNIFORM); draw_canvasw = 0; }
+    if (gpu_width() != win.w || gpu_height() != win.h || draw_canvasw != win.w || draw_canvash != win.h) {
+        try gpu_resize(win.w, win.h);
+        float size[4];
+        size[0] = (float)win.w; size[1] = (float)win.h;
+        try gpu_write_floats(draw_view, 0, size);
+        draw_canvasw = win.w; draw_canvash = win.h;
+    }
+    if (draw_cellpipe == 0 || draw_cellseen != asset_version("cells.wgsl")) {
+        int p = try draw_pipe("cells.wgsl", GPU_U32, 4);
+        if (draw_cellpipe != 0) { gpu_free(draw_cellpipe) catch { } }
+        draw_cellpipe = p;
+        draw_cellseen = asset_version("cells.wgsl");
+        draw_bindatlas = 0;
+    }
+    if (try draw_fontnews()) { draw_newglyphs = true; }
+    if (draw_newglyphs) { try draw_forgetglyphs(); }
+    if (draw_atlas == 0) { draw_atlas = try gpu_texture(DRAW_ATLAS_W, draw_atlas_h, GPU_NEAREST); }
+    if (draw_bindatlas != draw_atlas) {
+        if (draw_cellbind != 0) { gpu_free(draw_cellbind) catch { } }
+        int r[] = { draw_view, GPU_NO_SAMPLER, draw_atlas, 0 };
+        draw_cellbind = try gpu_bind(draw_cellpipe, r);
+        draw_bindatlas = draw_atlas;
+    }
+    if (draw_rowbuf == 0 || draw_stridecols != term.col || draw_rowbuf_rows < term.row) {
+        int cols = (term.col + DRAW_CHUNK - 1) & ~(DRAW_CHUNK - 1);
+        draw_laneat[DRAW_TEXT] = cols;
+        draw_laneat[DRAW_PICT] = 2 * cols;
+        draw_laneat[DRAW_DECO] = 3 * cols;
+        draw_stride = 6 * cols + DRAW_CHUNK;
+        draw_stridecols = term.col;
+        draw_rowbuf_rows = term.row;
+        if (draw_rowbuf != 0) { gpu_free(draw_rowbuf) catch { } }
+        draw_rowbuf = try gpu_buffer(draw_stride * draw_rowbuf_rows * 16, GPU_VERTEX);
+        draw_needclear = true;
+    }
+}
+
+// Characters that had no font yet are looked for again once there is news.
+bool draw_fontnews() { return draw_waiting && try font_version() != draw_fontversion; }
+
+// Whether a frame has to be made although nothing on the screen changed: the
+// last could not be shown, or a font was found. The loop asks every tick.
+bool xneedframe() { return draw_again || try draw_fontnews(); }
+
+void xneedclear() { draw_needclear = true; }
+
+bool xstartdraw() {
+    if ((win.mode & MODE_SYNC) != 0) { return false; }
+    if (!gpu_ok() || win.w < 1 || win.h < 1 || term.row < 1 || draw_cellfont == 0) { return false; }
+    if ((win.mode & MODE_VISIBLE) == 0 || (win.mode & MODE_ONSCREEN) == 0) { draw_again = false; try graphics_hidden(); return false; }
+    if (gpu_busy()) { draw_again = true; return false; }
+    Point rows = try smoothscroll_rows();
+    if (!try graphics_prepare(try tisaltscreen(), rows.x, rows.y)) { draw_again = true; return false; }
+    draw_again = false;
+    if (!draw_pal_ok) { try xloadcols(); }
+    try draw_prepare();
+    bool reverse = (win.mode & MODE_REVERSE) != 0;
+    if (reverse != draw_wasreverse) { draw_wasreverse = reverse; draw_needclear = true; }
+    draw_clear = reverse ? draw_pal[defaultfg] : draw_pal[defaultbg];
+    draw_frame++;
+    if (try smoothscroll_needs_full()) { draw_needclear = true; }
+    if (draw_needclear) {
+        for (int y = 0; y < MAXROW; y++) { try fill(draw_rown[y], 0); }
+        try tfulldirt();
+        draw_needclear = false;
+    }
+    draw_curline = try vimnav_curline_y();
+    draw_prompt.x = -1; draw_prompt.y = -1;
+    if (debug_mode != 0) { draw_prompt = try vimnav_prompt_line_range(); }
+    draw_selon = try selection_active();
+    draw_matchon = try search_active();
+    draw_dynn = 0; draw_opn = 0; draw_extran = 0;
+    draw_curops = false;
+    fill(draw_lanen, 0);
+    try draw_endcell();
+    try video_begin_frame();
+    try image_occlusion_begin();
+    return true;
+}
+
+// The cursor lies over everything on the grid, so it is remembered here and
+// comes up in xfinishdraw. There is no old one to remove: it was never part
+// of a row.
+bool draw_curops;
+int draw_curx; int draw_cury; Glyph draw_curg;
+
+void xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og) {
+    draw_curops = true;
+    draw_curx = cx; draw_cury = cy; draw_curg = g;
+    draw_curshape = win.cursor;
+}
+int draw_curshape;                  // draw() changes win.cursor around the call
+
+void draw_cursor() {
+    bool owned = try vimnav_terminal_owned();
+    if (((win.mode & MODE_HIDE) != 0 && !owned) || try cmdline_active()) { return; }
+    int x = draw_curx; int y = draw_cury;
+    Glyph g = draw_curg;
+    g.mode &= ATTR_BOLD | ATTR_ITALIC | ATTR_UNDERLINE | ATTR_STRUCK | ATTR_WIDE | ATTR_EMOJI;
+    int colour;
+    if (owned) {
+        g.fg = defaultbg;
+        g.bg = DRAW_TRUECOL | 0xFF6B6B;
+        colour = 0xFF6B6B;
+    } else if ((win.mode & MODE_REVERSE) != 0) {
+        bool under = draw_selon && try selected(x, y);
+        g.mode |= ATTR_REVERSE;
+        g.bg = defaultfg;
+        g.fg = under ? defaultrcs : defaultcs;
+        colour = try draw_colour(under ? defaultcs : defaultrcs);
+    } else {
+        g.fg = defaultbg;
+        g.bg = defaultcs;
+        colour = draw_pal[defaultcs];
+    }
+    if ((win.mode & MODE_FOCUSED) != 0 && draw_curshape <= 2 || (win.mode & MODE_FOCUSED) != 0 && draw_curshape == 7) {
+        if (draw_curshape == 7) { g.u = 0x2603; }
+        // Its own colours win over a selection's, or it would vanish in one.
+        try draw_cell(g, x, y, false);
+        return;
+    }
+    int cx = try draw_cellx(x); int cy = try draw_celly(y);
+    int cw = try draw_cellx(x + 1) - cx; int ch = try draw_celly(y + 1) - cy;
+    int thick = CURSOR_THICKNESS * draw_pt;
+    try draw_begincell(x, y);
+    if ((win.mode & MODE_FOCUSED) != 0) {
+        if (draw_curshape <= 4) { try draw_rect(DRAW_DECO, cx, cy + ch - thick, cw, thick, colour); }
+        else { try draw_rect(DRAW_DECO, cx, cy, thick, ch, colour); }
+    } else {
+        try draw_rect(DRAW_DECO, cx, cy, cw, draw_pt, colour);
+        try draw_rect(DRAW_DECO, cx, cy, draw_pt, ch, colour);
+        try draw_rect(DRAW_DECO, cx + cw - draw_pt, cy, draw_pt, ch, colour);
+        try draw_rect(DRAW_DECO, cx, cy + ch - draw_pt, cw, draw_pt, colour);
+    }
+    try draw_endcell();
+}
+
+int draw_list[4 * MAXROW];
+
+// Lane l of every kept row, then of the lines passing by.
+void draw_runlane(int l) {
+    int n = 0;
+    for (int y = 0; y < term.row; y++) {
+        int count = try draw_rown[y][l];
+        if (count == 0) { continue; }
+        try draw_list[n * 4] = 0;
+        try draw_list[n * 4 + 1] = 4;
+        try draw_list[n * 4 + 2] = y * draw_stride + try draw_laneat[l];
+        try draw_list[n * 4 + 3] = count;
+        n++;
+    }
+    if (n > 0) { try gpu_draw_list(draw_cellpipe, draw_cellbind, 0, draw_rowbuf, draw_list, n); }
+    for (int i = 0; i < draw_extran; i++) {
+        DrawRange r = try draw_extra[i];
+        if (r.lane == l) { try gpu_draw_from(draw_cellpipe, draw_cellbind, 0, draw_dynbuf, 0, 4, r.first, r.count); }
+    }
+}
+
+void draw_images(int stage, Point rows) {
+    try graphics_draw_rows(try tisaltscreen(), stage, win.cw, win.ch, rows.x, rows.y);
+}
+
+void xfinishdraw() {
+    draw_imgn = 0;
+    bool images = try graphics_placement_count() > 0;
+    Point rows = try smoothscroll_rows();
+    try graphics_frame_begin();
+    if (images) { try tlineviewprepare(); try draw_images(GRAPHICS_STAGE_BELOW_BACKGROUND, rows); }
+    try draw_addop(DRAW_OP_LANE, DRAW_BGS, 0);
+    if (images) { try draw_images(GRAPHICS_STAGE_BELOW_TEXT, rows); }
+    try draw_addop(DRAW_OP_LANE, DRAW_TEXT, 0);
+    try draw_addop(DRAW_OP_LANE, DRAW_PICT, 0);
+    try draw_addop(DRAW_OP_LANE, DRAW_DECO, 0);
+    if (images) { try draw_images(GRAPHICS_STAGE_ABOVE_TEXT, rows); }
+    try image_occlusion_end();
+    try graphics_frame_end();
+    if (draw_curops) { try draw_cursor(); try draw_lanesnow(); }
+    int first = draw_dynn;
+    draw_ovclip = false;
+    try sshind_draw(); draw_ovclip = false;
+    try notif_draw(); draw_ovclip = false;
+    try cmdline_draw(); draw_ovclip = false;
+    try draw_addop(DRAW_OP_DYN, first, draw_dynn - first);
+    draw_fontversion = try font_version();
+    if (draw_again) { draw_needclear = true; return; }          // the atlas was full: nothing of this can be shown
+
+    int chunks = (draw_dynn + DRAW_CHUNK - 1) / DRAW_CHUNK;
+    if (chunks > draw_dynbuf_chunks || draw_dynbuf == 0) {
+        if (draw_dynbuf != 0) { gpu_free(draw_dynbuf) catch { } }
+        draw_dynbuf_chunks = try imax(16, chunks * 2);
+        draw_dynbuf = try gpu_buffer(draw_dynbuf_chunks * DRAW_CHUNK * 16, GPU_VERTEX);
+    }
+    for (int k = 0; k < chunks; k++) { try gpu_write_ints(draw_dynbuf, k * DRAW_CHUNK * 16, draw_dyn[k]); }
+    try draw_imagesready();
+
+    try gpu_begin(GPU_SCREEN, draw_clear);
+    for (int i = 0; i < draw_opn; i++) {
+        DrawOp o = try draw_ops[i];
+        if (o.op == DRAW_OP_LANE) { try draw_runlane(o.first); }
+        else if (o.op == DRAW_OP_DYN) { try gpu_draw_from(draw_cellpipe, draw_cellbind, 0, draw_dynbuf, 0, 4, o.first, o.count); }
+        else if (o.sw > 0 && o.sh > 0) {
+            try gpu_scissor(o.sx, o.sy, o.sw, o.sh);
+            try gpu_draw_from(o.op == DRAW_OP_IMAGE ? draw_imgpipe : draw_vidpipe, o.count, 0, draw_imgbuf, 0, 4, o.first, 1);
+            try gpu_scissor(0, 0, win.w, win.h);
+        }
+    }
+    try gpu_end();
+    gpu_show();
+}
+
+// After an upgrade of cbang the GPU's objects are gone; the next frame makes them.
+void draw_restore() {
+    draw_rowbuf = 0; draw_dynbuf = 0; draw_view = 0; draw_cellpipe = 0; draw_cellbind = 0; draw_bindatlas = 0; draw_atlas = 0;
+    draw_imgbuf = 0; draw_imgpipe = 0; draw_vidpipe = 0; draw_canvasw = 0;
+    for (int i = 0; i < len(draw_binds); i++) { DrawBind none; try draw_binds[i] = none; }
+    draw_newglyphs = true;
+    draw_needclear = true;
+    draw_again = true;
+}

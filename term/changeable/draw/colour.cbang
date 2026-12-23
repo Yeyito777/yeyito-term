@@ -1,0 +1,187 @@
+// DRAW. Colours: the palette, what programs and options call a colour, and
+// which two a cell is drawn in.
+//
+// Drawn colours are 0xRRGGBB, plus DRAW_HALF for one to be shown at half its
+// brightness (faint text), which 8 bits could not always hold.
+
+const int DRAW_HALF = 0x1000000;
+const int DRAW_TRUECOL = 0x1000000;         // bit 24 of a Glyph's colour: it is 0xRRGGBB itself, no number
+
+int draw_pal[NCOLOR];
+bool draw_pal_ok;
+
+void xloadcols() {
+    for (int i = 0; i < NCOLOR; i++) {
+        int c = try colorname(i);
+        try draw_pal[i] = c < 0 ? 0 : c;
+    }
+    draw_pal_ok = true;
+    draw_needclear = true;
+}
+
+int xgetcolor(int i) {
+    if (!draw_pal_ok) { try xloadcols(); }
+    if (i < 0 || i >= NCOLOR) { return -1; }
+    return try draw_pal[i];
+}
+
+int xsetcolorname(int i, const byte[] name, int n) {
+    if (!draw_pal_ok) { try xloadcols(); }
+    if (i < 0 || i >= NCOLOR) { return 1; }
+    int c = n == 0 ? try colorname(i) : try xparsecolor(name, 0, n);
+    if (c < 0) { return 1; }
+    if (try draw_pal[i] != c) { draw_needclear = true; }
+    try draw_pal[i] = c;
+    return 0;
+}
+
+int draw_hexdigit(int c) {
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+    if (c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+    return -1;
+}
+
+int draw_lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+// A colour as X reads it: "#rgb" to "#rrrrggggbbbb" (the digits given are the
+// high ones), "rgb:r/g/b" with one to four digits each (scaled to the full
+// range), "rgba:r/g/b/a", or a name. -1: none of these. Alpha is dropped.
+byte draw_names[32768];
+
+int xparsecolor(const byte[] name, int at, int n) {
+    if (n <= 0) { return -1; }
+    if (try name[at] == '#') {
+        int digits = n - 1;
+        if (digits == 8) { digits = 6; }            // #rrggbbaa, which macOS takes
+        if (digits != 3 && digits != 6 && digits != 9 && digits != 12) { return -1; }
+        for (int i = 1; i < n; i++) { if (try draw_hexdigit(try name[at + i]) < 0) { return -1; } }
+        int per = digits / 3;
+        int c = 0;
+        for (int i = 0; i < 3; i++) {
+            int hi = try draw_hexdigit(try name[at + 1 + i * per]);
+            int lo = per > 1 ? try draw_hexdigit(try name[at + 2 + i * per]) : 0;
+            c = (c << 8) | (hi << 4) | lo;
+        }
+        return c;
+    }
+    bool rgba = try sbegins(name, at, n, "rgba:");
+    if (rgba || try sbegins(name, at, n, "rgb:")) {
+        int want = rgba ? 4 : 3;
+        int p = at + (rgba ? 5 : 4); int end = at + n;
+        int c = 0;
+        for (int i = 0; i < want; i++) {
+            int v = 0; int digits = 0; int most = 0;
+            while (p < end && try name[p] != '/') {
+                int d = try draw_hexdigit(try name[p]);
+                if (d < 0) { return -1; }
+                v = v * 16 + d; most = most * 16 + 15; digits++; p++;
+                if (digits > 4) { return -1; }
+            }
+            if (digits == 0) { return -1; }
+            if (i < 3) {
+                int wide = try (int)((long)v * 65535L / draw_atleast1(most));
+                c = (c << 8) | (wide >> 8);
+            }
+            if (i < want - 1) { if (p >= end) { return -1; } p++; }
+        }
+        return p == end ? c : -1;
+    }
+    return try draw_namedcolor(name, at, n);
+}
+
+long draw_atleast1(int v) { return v < 1 ? 1L : (long)v; }
+
+int draw_namedcolor(const byte[] name, int at, int n) {
+    byte key[40];
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        int c = try draw_lower(try name[at + i]);
+        if (c == ' ') { continue; }
+        if (k >= 39) { return -1; }
+        try key[k] = (byte)c; k++;
+    }
+    if (k == 0) { return -1; }
+    if (k > 4 && (try sbegins(key, 0, k, "gray") || try sbegins(key, 0, k, "grey")) && key[4] >= '0' && key[4] <= '9') {
+        int v = 0;
+        for (int i = 4; i < k; i++) {
+            if (try key[i] < '0' || try key[i] > '9' || i > 6) { return -1; }
+            v = v * 10 + try key[i] - '0';
+        }
+        return v > 100 ? -1 : (v * 255 + 50) / 100 * 0x010101;
+    }
+    int size = asset_read("colors.txt", draw_names) catch 0;
+    int p = 0;
+    while (p < size) {
+        int i = 0;
+        while (i < k && p + i < size && try draw_names[p + i] == try key[i]) { i++; }
+        if (i == k && p + k < size && try draw_names[p + k] == ' ') {
+            int c = 0;
+            for (int j = 1; j <= 6; j++) { c = c * 16 + try draw_hexdigit(try draw_names[p + k + j]); }
+            return c;
+        }
+        while (p < size && try draw_names[p] != '\n') { p++; }
+        p++;
+    }
+    return -1;
+}
+
+// A Glyph's colour, as a drawn one.
+int draw_colour(int c) {
+    if ((c & DRAW_TRUECOL) != 0) { return c & 0xFFFFFF; }
+    return try draw_pal[c < 0 || c >= NCOLOR ? NCOLOR - 1 : c];
+}
+
+struct DrawPair { int fg; int bg; }
+
+// The two colours a cell is drawn in. y is its row on the grid, or NOROW for a
+// line that is on no row now. The renderers on Linux and macOS never agreed on
+// reverse video and the order of the steps, and each keeps its look.
+DrawPair draw_resolve(Glyph g, int y) {
+    if (draw_mac) { return try draw_resolve_mac(g, y); }
+    int f = g.fg; int b = g.bg;
+    if (b == defaultbg) {
+        if (y != NOROW && y == draw_curline) { b = vimnav_curline_bg; }
+        if (debug_mode != 0 && b == defaultbg && draw_prompt.x >= 0 && y >= draw_prompt.x && y <= draw_prompt.y) { b = debug_prompt_bg; }
+    }
+    if ((g.mode & ATTR_SELECTED) != 0) { b = selectionbg; }
+    if ((g.mode & ATTR_MATCH) != 0) { f = b; b = search_match_bg; }
+    if ((g.mode & ATTR_BOLD_FAINT) == ATTR_BOLD && f >= 0 && f <= 7) { f += 8; }
+    if ((win.mode & MODE_REVERSE) != 0) {
+        if (f == defaultfg) { f = defaultbg; }
+        if (b == defaultbg) { b = defaultfg; }
+    }
+    if ((g.mode & ATTR_REVERSE) != 0) { int t = f; f = b; b = t; }
+    if ((g.mode & ATTR_BLINK) != 0 && (win.mode & MODE_BLINK) != 0) { f = b; }
+    if ((g.mode & ATTR_INVISIBLE) != 0) { f = b; }
+    DrawPair r;
+    r.fg = try draw_colour(f);
+    r.bg = try draw_colour(b);
+    if ((g.mode & ATTR_BOLD_FAINT) == ATTR_FAINT) { r.fg |= DRAW_HALF; }
+    return r;
+}
+
+DrawPair draw_resolve_mac(Glyph g, int y) {
+    int f = g.fg;
+    if ((g.mode & ATTR_BOLD_FAINT) == ATTR_BOLD && f >= 0 && f <= 7) { f += 8; }
+    int fg = try draw_colour(f);
+    int bg = try draw_colour(g.bg);
+    if ((win.mode & MODE_REVERSE) != 0) {
+        fg = f == defaultfg ? try draw_colour(defaultbg) : 0xFFFFFF - fg;
+        bg = g.bg == defaultbg ? try draw_colour(defaultfg) : 0xFFFFFF - bg;
+    }
+    if (g.bg == defaultbg) {
+        if (y != NOROW && y == draw_curline) { bg = try draw_colour(vimnav_curline_bg); }
+        if (debug_mode != 0 && draw_prompt.x >= 0 && y >= draw_prompt.x && y <= draw_prompt.y) { bg = try draw_colour(debug_prompt_bg); }
+    }
+    if ((g.mode & ATTR_SELECTED) != 0) { bg = try draw_colour(selectionbg); }
+    if ((g.mode & ATTR_MATCH) != 0) { fg = bg; bg = try draw_colour(search_match_bg); }
+    if ((g.mode & ATTR_BOLD_FAINT) == ATTR_FAINT) { fg |= DRAW_HALF; }
+    if ((g.mode & ATTR_REVERSE) != 0) { int t = fg; fg = bg; bg = t; }
+    if ((g.mode & ATTR_BLINK) != 0 && (win.mode & MODE_BLINK) != 0) { fg = bg; }
+    if ((g.mode & ATTR_INVISIBLE) != 0) { fg = bg; }
+    DrawPair r;
+    r.fg = fg;
+    r.bg = bg;
+    return r;
+}
