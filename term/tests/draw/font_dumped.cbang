@@ -1,0 +1,38 @@
+// The test's font: characters fontdump.c took from FreeType.
+const int FONT_REGULAR = 0; const int FONT_ITALIC = 1; const int FONT_BOLD = 2; const int FONT_BOLDITALIC = 3; const int FONT_EMOJI = 4;
+error FontError;
+byte fd[16777216]; int fd_n; bool fd_ok;
+struct FontMetrics { double px; double ascent; double descent; double height; double width; double underline; double underline_thick; double strike; }
+void fd_load() { if (!fd_ok) { fd_ok = true; int n = try file_read("font.bin", fd); fd_n = try get_int(fd, 0); } }
+int font_open(const byte[] pattern, int n, double px, double scale) { try fd_load(); return px > 0.0d && n > 9 && try pattern[n - 1] == 's' && try pattern[n - 2] == 'l' ? 2 : 1; }
+void font_close(int font) { }
+FontMetrics font_metrics(int font) {
+    FontMetrics m;
+    int at = font == 1 ? 20 : 8;                // the cell's size, or the characters'
+    m.px = 14.0d; m.ascent = try get_int(fd, at); m.descent = try get_int(fd, at + 4); m.height = m.ascent + m.descent; m.width = try get_int(fd, at + 8);
+    return m;
+}
+const int FONT_NONE = 0; const int FONT_HAS = 1; const int FONT_LATER = 2;
+int font_has(int font, int style, int rune) { return FONT_HAS; }
+int font_version() { return 0; }
+void font_tick() { }
+struct GlyphBitmap { int state; int w; int h; int left; int top; double advance; bool color; bool fallback; }
+byte glyph_pixels[4194304];
+GlyphBitmap font_glyph(int font, int style, int rune, int fit_w, int fit_h) {
+    GlyphBitmap b;
+    int key = rune | ((style & 3) << 21);
+    for (int i = 0; i < fd_n; i++) {
+        int at = 32 + i * 32;
+        if (try get_int(fd, at) != key) { continue; }
+        b.state = FONT_HAS;
+        b.w = try get_int(fd, at + 4); b.h = try get_int(fd, at + 8); b.left = try get_int(fd, at + 12); b.top = try get_int(fd, at + 16);
+        b.color = try get_int(fd, at + 20) != 0;
+        b.advance = try get_int(fd, at + 28);
+        int from = 32 + fd_n * 32 + try get_int(fd, at + 24);
+        int n = b.w * b.h * (b.color ? 4 : 1);
+        for (int k = 0; k < n; k++) { try glyph_pixels[k] = try fd[from + k]; }
+        break;
+    }
+    return b;
+}
+double font_advance(int font, int style, int rune) { return try get_int(fd, 16); }
