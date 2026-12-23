@@ -25,7 +25,7 @@ struct Cmdline {
     int pending_textobj;            // i or a
     int pending_f;                  // f or F: which character?
     byte last_f[8]; int last_f_len; int last_f_dir;
-    byte error[512]; int error_len;
+    byte err[512]; int err_len;
     byte history[CMDLINE_HISTORY][CMDLINE_MAX];
     int history_n[CMDLINE_HISTORY];
     int count;
@@ -161,7 +161,7 @@ bool cmdline_hist_newer() {
 
 // --- Commands ---
 
-void cmdline_error(const byte[] text) { cmdline.error_len = try sputs(cmdline.error, 0, text); }
+void cmdline_error(const byte[] text) { cmdline.err_len = try sputs(cmdline.err, 0, text); }
 
 // A byte of the input, 0 past its end.
 int cmdline_byte(int at) { return at >= 0 && at < cmdline.length ? try cmdline.input[at] : 0; }
@@ -206,7 +206,7 @@ bool cmdline_exec_notify(int at) {
         if (quoted && try cmdline_byte(at) == '"') { at++; }
         if (n == value) {
             try cmdline_error("notify: missing value for -");
-            cmdline.error_len = try sput(cmdline.error, cmdline.error_len, wire, option, keylen);
+            cmdline.err_len = try sput(cmdline.err, cmdline.err_len, wire, option, keylen);
             return false;
         }
         at = try cmdline_skip_blanks(at);
@@ -243,9 +243,9 @@ void cmdline_execute() {
         && (cmdline.length == 6 || try cmdline_byte(6) == ' ')) {
         if (try cmdline_exec_notify(6)) { try cmdline_close(); return; }
     } else {
-        int n = try sputs(cmdline.error, 0, "Not a terminal command: '");
-        n = try sput(cmdline.error, n, cmdline.input, 0, cmdline.length);
-        cmdline.error_len = try sputs(cmdline.error, n, "'");
+        int n = try sputs(cmdline.err, 0, "Not a terminal command: '");
+        n = try sput(cmdline.err, n, cmdline.input, 0, cmdline.length);
+        cmdline.err_len = try sputs(cmdline.err, n, "'");
     }
     cmdline.state = CMDLINE_ERROR;
 }
@@ -685,7 +685,8 @@ CmdlineLayout cmdline_layout(int win_w, int win_h, int row_top, int row_bottom, 
     l.content_height = try imax(l.row_height - l.content_y, 1);
     // the text in the middle of the row; halves are cut in the units of the C, points on a Mac
     int line = try imax(ascent + descent, 1);
-    l.baseline = l.content_y + try (l.content_height - line) / (2 * unit) * unit + ascent;
+    int half = try ((l.content_height - line) / (2 * unit));
+    l.baseline = l.content_y + half * unit + ascent;
     int most = try imax(l.height - descent, 0);
     l.baseline = ascent > most ? most : try iclamp(l.baseline, ascent, most);
     return l;
@@ -705,7 +706,7 @@ void cmdline_draw() {
     try ov_rect(0, l.y, l.width, l.height, CMDLINE_BG);
     try ov_rect(0, l.y, l.width, unit, CMDLINE_BORDER);
     if (cmdline.state == CMDLINE_ERROR) {
-        try ov_text(font, x, base, cmdline.error, 0, cmdline.error_len, CMDLINE_ERR);
+        try ov_text(font, x, base, cmdline.err, 0, cmdline.err_len, CMDLINE_ERR);
         return;
     }
     byte prefix[] = { 0 };

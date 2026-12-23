@@ -1,16 +1,222 @@
 // NAV. The ssh name and the notifications in the top right corner: sshind.c
-// and notif.c. STUB.
+// and notif.c. Everything is measured when it is drawn, so it follows the zoom.
 
-void sshind_show(const byte[] host, int n) { }
-void sshind_hide() { }
-void sshind_draw() { }
-void sshind_resize() { }
-bool sshind_active() { return false; }
-int sshind_height() { return 0; }
+// Grows whenever the ssh name, a notification or the command line changed:
+// the app draws a frame when it is not the one it drew last.
+int overlay_version;
 
-void notif_show(const byte[] msg, int n) { }
-void notif_hide() { }
-void notif_draw() { }
-void notif_resize() { }
-bool notif_active() { return false; }
-int notif_check_timeout() { return -1; }            // drops the old ones; milliseconds to the next, -1 for none
+const int OVERLAY_MARGIN = 10;          // from the window's edge
+const int OVERLAY_PADDING = 8;          // from the border to the text
+const int OVERLAY_BORDER = 2;
+const double OVERLAY_FONT = 1.5d;       // times the terminal's font
+
+const int SSHIND_BORDER = 0xb18dff;
+const int SSHIND_BG = 0x0d0015;
+const int SSHIND_FG = 0xffffff;
+bool sshind_on;
+byte sshind_host[255];
+int sshind_host_n;
+
+const int NOTIF_BORDER = 0x1d9bf0;
+const int NOTIF_BG = 0x00050f;
+const int NOTIF_FG = 0xffffff;
+const int NOTIF_MS = 5000;
+const int NOTIF_GAP = 6;
+const int NOTIF_LINES = 16;
+struct Toast {
+    byte msg[511]; int n;
+    double shown;                       // now_ms() then
+    int timeout;
+    int fg; int bg; int border;
+    double textsize;                    // pixels, points on a Mac; 0: OVERLAY_FONT
+}
+Toast toasts[8];                        // the newest first
+int toast_count;
+
+// The C counts in X's pixels, on a Mac in points: how many real pixels one is.
+int overlay_unit() { return try on_mac() ? try imax(1, (int)window_scale()) : 1; }
+
+// A length in pixels, up to a whole number of those.
+int overlay_ceil(double px) {
+    int unit = try overlay_unit();
+    return (int)ceil(px / unit - 0.001d) * unit;
+}
+
+// A box in the corner whose top is y, for text w by h: where the text begins.
+// X puts a window's border around it, the Mac's is inside, so there the box is
+// two borders smaller.
+Point overlay_box(int y, int w, int h, int border, int bg) {
+    int unit = try overlay_unit();
+    int line = OVERLAY_BORDER * unit;
+    int width = try overlay_ceil(w) + 2 * (OVERLAY_PADDING + OVERLAY_BORDER) * unit;
+    int x = win.w - width - OVERLAY_MARGIN * unit;
+    Point p;
+    p.x = x + line + OVERLAY_PADDING * unit;
+    p.y = y + line + OVERLAY_PADDING * unit;
+    if (!try on_mac()) { width += 2 * line; h += 2 * line; p.x += line; p.y += line; }
+    h += 2 * (OVERLAY_PADDING + OVERLAY_BORDER) * unit;
+    try ov_rect(x, y, width, h, border);
+    try ov_rect(x + line, y + line, width - 2 * line, h - 2 * line, bg);
+    return p;
+}
+
+// --- The ssh name ---
+
+void sshind_show(const byte[] host, int n) {
+    sshind_host_n = try sput(sshind_host, 0, host, 0, n);
+    sshind_on = true;
+    overlay_version++;
+}
+
+void sshind_hide() {
+    if (sshind_on) { overlay_version++; }
+    sshind_on = false;
+}
+
+void sshind_resize() { overlay_version++; }
+bool sshind_active() { return sshind_on; }
+
+// How much of the corner it takes; the notifications come below.
+int sshind_height() {
+    if (!sshind_on) { return 0; }
+    FontMetrics m = try ov_metrics(try ov_font(OVERLAY_FONT));
+    return try overlay_ceil(m.ascent + m.descent) + 2 * (OVERLAY_PADDING + 2 * OVERLAY_BORDER) * try overlay_unit();
+}
+
+void sshind_draw() {
+    if (!sshind_on) { return; }
+    int font = try ov_font(OVERLAY_FONT);
+    FontMetrics m = try ov_metrics(font);
+    Point p = try overlay_box(OVERLAY_MARGIN * try overlay_unit(), try ov_textwidth(font, sshind_host, 0, sshind_host_n),
+        try overlay_ceil(m.ascent + m.descent), SSHIND_BORDER, SSHIND_BG);
+    try ov_text(font, p.x, p.y + (int)(m.ascent + 0.5d), sshind_host, 0, sshind_host_n, SSHIND_FG);
+}
+
+// --- Notifications ---
+
+// "28" or "12.5"; what follows is ignored.
+double notif_number(const byte[] s, int at, int n) {
+    double v = 0.0d; double unit = 0.0d;
+    for (int i = at; i < at + n; i++) {
+        int c = try s[i];
+        if (c == '.' && unit == 0.0d) { unit = 1.0d; continue; }
+        if (c < '0' || c > '9') { break; }
+        unit = unit / 10.0d;
+        v = unit > 0.0d ? v + (c - '0') * unit : v * 10.0d + (c - '0');
+    }
+    return v;
+}
+
+int notif_colour(const byte[] s, int at, int n, int otherwise) {
+    int c = try xparsecolor(s, at, n);
+    return c < 0 ? otherwise : c;
+}
+
+// One "key=value" of a notification's head, s[at..end).
+void notif_option(const byte[] s, int at, int end) {
+    int eq = at;
+    while (eq < end && try s[eq] != '=') { eq++; }
+    int value = eq + 1;
+    int n = end - value;
+    if (n <= 0 || n > 63) { return; }
+    int key = eq - at;
+    if (try sis(s, at, key, "t")) {
+        int ms = try satoi(s, value, n);
+        toasts[0].timeout = ms > 0 ? ms : try on_mac() ? 1 : NOTIF_MS;
+    }
+    else if (try sis(s, at, key, "fg")) { toasts[0].fg = try notif_colour(s, value, n, toasts[0].fg); }
+    else if (try sis(s, at, key, "bg")) { toasts[0].bg = try notif_colour(s, value, n, toasts[0].bg); }
+    else if (try sis(s, at, key, "b")) { toasts[0].border = try notif_colour(s, value, n, toasts[0].border); }
+    else if (try sis(s, at, key, "ts")) { toasts[0].textsize = try notif_number(s, value, n); }
+}
+
+// The message, or key=value\x1f...\x1e and the message.
+void notif_show(const byte[] msg, int n) {
+    for (int i = 0; i < n; i++) { if (try msg[i] == 0) { n = i; } }
+    for (int i = try imin(toast_count, len(toasts) - 1); i > 0; i--) { try toasts[i] = try toasts[i - 1]; }
+    toast_count = try imin(toast_count + 1, len(toasts));
+    Toast t;
+    t.shown = try now_ms();
+    t.timeout = NOTIF_MS;
+    t.fg = NOTIF_FG; t.bg = NOTIF_BG; t.border = NOTIF_BORDER;
+    toasts[0] = t;
+    int head = 0;
+    while (head < n && try msg[head] != 0x1e) { head++; }
+    int body = head < n ? head + 1 : 0;
+    int at = 0;
+    while (at < body - 1) {
+        int end = at;
+        while (end < head && try msg[end] != 0x1f) { end++; }
+        try notif_option(msg, at, end);
+        at = end + 1;
+    }
+    toasts[0].n = try sput(toasts[0].msg, 0, msg, body, n - body);
+    overlay_version++;
+}
+
+void notif_hide() {
+    if (toast_count > 0) { overlay_version++; }
+    toast_count = 0;
+}
+
+void notif_resize() { overlay_version++; }
+bool notif_active() { return toast_count > 0; }
+
+// Drop the old ones; milliseconds to the next, -1 for none.
+int notif_check_timeout() {
+    int next = -1;
+    for (int i = toast_count - 1; i >= 0; i--) {
+        int left = (int)(try toasts[i].timeout - (try now_ms() - try toasts[i].shown));
+        if (left <= 0) {
+            for (int j = i; j < toast_count - 1; j++) { try toasts[j] = try toasts[j + 1]; }
+            toast_count--;
+            overlay_version++;
+        } else if (next < 0 || left < next) { next = left; }
+    }
+    return next;
+}
+
+// Where the line that begins at `at` ends in toast i.
+int notif_line_end(int i, int at) {
+    while (at < try toasts[i].n && try toasts[i].msg[at] != '\n') { at++; }
+    return at;
+}
+
+// Whether a line begins at `at`: X's st shows none after a last newline.
+bool notif_line_at(int i, int at) {
+    return at < try toasts[i].n || at == 0 || (at == try toasts[i].n && try on_mac());
+}
+
+// Draw toast i with its top at y; how high it is.
+int notif_draw_toast(int i, int y) {
+    double scale = OVERLAY_FONT;
+    if (try toasts[i].textsize > 0.0d) {
+        scale = try toasts[i].textsize / usedfontsize;
+        if (scale < 0.25d && try on_mac()) { scale = 0.25d; }
+    }
+    int font = try ov_font(scale);
+    FontMetrics m = try ov_metrics(font);
+    double high = m.ascent + m.descent;
+    int lines = 0; int wide = 0;
+    for (int at = 0; lines < NOTIF_LINES && try notif_line_at(i, at); lines++) {
+        int end = try notif_line_end(i, at);
+        wide = try imax(wide, try ov_textwidth(font, toasts[i].msg, at, end - at));
+        at = end + 1;
+    }
+    int h = try overlay_ceil(lines * high);
+    Point p = try overlay_box(y, wide, h, try toasts[i].border, try toasts[i].bg);
+    int at = 0;
+    for (int line = 0; line < lines; line++) {
+        int end = try notif_line_end(i, at);
+        try ov_text(font, p.x, p.y + (int)(line * high + m.ascent + 0.5d), toasts[i].msg, at, end - at, try toasts[i].fg);
+        at = end + 1;
+    }
+    return h + 2 * (OVERLAY_PADDING + (try on_mac() ? 1 : 2) * OVERLAY_BORDER) * try overlay_unit();
+}
+
+void notif_draw() {
+    int unit = try overlay_unit();
+    int y = OVERLAY_MARGIN * unit;
+    if (sshind_on) { y += try sshind_height() + OVERLAY_MARGIN * unit; }
+    for (int i = 0; i < toast_count; i++) { y += try notif_draw_toast(i, y) + NOTIF_GAP * unit; }
+}
