@@ -256,8 +256,13 @@ for i in range(count):
         op('X')                                 # a frame has been drawn: PNGs keep only their bytes
     if rng.random() < .05:
         op('E', rng.choice(line + hist))
+    if style == 'big' and rng.random() < .4:
+        op('S', 0, rng.randrange(ROWS), 80, 1)
+    if rng.random() < .05:                      # an image is selected and copied
+        op('S', rng.randrange(60), rng.randrange(-3, ROWS), rng.choice([1, 1, 5, 60]), rng.choice([1, 1, 2, 9]))
     if rng.random() < .0005:
         op('Z')
+op('S', 0, 0, 80, ROWS)
 op('V', 0, ROWS)
 op('.')
 f.close()

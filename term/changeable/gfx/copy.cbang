@@ -1,0 +1,67 @@
+// GFX. A selected image as a PNG file (graphics_selection_png and
+// placement_png in graphics.c), made over several ticks if it is large.
+
+int gfx_copy_image;                         // the one being written, 0: none
+long gfx_copy_serial;
+bool gfx_copy_had;                          // its pixels were there before
+int gfx_copy_x; int gfx_copy_y; int gfx_copy_w; int gfx_copy_h;
+
+void graphics_selection_drop() {
+    int image = gfx_copy_image;
+    pwj.on = false;
+    gfx_copy_image = 0;
+    if (image == 0 || try gfx_images[image].serial != gfx_copy_serial) { return; }
+    if (!gfx_copy_had) { try gfx_release_pixels(image); }
+}
+
+// Touching any cell of an image selects all of it. The clipboard holds one
+// picture, so there is one only if exactly one is selected. Those below the
+// text are its background: selecting there copies the text.
+// The PNG goes to selpng. Its length, 0 if there is none, or -1: it is being
+// made, ask graphics_selection_more() each tick.
+int graphics_selection_png(int alt) {
+    if (gfx_copy_image != 0) { try graphics_selection_drop(); }
+    int match = 0;
+    int p = gfx_place_first;
+    bool looked = false;
+    while (p != 0) {
+        if (try gfx_places[p].alt == (alt != 0 ? 1 : 0) && try gfx_places[p].z >= 0) {
+            if (!looked) { try tlineviewprepare(); looked = true; }
+            int row = try tlineviewrow(try gfx_places[p].anchor, try gfx_places[p].alt);
+            if (row != NOROW && try selectedregion(try gfx_places[p].column, row, try gfx_places[p].columns, try gfx_places[p].rows)) {
+                if (match != 0) { return 0; }
+                match = p;
+            }
+        }
+        p = try gfx_places[p].next;
+    }
+    if (match == 0) { return 0; }
+    GraphicsPlacement place = try gfx_places[match];
+    if (place.source_width <= 0 || place.source_height <= 0) { return 0; }
+    gfx_copy_image = place.image;
+    gfx_copy_serial = try gfx_images[place.image].serial;
+    gfx_copy_had = try gfx_images[place.image].px != 0;
+    gfx_copy_x = place.source_x; gfx_copy_y = place.source_y; gfx_copy_w = place.source_width; gfx_copy_h = place.source_height;
+    pwj.on = false;
+    return try graphics_selection_more();
+}
+
+int graphics_selection_more() {
+    long start = time_us();
+    int image = gfx_copy_image;
+    if (image == 0) { return 0; }
+    // deleted before it was written
+    if (try gfx_images[image].serial != gfx_copy_serial) { try graphics_selection_drop(); return 0; }
+    if (try gfx_images[image].px == 0) {
+        if (try gfx_images[image].broken) { try graphics_selection_drop(); return 0; }
+        bool done = try gfx_unpack_again(image, start);
+        if (!done) { return -1; }
+        if (try gfx_images[image].px == 0) { try graphics_selection_drop(); return 0; }
+    }
+    if (!pwj.on) { try png_write_begin(selpng, try gfx_images[image].px, try gfx_images[image].width, gfx_copy_x, gfx_copy_y, gfx_copy_w, gfx_copy_h); }
+    while (try gfx_time(start)) {
+        int n = try png_write_step(selpng);
+        if (n >= 0) { try graphics_selection_drop(); return n; }
+    }
+    return -1;
+}

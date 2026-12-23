@@ -1,0 +1,449 @@
+// LIB. PNG files written: 8 bits each of red, green, blue and alpha. The
+// picture is cut into strips of whole rows that every core packs at the same
+// time; each is a deflate block of its own, so they are simply put in a row.
+
+const int PW_RAW = 65535;                   // of a strip, with its filter bytes: what a stored block holds
+const int PW_STRIPS = 24;                   // at a time
+const int PW_STRIP_COST = 550000;           // of a tick's budget, if one core has to do them all
+const int PW_HASH = 8192;
+
+struct PngStrip {
+    bool on; bool last;
+    int y; int rows;
+    int raw_n; int out_n; int tok_n;
+    int sum_a; int sum_b;                   // Adler-32 of its raw bytes
+    int bits; int nbits;
+    byte raw[65552];
+    byte out[65664];
+    int tok[65536];                         // a byte, or 1 << 30 | length << 16 | distance - 1
+    int head[PW_HASH]; int prev[65536];     // where four bytes were last seen, plus one
+    int row[8192]; int above[8192];
+    int freq[288]; int dfreq[30]; int cfreq[19];
+    byte lens[288]; byte dlens[30]; byte clens[19];
+    int codes[288]; int dcodes[30]; int ccodes[19];
+    int run[320]; int run_n;                // the code lengths, packed: a symbol, and its extra bits << 8
+}
+
+struct PngWriter {
+    bool on;
+    int width; int x; int y; int w; int h;  // the picture's width, and what of it is written
+    int at;                                 // rows done
+    int n;                                  // bytes in the file so far
+    int sum_a; int sum_b;
+    int crc;
+}
+PngWriter pwj;
+int pw_blocks[4200];                        // the picture's PixBlocks
+int pw_ready;
+int pw_crc_of[4][256];
+int pw_log[256];                            // the highest bit of a byte
+
+void pw_tables() {
+    if (pw_ready == 1) { return; }
+    pw_ready = 1;
+    for (int i = 0; i < 256; i++) {
+        int c = i;
+        for (int k = 0; k < 8; k++) { c = ((c >> 1) & 0x7FFFFFFF) ^ ((c & 1) != 0 ? 0xEDB88320 : 0); }
+        try pw_crc_of[0][i] = c;
+        int h = 0;
+        while ((i >> (h + 1)) != 0) { h++; }
+        try pw_log[i] = h;
+    }
+    for (int k = 1; k < 4; k++) {
+        for (int i = 0; i < 256; i++) {
+            int c = try pw_crc_of[k - 1][i];
+            try pw_crc_of[k][i] = ((c >> 8) & 0xFFFFFF) ^ try pw_crc_of[0][c & 255];
+        }
+    }
+}
+
+int pw_crc(int crc, const byte[] s, int at, int end) {
+    int c = crc;
+    while (at + 4 <= end) {
+        c ^= try get_int(s, at);
+        c = try pw_crc_of[3][c & 255] ^ try pw_crc_of[2][(c >> 8) & 255] ^ try pw_crc_of[1][(c >> 16) & 255] ^ try pw_crc_of[0][(c >> 24) & 255];
+        at += 4;
+    }
+    while (at < end) { c = ((c >> 8) & 0xFFFFFF) ^ try pw_crc_of[0][(c ^ try s[at]) & 255]; at++; }
+    return c;
+}
+
+// The order in which the lengths of the length codes are stored.
+int pw_order(int i) {
+    if (i < 3) { return 16 + i; }
+    if (i == 3) { return 0; }
+    return (i & 1) == 0 ? 6 + i / 2 : 9 - i / 2;
+}
+
+int pw_log2(int v) { return v >= 256 ? 8 + try pw_log[v >> 8] : try pw_log[v]; }
+
+int pw_abs(int v) { v = v & 255; return v < 128 ? v : 256 - v; }
+
+int pw_paeth(int a, int b, int c) {
+    int p = b - c; int q = a - c; int r = p + q;
+    if (p < 0) { p = -p; }
+    if (q < 0) { q = -q; }
+    if (r < 0) { r = -r; }
+    return p <= q && p <= r ? a : q <= r ? b : c;
+}
+
+// Row y of what is written; above the first is nothing.
+void pw_row(int[] dst, int y) {
+    if (y < 0) { fill(dst, 0); return; }
+    y += pwj.y;
+    int each = try BLK_PIXELS / pwj.width;
+    int b = try pw_blocks[y / each];
+    int at = (try y % each) * pwj.width + pwj.x;
+    for (int i = 0; i < pwj.w; i++) { try dst[i] = try blk_pixels[b].px[at + i]; }
+}
+
+// A row into raw from `to`, with the filter that leaves the smallest numbers.
+void pw_filter(byte[] raw, int to, const int[] row, const int[] above) {
+    int n0 = 0; int n1 = 0; int n2 = 0; int n4 = 0;
+    int left = 0; int corner = 0;
+    for (int i = 0; i < pwj.w; i++) {
+        int v = try row[i]; int up = try above[i];
+        if (v == left && v == up) {
+            n0 += try pw_abs(v) + try pw_abs(v >> 8) + try pw_abs(v >> 16) + try pw_abs(v >> 24);
+            if (corner != v) { for (int s = 0; s < 32; s += 8) { n4 += try pw_abs((v >> s) - try pw_paeth((left >> s) & 255, (up >> s) & 255, (corner >> s) & 255)); } }
+        } else {
+            for (int s = 0; s < 32; s += 8) {
+                int p = (v >> s) & 255; int a = (left >> s) & 255; int b = (up >> s) & 255;
+                n0 += try pw_abs(p); n1 += try pw_abs(p - a); n2 += try pw_abs(p - b);
+                n4 += try pw_abs(p - try pw_paeth(a, b, (corner >> s) & 255));
+            }
+        }
+        left = v; corner = up;
+    }
+    int f = 0; int best = n0;
+    if (n1 < best) { f = 1; best = n1; }
+    if (n2 < best) { f = 2; best = n2; }
+    if (n4 < best) { f = 4; }
+    try raw[to] = (byte)f;
+    to++;
+    left = 0; corner = 0;
+    for (int i = 0; i < pwj.w; i++) {
+        int v = try row[i]; int up = try above[i];
+        int r = (v >> 16) & 255; int g = (v >> 8) & 255; int b = v & 255; int a = (v >> 24) & 255;
+        if (f == 1) { r -= (left >> 16) & 255; g -= (left >> 8) & 255; b -= left & 255; a -= (left >> 24) & 255; }
+        else if (f == 2) { r -= (up >> 16) & 255; g -= (up >> 8) & 255; b -= up & 255; a -= (up >> 24) & 255; }
+        else if (f == 4) {
+            r -= try pw_paeth((left >> 16) & 255, (up >> 16) & 255, (corner >> 16) & 255);
+            g -= try pw_paeth((left >> 8) & 255, (up >> 8) & 255, (corner >> 8) & 255);
+            b -= try pw_paeth(left & 255, up & 255, corner & 255);
+            a -= try pw_paeth((left >> 24) & 255, (up >> 24) & 255, (corner >> 24) & 255);
+        }
+        try put_int(raw, to, (r & 255) | ((g & 255) << 8) | ((b & 255) << 16) | (a << 24));
+        to += 4;
+        left = v; corner = up;
+    }
+}
+
+int pw_hash(int v) { return ((v * 0x9E3779B1) >> 19) & (PW_HASH - 1); }
+
+// How many bytes from a and from b on are the same, a before b.
+int pw_same(const byte[] raw, int a, int b, int most) {
+    int n = 0;
+    while (n + 4 <= most) {
+        int d = try get_int(raw, a + n) ^ try get_int(raw, b + n);
+        if (d != 0) { return n + ((d & 0xFFFF) == 0 ? ((d & 0xFF0000) == 0 ? 3 : 2) : ((d & 255) == 0 ? 1 : 0)); }
+        n += 4;
+    }
+    while (n < most && try raw[a + n] == try raw[b + n]) { n++; }
+    return n;
+}
+
+int pw_len_code(int m) {                    // of a match m + 3 long
+    if (m == 255) { return 28; }
+    if (m < 8) { return m; }
+    int b = try pw_log[m] - 2;
+    return 4 * b + 4 + ((m >> b) & 3);
+}
+
+int pw_dist_code(int d) {                   // of d + 1 back
+    if (d < 4) { return d; }
+    int b = try pw_log2(d) - 1;
+    return 2 * b + 2 + ((d >> b) & 1);
+}
+
+// The raw bytes as single bytes and matches, counted.
+void pw_match(PngStrip@ s) {
+    try fill(s.head, 0); try fill(s.freq, 0); try fill(s.dfreq, 0);
+    int n = try s.raw_n; int at = 0; int t = 0;
+    while (at < n) {
+        int best = 0; int back = 0;
+        if (n - at >= 4) {
+            int most = try imin(258, n - at);
+            int h = try pw_hash(try get_int(s.raw, at));
+            int c = try s.head[h];
+            try s.prev[at] = c; try s.head[h] = at + 1;
+            int tries = 8;
+            while (c != 0 && tries > 0 && at + 1 - c <= 32768) {
+                int m = try pw_same(s.raw, c - 1, at, most);
+                if (m > best) { best = m; back = at - c; if (m >= 128 || m == most) { break; } }
+                c = try s.prev[c - 1];
+                tries--;
+            }
+        }
+        if (best < 4) {
+            int v = try s.raw[at];
+            try s.tok[t] = v; try s.freq[v] += 1;
+            at++;
+        } else {
+            try s.tok[t] = (1 << 30) | ((best - 3) << 16) | back;
+            try s.freq[257 + try pw_len_code(best - 3)] += 1;
+            try s.dfreq[try pw_dist_code(back)] += 1;
+            // the bytes inside are found again too, of a long match only the last
+            int i = best > 32 ? at + best - 8 : at + 1;
+            int end = try imin(at + best, n - 3);
+            while (i < end) {
+                int h = try pw_hash(try get_int(s.raw, i));
+                try s.prev[i] = try s.head[h]; try s.head[h] = i + 1;
+                i++;
+            }
+            at += best;
+        }
+        t++;
+    }
+    try s.tok_n = t;
+    try s.freq[256] = 1;
+}
+
+// Code lengths of at most `most` bits for what was counted, and the codes,
+// their bits turned round as deflate writes them.
+void pw_codes(const int[] freq, byte[] lens, int[] codes, int most) {
+    int order[288]; int weight[576]; int up[576]; int deep[576];
+    int many[33];
+    int n = 0;
+    fill(lens, 0);
+    for (int i = 0; i < len(freq); i++) {
+        int f = try freq[i];
+        if (f == 0) { continue; }
+        int j = n;
+        while (j > 0 && try freq[order[j - 1]] > f) { try order[j] = try order[j - 1]; j--; }
+        try order[j] = i;
+        n++;
+    }
+    // Huffman's tree: leaves first, then the pairs, both already in order
+    for (int i = 0; i < n; i++) { try weight[i] = try freq[order[i]]; }
+    int leaf = 0; int pair = n; int next = n;
+    while (next < 2 * n - 1) {
+        int sum = 0;
+        for (int k = 0; k < 2; k++) {
+            int c = 0;
+            if (leaf < n && (pair >= next || try weight[leaf] <= try weight[pair])) { c = leaf; leaf++; }
+            else { c = pair; pair++; }
+            sum += try weight[c];
+            try up[c] = next;
+        }
+        try weight[next] = sum;
+        next++;
+    }
+    for (int i = 2 * n - 3; i >= 0; i--) { try deep[i] = try deep[up[i]] + 1; }
+    for (int i = 0; i < n; i++) { int d = try deep[i]; try many[d < most ? d : most] += 1; }
+    // too long ones were cut short: lengthen others until all fit again
+    int total = 0;
+    for (int i = 1; i <= most; i++) { total += try many[i] << (most - i); }
+    while (total > (1 << most)) {
+        try many[most] -= 1;
+        for (int i = most - 1; i > 0; i--) {
+            if (try many[i] != 0) { try many[i] -= 1; try many[i + 1] += 2; break; }
+        }
+        total--;
+    }
+    int k = n;
+    for (int i = 1; i <= most; i++) {
+        for (int j = try many[i]; j > 0; j--) { k--; try lens[order[k]] = (byte)i; }
+    }
+    int start[17]; int code = 0;
+    for (int i = 1; i <= most; i++) { code = (code + (i > 1 ? try many[i - 1] : 0)) << 1; try start[i] = code; }
+    for (int i = 0; i < len(freq); i++) {
+        int l = try lens[i];
+        if (l == 0) { continue; }
+        int c = try start[l]; int r = 0;
+        try start[l] = c + 1;
+        for (int b = 0; b < l; b++) { r = (r << 1) | (c & 1); c = c >> 1; }
+        try codes[i] = r;
+    }
+}
+
+void pw_put(PngStrip@ s, int v, int n) {
+    int bits = try s.bits | (v << try s.nbits); int have = try s.nbits + n;
+    int at = try s.out_n;
+    while (have >= 8) { try s.out[at] = (byte)(bits & 255); at++; bits = (bits >> 8) & 0xFFFFFF; have -= 8; }
+    try s.bits = bits; try s.nbits = have; try s.out_n = at;
+}
+
+// The two lists of lengths as one, with runs of the same named once.
+void pw_runs(PngStrip@ s, int nl, int nd) {
+    try fill(s.cfreq, 0);
+    int i = 0; int k = 0; int n = nl + nd;
+    while (i < n) {
+        int v = i < nl ? 0 + try s.lens[i] : 0 + try s.dlens[i - nl];
+        int m = 1;
+        while (i + m < n && (i + m < nl ? 0 + try s.lens[i + m] : 0 + try s.dlens[i + m - nl]) == v) { m++; }
+        i += m;
+        if (v != 0) { try s.run[k] = v; try s.cfreq[v] += 1; k++; m--; }
+        while (m > 0) {
+            int sym = v; int extra = 0; int take = 1;
+            if (v == 0 && m >= 11) { take = try imin(m, 138); sym = 18; extra = take - 11; }
+            else if (v == 0 && m >= 3) { take = m; sym = 17; extra = take - 3; }
+            else if (v != 0 && m >= 3) { take = try imin(m, 6); sym = 16; extra = take - 3; }
+            try s.run[k] = sym | (extra << 8); try s.cfreq[sym] += 1;
+            k++; m -= take;
+        }
+    }
+    try s.run_n = k;
+}
+
+void pw_deflate(PngStrip@ s) {
+    try pw_match(s);
+    // some readers want two codes of each kind
+    try s.dfreq[0] += 1; try s.dfreq[1] += 1;
+    try pw_codes(s.freq, s.lens, s.codes, 15);
+    try pw_codes(s.dfreq, s.dlens, s.dcodes, 15);
+    int nl = 286; int nd = 30; int nc = 19;
+    while (nl > 257 && try s.lens[nl - 1] == 0) { nl--; }
+    while (nd > 1 && try s.dlens[nd - 1] == 0) { nd--; }
+    try pw_runs(s, nl, nd);
+    try pw_codes(s.cfreq, s.clens, s.ccodes, 7);
+    while (nc > 4 && try s.clens[pw_order(nc - 1)] == 0) { nc--; }
+
+    // how many bits it comes to; stored as it is if that is less
+    int size = 17 + 3 * nc;
+    for (int i = 0; i < 19; i++) { size += try s.cfreq[i] * try s.clens[i]; }
+    size += try s.cfreq[16] * 2 + try s.cfreq[17] * 3 + try s.cfreq[18] * 7;
+    for (int i = 0; i < 286; i++) { size += try s.freq[i] * (try s.lens[i] + (i >= 265 && i < 285 ? (i - 261) / 4 : 0)); }
+    for (int i = 0; i < 30; i++) { size += try s.dfreq[i] * (try s.dlens[i] + (i >= 4 ? i / 2 - 1 : 0)); }
+    int final = try s.last ? 1 : 0;
+    int n = try s.raw_n;
+    if (size / 8 >= n) {
+        try s.out[0] = (byte)final;
+        try put_short(s.out, 1, n); try put_short(s.out, 3, 65535 - n);
+        try bytes_copy(s.out, 5, s.raw, 0, n);
+        try s.out_n = n + 5;
+        return;
+    }
+    try pw_put(s, final | 4, 3);
+    try pw_put(s, nl - 257, 5); try pw_put(s, nd - 1, 5); try pw_put(s, nc - 4, 4);
+    for (int i = 0; i < nc; i++) { try pw_put(s, try s.clens[pw_order(i)], 3); }
+    n = try s.run_n;
+    for (int i = 0; i < n; i++) {
+        int sym = try s.run[i] & 255;
+        try pw_put(s, try s.ccodes[sym], try s.clens[sym]);
+        if (sym >= 16) { try pw_put(s, try s.run[i] >> 8, sym == 16 ? 2 : sym == 17 ? 3 : 7); }
+    }
+    n = try s.tok_n;
+    for (int i = 0; i < n; i++) {
+        int t = try s.tok[i];
+        if (t < (1 << 30)) { try pw_put(s, try s.codes[t], try s.lens[t]); continue; }
+        int m = (t >> 16) & 255; int d = t & 0x7FFF;
+        int c = 257 + try pw_len_code(m);
+        try pw_put(s, try s.codes[c], try s.lens[c]);
+        if (c >= 265 && c < 285) { int e = (c - 261) / 4; try pw_put(s, m & ((1 << e) - 1), e); }
+        c = try pw_dist_code(d);
+        try pw_put(s, try s.dcodes[c], try s.dlens[c]);
+        if (c >= 4) { int e = c / 2 - 1; try pw_put(s, d & ((1 << e) - 1), e); }
+    }
+    try pw_put(s, try s.codes[256], try s.lens[256]);
+    // the next strip begins at a byte: an empty stored block ends there
+    if (final == 0) { try pw_put(s, 0, 3); }
+    if (try s.nbits > 0) { try pw_put(s, 0, 8 - try s.nbits); }
+    if (final == 0) { try pw_put(s, 0, 16); try pw_put(s, 0xFFFF, 16); }
+}
+
+// One strip, on a core of its own.
+void pw_strip(PngStrip@ s) {
+    try s.out_n = 0; try s.bits = 0; try s.nbits = 0;
+    int stride = pwj.w * 4 + 1;
+    int y = try s.y; int rows = try s.rows;
+    try s.raw_n = rows * stride;
+    for (int i = 0; i < rows; i++) {
+        if ((i & 1) == 0) {
+            if (i == 0) { try pw_row(s.above, y - 1); }
+            try pw_row(s.row, y + i);
+            try pw_filter(s.raw, i * stride, s.row, s.above);
+        } else {
+            try pw_row(s.above, y + i);
+            try pw_filter(s.raw, i * stride, s.above, s.row);
+        }
+    }
+    int a = 1; int b = 0; int n = rows * stride; int at = 0;
+    while (at < n) {
+        int end = try imin(n, at + 3800);
+        while (at < end) { a += try s.raw[at]; b += a; at++; }
+        a = a % 65521; b = b % 65521;
+    }
+    try s.sum_a = a; try s.sum_b = b;
+    try pw_deflate(s);
+}
+
+void pw_word(byte[] dst, int at, int v) {
+    try dst[at] = (byte)(v >> 24); try dst[at + 1] = (byte)(v >> 16); try dst[at + 2] = (byte)(v >> 8); try dst[at + 3] = (byte)v;
+}
+
+// The length and the check of the chunk at `at`, whose name and data are there.
+void pw_chunk(byte[] dst, int at, int n, int crc) {
+    try pw_word(dst, at, n);
+    try pw_word(dst, at + 8 + n, ~crc);
+}
+
+// Begin a file of w x h pixels from (x, y) of a picture that is `width` wide,
+// kept in PixBlocks from `first`.
+void png_write_begin(byte[] dst, int first, int width, int x, int y, int w, int h) {
+    try pw_tables();
+    pwj.on = true; pwj.width = width; pwj.x = x; pwj.y = y; pwj.w = w; pwj.h = h;
+    pwj.at = 0; pwj.sum_a = 1; pwj.sum_b = 0;
+    int n = 0;
+    while (first != 0) { try pw_blocks[n] = first; n++; first = try blk_pixels[first].next; }
+    byte head[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 26, '\n', 0, 0, 0, 0, 'I', 'H', 'D', 'R', 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 'I', 'D', 'A', 'T', 0x78, 0x9C };
+    try pw_word(head, 16, w); try pw_word(head, 20, h);
+    try pw_chunk(head, 8, 13, try pw_crc(-1, head, 12, 29));
+    copy(dst, head);
+    pwj.n = 43;
+    pwj.crc = try pw_crc(-1, head, 37, 43);
+}
+
+// The next strips into dst. The file's length when it is whole, 0 if it does
+// not fit, -1: there is more to do.
+int png_write_step(byte[] dst) {
+    int stride = pwj.w * 4 + 1;
+    int each = try PW_RAW / stride;
+    while (count(PngStrip) < PW_STRIPS) { PngStrip@ s = try new PngStrip; }
+    int most = try iclamp((budget_left() - 2000000) / PW_STRIP_COST, 1, PW_STRIPS);
+    int k = 0;
+    for (PngStrip@ s in PngStrip) {
+        int y = pwj.at + k * each;
+        bool on = k < most && y < pwj.h;
+        try s.on = on;
+        k++;
+        if (!on) { continue; }
+        try s.y = y; try s.rows = try imin(each, pwj.h - y); try s.last = y + each >= pwj.h;
+    }
+    parallel for (PngStrip@ s in PngStrip) {
+        if (try s.on) { try pw_strip(s); }
+    }
+    for (PngStrip@ s in PngStrip) {
+        if (!try s.on) { continue; }
+        int n = try s.out_n;
+        if (pwj.n + n + 20 > len(dst)) { pwj.on = false; return 0; }
+        try bytes_copy(dst, pwj.n, s.out, 0, n);
+        pwj.crc = try pw_crc(pwj.crc, dst, pwj.n, pwj.n + n);
+        pwj.n += n;
+        // Adler-32 of one after the other
+        int m = try s.raw_n; int a = try s.sum_a;
+        pwj.sum_b = (int)(((long)pwj.sum_b + (long)try s.sum_b + (long)m * (long)(pwj.sum_a + 65520)) % 65521L);
+        pwj.sum_a = (pwj.sum_a + a + 65520) % 65521;
+        pwj.at += try s.rows;
+    }
+    if (pwj.at < pwj.h) { return -1; }
+    int at = pwj.n;
+    try pw_word(dst, at, (pwj.sum_b << 16) | pwj.sum_a);
+    try pw_chunk(dst, 33, at + 4 - 41, try pw_crc(pwj.crc, dst, at, at + 4));
+    byte tail[] = { 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0 };
+    try pw_chunk(tail, 0, 0, try pw_crc(-1, tail, 4, 8));
+    try bytes_copy(dst, at + 8, tail, 0, 12);
+    pwj.on = false;
+    return at + 20;
+}

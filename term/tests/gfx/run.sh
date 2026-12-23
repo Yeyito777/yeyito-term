@@ -38,7 +38,10 @@ compare() {
 # PNG and zlib: the same files read, to the same pixels, and the same refused
 png() { mkdir -p "$top/png$1"; python3 "$here/png_cases.py" "$top/png$1/cases" 1500 "$1"; CBANG_BUDGET=2000000000 CBANG_PROFILE_CLOCK=1 compare "png$1" png png_ref; }
 # commands and line movements: gfx NAME COUNT SEED [STYLE]
-gfx() { mkdir -p "$top/$1"; python3 "$here/gfx_cases.py" "$top/$1/cases" "$2" "$3" ${4:-}; CBANG_PROFILE_CLOCK=1 compare "$1" gfx gfx_ref; }
+gfx() { mkdir -p "$top/$1"; python3 "$here/gfx_cases.py" "$top/$1/cases" "$2" "$3" ${4:-}
+    # the test looks at every picture in one tick, which large ones are too much for
+    [ "${4:-}" != big ] || export CBANG_BUDGET=100000000
+    CBANG_PROFILE_CLOCK=1 compare "$1" gfx gfx_ref; }
 
 root=$here/../../..
 cc -O2 -w -o "$top/png_ref" "$here/png_ref.c" -lz -lm

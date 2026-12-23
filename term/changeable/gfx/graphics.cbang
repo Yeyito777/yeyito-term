@@ -1092,7 +1092,5 @@ void gfx_png_text(int image, int length) {
     }
 }
 
-// The PNG goes to selpng; its length, or 0. STUB.
-int graphics_selection_png(int alt) { return 0; }
 
 int graphics_video_count() { return gfx_video_count; }

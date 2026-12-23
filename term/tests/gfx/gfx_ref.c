@@ -50,6 +50,12 @@ static void show(const GraphicsPlacementView *v, void *c) {
 	    v->columns, v->rows, v->pixel_x, v->pixel_y, v->natural_size, v->z, v->selected, v->text != NULL, hash(v->serial));
 }
 
+static int sel[4];
+static int is_selected(int x, int y, int w, int h, void *c) {
+	(void)c;
+	return x < sel[0] + sel[2] && x + w > sel[0] && y < sel[1] + sel[3] && y + h > sel[1];
+}
+
 int main(int argc, char **argv) {
 	FILE *f = fopen(argv[1], "rb");
 	long size;
@@ -85,6 +91,19 @@ int main(int argc, char **argv) {
 			r.response[r.response_len] = 0;
 			for (i = 0; r.response[i]; i++) if (r.response[i] == 27) r.response[i] = '^';
 			printf("%d apc %d %d %d %d %d %s\n", n, r.redraw, r.move_cursor, r.columns, r.rows, (int)r.response_len, r.response);
+			break;
+		}
+		case 'S': {
+			unsigned char *png, *px;
+			size_t size;
+			unsigned h = 0;
+			for (i = 0; i < 4; i++) sel[i] = num();
+			if (!graphics_selection_png(altnow, rowof, is_selected, NULL, &png, &size)) { printf("%d copy 0\n", n); break; }
+			px = stbi_load_from_memory(png, (int)size, &a, &b, &c, 4);
+			for (i = 0; i < a * b; i += 1 + a * b / 100000) h = h * 31 + ((unsigned)px[4*i+3] << 24 | px[4*i] << 16 | px[4*i+1] << 8 | px[4*i+2]);
+			printf("%d copy %d %d %d\n", n, a, b, (int)h);
+			if (getenv("SIZES")) fprintf(stderr, "%d %d x %d: %d\n", n, a, b, (int)size);
+			free(png); stbi_image_free(px);
 			break;
 		}
 		case 'V': {

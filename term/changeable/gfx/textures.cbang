@@ -85,7 +85,7 @@ bool gfx_unpack_again(int image, long start) {
 
 // graphics_release_image_pixels(): the PNG is kept, its pixels are not.
 void gfx_release_pixels(int image) {
-    if (try gfx_images[image].px == 0 || try gfx_images[image].encoded == 0) { return; }
+    if (try gfx_images[image].px == 0 || try gfx_images[image].encoded == 0 || image == gfx_copy_image) { return; }
     try blk_pixels_drop(try gfx_images[image].px);
     try gfx_images[image].px = 0;
     long bytes = try gfx_images[image].pixel_bytes;
@@ -103,6 +103,8 @@ void gfx_compact() {
 bool gfx_texture_make(int image, long start) {
     if (try gfx_images[image].texture != 0 || try gfx_images[image].broken || try gfx_images[image].video != 0) { return true; }
     if (try gfx_images[image].px == 0) {
+        // one at a time: the one being copied comes first
+        if (gfx_copy_image != 0 && gfx_copy_image != image && try gfx_images[gfx_copy_image].px == 0) { return false; }
         bool done = try gfx_unpack_again(image, start);
         if (!done) { return false; }
         if (try gfx_images[image].px == 0) { return true; }

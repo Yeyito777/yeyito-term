@@ -36,7 +36,48 @@ void tg_result(GraphicsCommandResult r) {
     print(tg_n, "apc", r.redraw, r.move_cursor, r.columns, r.rows, n, tg_text);
 }
 
+int tg_copy; long tg_copy_us;               // 1: the PNG is being made, 2: read back
+bool tg_copying; bool tg_show_us;
+int tg_rgba[16777216];
+
+void tg_copied(int n) {
+    if (n == 0) { print(tg_n, "copy 0"); tg_copy = 0; return; }
+    if (tg_show_us) { print("us", (int)(time_us() - tg_copy_us), "bytes", n); }
+    try png_begin(1, 0, n);
+    if (!try png_open(1, selpng, false)) { print(tg_n, "not a PNG"); tg_copy = 0; return; }
+    tg_copy = 2;
+}
+
+// Read it back, and what it shows.
+bool tg_read_back() {
+    int w = png_s[1].width; int all = w * png_s[1].height;
+    while (budget_left() > 5000000) {
+        int why = try png_step(1, selpng);
+        if (why == PNG_BAD) { print(tg_n, "bad PNG"); return true; }
+        if (why == PNG_DONE) {
+            int h = 0; int k = 0;
+            while (k < all) { int v = try tg_rgba[k]; h = h * 31 + ((v & 0xFF00FF00) | ((v & 255) << 16) | ((v >> 16) & 255)); k += 1 + all / 100000; }
+            print(tg_n, "copy", w, png_s[1].height, h);
+            return true;
+        }
+        if (why != PNG_ROW) { continue; }
+        int to = png_s[1].row_y * w + png_s[1].row_x;
+        for (int i = 0; i < png_s[1].row_n; i++) { try tg_rgba[to] = try png_s[1].cur[i]; to += png_s[1].row_dx; }
+    }
+    return false;
+}
+
 void tick() {
+    if (tg_copy == 1) {
+        int n = try graphics_selection_more();
+        if (n < 0) { return; }
+        try tg_copied(n);
+    }
+    if (tg_copy == 2) {
+        if (!try tg_read_back()) { return; }
+        tg_copy = 0;
+    }
+    if (tg_copying) { tg_copying = false; tg_n++; }
     if (tg_busy) {
         GraphicsCommandResult r = try graphics_apc_continue(tg_anchor, tg_column, tg_alt, tg_cw, tg_ch, tg_rows, tg_avail);
         if (r.busy != 0) { return; }
@@ -91,6 +132,14 @@ void tick() {
                 GraphicsCommandResult r = try graphics_apc_end(tg_anchor, tg_column, tg_alt, tg_cw, tg_ch, tg_rows, tg_avail);
                 if (r.busy != 0) { tg_busy = true; return; }
                 try tg_result(r);
+            }
+            case 'S': {
+                for (int i = 0; i < 4; i++) { try ta_sel[i] = try tg_num(); }
+                tg_copy_us = time_us();
+                int n = try graphics_selection_png(try tisaltscreen());
+                tg_copying = true; tg_copy = 1;
+                if (n >= 0) { try tg_copied(n); }
+                return;
             }
             case 'V': {
                 int first = try tg_num(); int end = try tg_num();
