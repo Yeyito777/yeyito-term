@@ -1,0 +1,43 @@
+// TEST. The cases of clip_cases.py.
+byte cases[16777216];
+void init() {
+    int n = try file_read("cases", cases);
+    int k = 0;
+    try copy(c55_pw, "QUJDREVGR0hJSktMTU5PUFFSU1RVVldY");
+    c55_token = true;
+    while (k < n) {
+        int kind = try cases[k];
+        k++;
+        int at[3];
+        int m[3];
+        for (int i = 0; i < 3; i++) { try m[i] = try get_int(cases, k); try at[i] = k + 4; k += 4 + try m[i]; }
+        if (kind == 'P') {
+            C55Request r = try c55_parse(cases, at[0], m[0], at[1], m[1], true);
+            if (!r.ok) { try say("bad\n"); continue; }
+            try say("read");
+            try sayi(r.primary ? 1 : 0);
+            try sayi(r.paste ? 1 : 0);
+            try sayi(r.known ? 1 : 0);
+            for (int i = 0; i < c55_mimesn; i += try c55_mimelen(i) + 1) {
+                try say(" ");
+                outn = try sput(out, outn, c55_mimes, i, try c55_mimelen(i));
+            }
+            try saye();
+        } else if (kind == 'D') {
+            try c55_status("OK", (m[1] & 1) != 0, m[2] > 0);
+            int sent = 0;
+            while (true) {
+                int piece = try imin(C55_RAW, m[1] - sent);
+                try c55_data(cases, at[0], m[0], cases, at[1] + sent, piece, m[2] > 0);
+                sent += piece;
+                if (sent >= m[1]) { break; }
+            }
+        } else {
+            try osc52(cases, at[0], m[0]);
+            try ttywrite(clip_primary, clip_primaryn, 0);
+        }
+    }
+    try file_write("out", out, outn);
+    quit();
+}
+void tick() { }

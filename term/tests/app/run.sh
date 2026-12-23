@@ -27,9 +27,10 @@ for f in st graphics video clipboard5522 vimnav sshind notif persist cmdline sea
     o=$top/c/$(basename "$f").o
     [ "$o" -nt "$f.c" ] && [ "$o" -nt config.h ] && continue
     # shellcheck disable=SC2046
-    cc -w -O1 -I. $(pkg-config --cflags fontconfig freetype2 xft) -DVERSION=\"test\" -D_XOPEN_SOURCE=600 -c "$f.c" -o "$o" &
+    cc -w -O1 -fno-inline -I. $(pkg-config --cflags fontconfig freetype2 xft) -DVERSION=\"test\" -D_XOPEN_SOURCE=600 -c "$f.c" -o "$o" &
 done
 wait
+objcopy --globalize-symbol=base64dec "$top/c/st.o"
 pkgs="fontconfig freetype2 xft $(sed -n 's/^VIDEOPKGS *= *//p' config.mk)"
 libs="-lm -lrt -lz -lX11 -lXrandr -lutil -lXft -lGL -lpthread $(pkg-config --libs $pkgs)"
 wraps=$(sed -n 's/.*__wrap_\([a-z0-9_]*\)(.*{.*/-Wl,--wrap=\1/p;s/^void __wrap_\([a-z]*\)(.*/-Wl,--wrap=\1/p' "$here/input_ref.c" | sort -u)
@@ -49,6 +50,17 @@ input() {
     run "$d"
     cmp "$d/c.txt" "$d/data/out"
     echo "keys and mouse, seed $1: 30000 events the same"
+}
+clip() {
+    d=$top/clip$1
+    part "$d" "$here/clip_test.cbang"
+    rm "$d/changeable/app/persist.cbang" "$d/changeable/app/app.cbang"
+    printf 'bool app_mac;\nvoid persist_set_save_cmd(const byte[] s, int at, int n) { }\n' > "$d/changeable/app/persist.cbang"
+    python3 "$here/clip_cases.py" "$d/data/cases" 8000 "$1"
+    "$top/input_ref" clip "$d/data/cases" > "$d/c.txt"
+    run "$d"
+    cmp "$d/c.txt" "$d/data/out"
+    echo "clipboard messages, seed $1: 8000 cases the same"
 }
 # A save of the C st, brought back by the C!
 csave() {
@@ -83,7 +95,7 @@ persist() {
     "$cbang" build "$top/persist"
     touch "$top/persist/built"
 }
-start persist; start input "$seed"; start input $((seed + 1000))
+start persist; start input "$seed"; start input $((seed + 1000)); start clip "$seed"
 finish
 start csave "$seed"; start csave $((seed * 4)); start own "$seed"; start own $((seed + 1))
 finish

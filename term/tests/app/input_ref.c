@@ -37,6 +37,7 @@ static int testconvert(Atom selection);
 #define XAllocWMHints() NULL
 #define main st_main
 #include "x.c"
+char *base64dec(const char *);
 #undef main
 
 static int altscreen, nav, navtakes, line_open;
@@ -89,11 +90,46 @@ static Func log_of(Func f)
 	    f == clippaste ? t_paste : f == selpaste ? t_selpaste : f;
 }
 
+/* The cases of clip_cases.py. */
+static int clipcases(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	int kind;
+	while ((kind = fgetc(f)) != EOF) {
+		char *part[3];
+		int n[3];
+		for (int i = 0; i < 3; i++) {
+			if (fread(&n[i], 4, 1, f) != 1) return 1;
+			part[i] = calloc(1, n[i] + 1);
+			if (fread(part[i], 1, n[i], f) != (size_t)n[i]) return 1;
+		}
+		if (kind == 'P') {
+			Clip5522Request r;
+			if (!clip5522_parse_read(part[0], part[1], &r)) { printf("bad\n"); }
+			else {
+				printf("read %d %d %d", r.primary, r.paste_event_name, r.password && !strcmp(r.password, "QUJDREVGR0hJSktMTU5PUFFSU1RVVldY"));
+				for (size_t i = 0; i < r.nmimes; i++) printf(" %s", r.mimes[i]);
+				printf("\n");
+				clip5522_request_free(&r);
+			}
+		} else if (kind == 'D') {
+			clip5522_status(clip5522_write, NULL, "OK", n[1] & 1, n[2] ? part[2] : NULL);
+			clip5522_data(clip5522_write, NULL, part[0], (unsigned char *)part[1], n[1], n[2] ? part[2] : NULL);
+		} else {
+			char *text = base64dec(part[0]);
+			__wrap_ttywrite(text, strlen(text), 0);
+			free(text);
+		}
+		for (int i = 0; i < 3; i++) free(part[i]);
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc > 2) return clipcases(argv[2]);
 	FILE *f = fopen(argv[1], "rb");
 	int r[16];
-	(void)argc;
 	for (size_t i = 0; i < LEN(shortcuts); i++) shortcuts[i].func = log_of(shortcuts[i].func);
 	for (size_t i = 0; i < LEN(mshortcuts); i++) mshortcuts[i].func = log_of(mshortcuts[i].func);
 	gpu.active = 1;
