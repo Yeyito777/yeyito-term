@@ -4,7 +4,8 @@
 
 // One thing fontconfig was asked, and its answer.
 // key: the style (FONT_REGULAR ...), +4 for a colour picture, +8 for a font by
-// its name. what: the character, or the name's place in stand_names.
+// its name, +16 too for a file macOS downloaded. what: the character, or the
+// name's place in stand_names.
 struct StandAnswer {
     int key; int what;
     int state;                  // STAND_*
@@ -135,8 +136,20 @@ int stand_hex(byte[] dst, int at, int v) {
     return at;
 }
 void stand_start(int job, int answer) {
-    byte args[400];
+    byte args[1000];
     StandAnswer a = try stand_answers[answer];
+    int n = 0;
+    if ((a.key & 16) != 0) { n = try stand_search(args, stand_names[a.what], try stand_name_len[a.what]); }
+    else { n = try stand_question(args, a); }
+    if (!a.remembered) { try stand_answers[answer].state = STAND_ASKED; }
+    try stand_jobs[job].answer = answer;
+    try stand_jobs[job].n = 0;
+    try stand_jobs[job].since = time_ms();
+    try stand_jobs[job].pty = pty_open(args, n, "", 0, "/", 1000, 24) catch 0;
+    if (try stand_jobs[job].pty == 0) { stand_none = true; try stand_end(job); }
+}
+// What fc-match is asked.
+int stand_question(byte[] args, StandAnswer a) {
     int n = try sputs(args, 0, "fc-match"); n++;
     n = try sputs(args, n, "-f"); n++;
     n = try sputs(args, n, "=%{file}|%{index}="); n++;
@@ -148,13 +161,29 @@ void stand_start(int job, int answer) {
     }
     if ((a.key & FONT_BOLD) != 0) { n = try sputs(args, n, ":weight=200"); }
     if ((a.key & FONT_ITALIC) != 0) { n = try sputs(args, n, ":slant=100"); }
-    if (!a.remembered) { try stand_answers[answer].state = STAND_ASKED; }
-    try stand_jobs[job].answer = answer;
-    try stand_jobs[job].n = 0;
-    try stand_jobs[job].since = time_ms();
-    try stand_jobs[job].pty = pty_open(args, n, "", 0, "/", 1000, 24) catch 0;
-    if (try stand_jobs[job].pty == 0) { stand_none = true; try stand_end(job); }
+    return n;
 }
+// macOS keeps the fonts it downloads in directories named by numbers; this
+// looks for one.
+int stand_search(byte[] args, const byte[] name, int len) {
+    int n = try sputs(args, 0, "/bin/sh"); n++;
+    n = try sputs(args, n, "-c"); n++;
+    n = try sputs(args, n, "A=/System/Library/AssetsV2; for f in '/System/Library/Fonts/");
+    n = try sput(args, n, name, 0, len);
+    n = try sputs(args, n, "' $A/*Font*/*/AssetData/'");
+    n = try sput(args, n, name, 0, len);
+    n = try sputs(args, n, "' $A/PreinstalledAssetsV2/InstallWithOs/*/*/AssetData/'");
+    n = try sput(args, n, name, 0, len);
+    return try sputs(args, n, "'; do [ -f \"$f\" ] && break; f=; done; echo \"=$f|0=\"");
+}
+// Where such a file is: -1 nowhere, -2 not known yet.
+int stand_download(const byte[] name, int at, int n) {
+    if (stand_loaded == 0) { try stand_load(); }
+    int i = try stand_find(24, try stand_name(name, at, n));
+    if (i < 0) { return -1; }
+    return try stand_answers[i].state == STAND_KNOWN ? try stand_answers[i].file : -2;
+}
+
 // Look whether a job is done.
 void stand_look(int job) {
     int pty = try stand_jobs[job].pty;
@@ -233,6 +262,7 @@ int stand_among(int key, int rune) {
 // The face standing in for a character in a style (+4: a colour picture);
 // -1: none, -2: not known yet.
 int stand_face(int key, int rune) {
+    if (try on_mac()) { return try mac_stand(key, rune); }
     int face = try stand_among(key, rune);
     if (face >= 0) { return face; }
     if (stand_loaded == 0) { try stand_load(); }
@@ -258,6 +288,7 @@ int stand_face(int key, int rune) {
 // The face a font's name means in a style; FontError if there is none. The
 // first time a name is seen fontconfig has to be waited for, some 20 ms.
 int stand_named(const byte[] name, int n, int style) {
+    if (try on_mac()) { return try mac_named(name, n, style); }
     if (stand_loaded == 0) { try stand_load(); }
     int key = 8 | (style & 3);
     int i = try stand_find(key, try stand_name(name, 0, n));

@@ -1,0 +1,395 @@
+// TEXT. Glyphs as macOS draws them: CoreGraphics' way of filling an outline,
+// with the thickening it calls font smoothing. Worked out by measuring what
+// CoreText draws; at 19 pixels and more it is the same to 1 part in 255.
+
+const double CG_THICKER = 0.3d;             // how far smoothing moves an edge out
+const double CG_FLAT = 0.266666666666667d;  // a curve bent less than this is a line
+const int CG_PAD = 2;                       // empty pixels the C st keeps around a glyph
+
+struct CgPoint { double x; double y; }
+float cg_cover[270000];                     // per pixel: how much more is covered than in the one before
+int cg_w; int cg_h;
+CgPoint cg_first; CgPoint cg_last; bool cg_begun;       // the contour being filled
+double cg_ox; double cg_oy; double cg_scale;
+
+// One edge of what is filled; y up. Cover is counted by its sign, so what is
+// covered twice counts twice.
+void cg_edge(CgPoint a, CgPoint b) {
+    if (a.y == b.y) { return; }
+    double turn = 1.0d;
+    if (a.y > b.y) { CgPoint t = a; a = b; b = t; turn = -1.0d; }
+    double slope = (b.x - a.x) / (b.y - a.y);
+    int row = try imax(0, (int)floor(a.y)); int end = try imin(cg_h, (int)ceil(b.y));
+    for (; row < end; row++) {
+        double from = fmax(a.y, (double)row); double to = fmin(b.y, (double)(row + 1));
+        if (to <= from) { continue; }
+        double xa = a.x + (from - a.y) * slope; double xb = a.x + (to - a.y) * slope;
+        if (xa > xb) { double t = xa; xa = xb; xb = t; }
+        double tall = (to - from) * turn;
+        int at = (cg_h - 1 - row) * (cg_w + 2);
+        int i0 = (int)floor(xa); int i1 = (int)ceil(xb);
+        if (i0 < 0 || i1 > cg_w) { fail FontError; }
+        if (i1 <= i0 + 1) {
+            double m = (xa + xb) / 2.0d - i0;
+            try cg_cover[at + i0] += (float)(tall * (1.0d - m));
+            try cg_cover[at + i0 + 1] += (float)(tall * m);
+            continue;
+        }
+        double steep = 0.5d / (xb - xa);
+        double before = 0.0d; double had = 0.0d;            // the area left of this pixel, and what was counted
+        for (int i = i0; i <= i1; i++) {
+            double c = (double)(i + 1);
+            double area = c >= xb ? c - (xa + xb) / 2.0d : (c - xa) * (c - xa) * steep;
+            double here = (area - before) * tall;
+            try cg_cover[at + i] += (float)(here - had);
+            before = area; had = here;
+        }
+    }
+}
+void cg_to(double x, double y) {
+    CgPoint p;
+    p.x = x; p.y = y;
+    if (cg_begun) { try cg_edge(cg_last, p); } else { cg_first = p; cg_begun = true; }
+    cg_last = p;
+}
+
+// Which way an edge going by d is moved: x by the sign of its y, y against the
+// sign of its x.
+double cg_sign(double d) { return d > 1.0e-9d ? CG_THICKER : d < -1.0e-9d ? -CG_THICKER : 0.0d; }
+
+// A straight piece of outline.
+void cg_line(CgPoint a, CgPoint b) {
+    double mx = try cg_sign(b.y - a.y); double my = -try cg_sign(b.x - a.x);
+    try cg_to(a.x + mx, a.y + my);
+    try cg_to(b.x + mx, b.y + my);
+}
+
+double cg_bend(CgPoint a, CgPoint b, CgPoint c) { return fmax(fabs(a.x - 2.0d * b.x + c.x), fabs(a.y - 2.0d * b.y + c.y)); }
+CgPoint cg_mix(CgPoint a, CgPoint b, double t) { a.x += (b.x - a.x) * t; a.y += (b.y - a.y) * t; return a; }
+
+// The points of a curve after its first, moved by (mx, my).
+depth(12) void cg_flatten(CgPoint a, CgPoint b, CgPoint c, CgPoint d, double mx, double my, int deep) {
+    if (deep >= 10 || fmax(try cg_bend(a, b, c), try cg_bend(b, c, d)) <= CG_FLAT) { try cg_to(d.x + mx, d.y + my); return; }
+    CgPoint q = try cg_mix(a, b, 0.5d); CgPoint r = try cg_mix(b, c, 0.5d); CgPoint u = try cg_mix(c, d, 0.5d);
+    CgPoint v = try cg_mix(q, r, 0.5d); CgPoint w = try cg_mix(r, u, 0.5d); CgPoint m = try cg_mix(v, w, 0.5d);
+    try cg_flatten(a, q, v, m, mx, my, deep + 1);
+    try cg_flatten(m, w, u, d, mx, my, deep + 1);
+}
+
+// Where a curve is cut before it is moved: at its extremes, so that each part
+// goes one way. CoreGraphics has a slip here: where x has its second extreme
+// it takes y's constant term, not x's. Round letters show it.
+double cg_cut[8]; int cg_cuts;
+void cg_cut_at(double t) {
+    if (!(t > 1.0e-4d && t < 0.9999d)) { return; }
+    int i = cg_cuts;
+    while (i > 0 && try cg_cut[i - 1] > t) { try cg_cut[i] = try cg_cut[i - 1]; i--; }
+    try cg_cut[i] = t;
+    cg_cuts++;
+}
+double cg_root(double a, double b, double c) {
+    double under = b * b - 4.0d * a * c;
+    if (under < 0.0d) { return 0.0d; }
+    return -(b + (b < 0.0d ? -sqrt(under) : sqrt(under))) / 2.0d;
+}
+void cg_curve(CgPoint a, CgPoint b, CgPoint c, CgPoint d) {
+    double cx = b.x - a.x; double cy = b.y - a.y;
+    double bx = 2.0d * (c.x - b.x - cx); double by = 2.0d * (c.y - b.y - cy);
+    double ax = d.x - c.x - 2.0d * (c.x - b.x) + cx; double ay = d.y - c.y - 2.0d * (c.y - b.y) + cy;
+    double qx = try cg_root(ax, bx, cx); double qy = try cg_root(ay, by, cy);
+    cg_cuts = 0;
+    if (fabs(ax) > 1.0e-9d) {
+        try cg_cut_at(qx / ax);
+        if (qx != 0.0d) { try cg_cut_at(cy / qx); }
+    } else if (qx != 0.0d) { try cg_cut_at(cx / qx); }
+    if (fabs(ay) > 1.0e-9d) { try cg_cut_at(qy / ay); }
+    if (qy != 0.0d) { try cg_cut_at(cy / qy); }
+    double done = 0.0d;
+    for (int i = 0; i <= cg_cuts; i++) {
+        CgPoint e = d; CgPoint p = b; CgPoint q = c; CgPoint r = c; CgPoint s = d;
+        if (i < cg_cuts) {
+            double t = (try cg_cut[i] - done) / (1.0d - done);
+            done = try cg_cut[i];
+            p = try cg_mix(a, b, t); r = try cg_mix(b, c, t); s = try cg_mix(c, d, t);
+            q = try cg_mix(p, r, t); r = try cg_mix(r, s, t); e = try cg_mix(q, r, t);
+        }
+        double mx = try cg_sign(e.y - a.y); double my = -try cg_sign(e.x - a.x);
+        try cg_to(a.x + mx, a.y + my);
+        try cg_flatten(a, p, q, e, mx, my, 0);
+        a = e; b = r; c = s;
+    }
+}
+
+CgPoint cg_point(int i) {
+    CgPoint p;
+    p.x = try ft_x[i] * cg_scale + cg_ox; p.y = try ft_y[i] * cg_scale + cg_oy;
+    return p;
+}
+// Fill the outline that is in ft_x, ft_y.
+void cg_fill() {
+    int first = 0;
+    for (int c = 0; c < ft_nc; c++) {
+        int last = try ft_contour[c];
+        int n = last - first + 1;
+        // Begin at a point the outline goes through.
+        int start = 0;
+        while (start < n && try ft_tag[first + start] != FT_ON) { start++; }
+        CgPoint at;
+        if (start == n) { start = 0; at = try cg_mix(try cg_point(first), try cg_point(last), 0.5d); n++; }
+        else { at = try cg_point(first + start); }
+        CgPoint begin = at;
+        bool made = n > last - first + 1;
+        n = last - first + 1;
+        cg_begun = false;
+        // A contour whose last piece is a curve also goes through its first
+        // point where it was; CoreGraphics does that.
+        int before = first + try ((start + n - 1) % n);
+        if (made || try ft_tag[before] != FT_ON) { try cg_to(begin.x, begin.y); }
+        int i = made ? 0 : 1;
+        int all = made ? n : n + 1;
+        while (i < all) {
+            int k = first + try ((start + i) % n);
+            int tag = try ft_tag[k];
+            if (i == n && !made) { tag = FT_ON; }
+            if (tag == FT_ON) {
+                CgPoint to = i == n ? begin : try cg_point(k);
+                try cg_line(at, to);
+                at = to; i++;
+            } else if (tag == FT_CUBIC) {
+                CgPoint to = i + 2 >= n ? begin : try cg_point(first + (start + i + 2) % n);
+                try cg_curve(at, try cg_point(k), try cg_point(first + (start + i + 1) % n), to);
+                at = to; i += 3;
+            } else {
+                // TrueType's curves: between two of their points lies one of the outline.
+                CgPoint off = try cg_point(k);
+                CgPoint to = begin; int step = 2;
+                if (i + 1 < n) {
+                    to = try cg_point(first + (start + i + 1) % n);
+                    if (try ft_tag[first + (start + i + 1) % n] != FT_ON) { to = try cg_mix(off, to, 0.5d); step = 1; }
+                }
+                try cg_curve(at, try cg_mix(at, off, 2.0d / 3.0d), try cg_mix(to, off, 2.0d / 3.0d), to);
+                at = to; i += step;
+            }
+        }
+        if (cg_begun) { try cg_edge(cg_last, cg_first); }
+        first = last + 1;
+    }
+}
+
+// A glyph as the C st shows it at px pixels to the em. It had CoreText draw
+// the glyph with its box on whole pixels, and had the picture put where the box
+// belongs, between pixels; both are done here, so that what comes out goes on
+// whole pixels. low: how far under a whole pixel the baseline is.
+GlyphBitmap mac_draw(int face, int glyph, double px, double low) {
+    GlyphBitmap b;
+    // The outline in eighths of font units: finer than any font is made.
+    ft_np = 0; ft_nc = 0;
+    int upem = try font_faces[face].upem;
+    b.advance = (try font_width(face, glyph)).advance * px / upem;
+    if (try font_faces[face].kind == FACE_CFF) { try cff_glyph(face, glyph, 8 * 65536, false); }
+    else if (try font_faces[face].kind == FACE_TRUETYPE) {
+        glyf_face = face; glyf_scale = 8 * 65536; glyf_hint = false;
+        try glyf_add(glyph);
+    } else { fail FontError; }
+    if (ft_np == 0 || ft_nc == 0) { return b; }
+    int x0 = try ft_x[0]; int x1 = x0; int y0 = try ft_y[0]; int y1 = y0;
+    for (int i = 1; i < ft_np; i++) {
+        int x = try ft_x[i]; int y = try ft_y[i];
+        if (x < x0) { x0 = x; } else if (x > x1) { x1 = x; }
+        if (y < y0) { y0 = y; } else if (y > y1) { y1 = y; }
+    }
+    if (x1 <= x0 || y1 <= y0) { return b; }
+    cg_scale = px / upem / 8.0d;
+    double left = x0 * cg_scale; double bottom = y0 * cg_scale;
+    double tall = (y1 - y0) * cg_scale;
+    cg_w = (int)ceil((x1 - x0) * cg_scale) + 2 * CG_PAD;
+    cg_h = (int)ceil(tall) + 2 * CG_PAD;
+    if (cg_w > 512 || cg_h > 512) { return b; }
+    for (int i = 0; i < (cg_w + 2) * cg_h; i++) { try cg_cover[i] = 0.0; }
+    // CoreText puts a small glyph on a part of a pixel sideways, a whole one upwards.
+    double parts = fmin(4.0d, fmax(1.0d, ceil(100.0d / 3.0d / px)));
+    cg_ox = floor((CG_PAD - left) * parts + 1.0e-9d) / parts;
+    cg_oy = floor(CG_PAD - bottom + 1.0e-9d) + CG_THICKER;
+    try cg_fill();
+    for (int y = 0; y < cg_h; y++) {
+        int at = y * (cg_w + 2);
+        double sum = 0.0d;
+        for (int x = 0; x < cg_w; x++) {
+            sum += try cg_cover[at + x];
+            try cg_cover[at + x] = (float)fmin(255.0d, floor(fabs(sum) * 256.0d + 1.0e-5d));
+        }
+    }
+    return try mac_place(b, left - CG_PAD, low - (bottom + tall + CG_PAD));
+}
+
+// Put the picture in cg_cover at (x, y), y down, into glyph_pixels: between
+// pixels each gets its share. Empty edges are left out.
+GlyphBitmap mac_place(GlyphBitmap b, double x, double y) {
+    int left = (int)floor(x); int top = (int)floor(y);
+    float fx = (float)(x - left); float fy = (float)(y - top);
+    int x0 = cg_w + 1; int x1 = -1; int y0 = cg_h + 1; int y1 = -1;
+    int wide = cg_w + 1;
+    if (wide * (cg_h + 1) > len(glyph_pixels)) { fail FontError; }
+    for (int j = 0; j <= cg_h; j++) {
+        for (int i = 0; i <= cg_w; i++) {
+            float here = try mac_at(i, j) * (1.0 - fx) + try mac_at(i - 1, j) * fx;
+            float above = try mac_at(i, j - 1) * (1.0 - fx) + try mac_at(i - 1, j - 1) * fx;
+            int v = (int)(here * (1.0 - fy) + above * fy + 0.5);
+            try glyph_pixels[j * wide + i] = (byte)v;
+            if (v != 0) {
+                if (i < x0) { x0 = i; }
+                if (i > x1) { x1 = i; }
+                if (j < y0) { y0 = j; }
+                y1 = j;
+            }
+        }
+    }
+    if (x1 < 0) { return b; }
+    b.w = x1 - x0 + 1; b.h = y1 - y0 + 1;
+    b.left = left + x0; b.top = -(top + y0);
+    for (int j = 0; j < b.h; j++) {
+        for (int i = 0; i < b.w; i++) { try glyph_pixels[j * b.w + i] = try glyph_pixels[(j + y0) * wide + x0 + i]; }
+    }
+    return b;
+}
+float mac_at(int x, int y) {
+    if (x < 0 || y < 0 || x >= cg_w || y >= cg_h) { return 0.0; }
+    return try cg_cover[y * (cg_w + 2) + x];
+}
+
+// ---- which font ----
+
+struct MacFont { int at; int len; int face[4]; bool tried[4]; }        // its line in mac_text; its faces by style, -1 none
+MacFont mac_fonts[*];
+struct MacRun { int from; int font; }
+MacRun mac_runs[*];
+byte mac_text[16384]; int mac_text_n;
+int mac_read;                   // the tables were read, by this version of the code
+const int MAC_TABLES = 1;
+
+void mac_font_add(const byte[] line) {
+    MacFont m;
+    m.at = mac_text_n; m.len = len(line);
+    mac_text_n = try sput(mac_text, mac_text_n, line, 0, len(line));
+    try push(mac_fonts, m);
+}
+void mac_run_add(const byte[] line) {
+    MacRun r; int v = 0;
+    for (int i = 0; i <= len(line); i++) {
+        int c = i < len(line) ? try line[i] : ' ';
+        if (c == ',') { r.from = v; v = 0; }
+        else if (c == ' ') { r.font = v; v = 0; try push(mac_runs, r); }
+        else { v = v * 16 + (c >= 'a' ? c - 'a' + 10 : c - '0'); }
+    }
+}
+void mac_tables() {
+    if (mac_read == MAC_TABLES) { return; }
+    mac_read = MAC_TABLES;
+    try resize(mac_fonts, 0); try resize(mac_runs, 0); mac_text_n = 0;
+    try mac_table_fonts();
+    try mac_table_runs();
+}
+
+// Part k of a font's line; its place in mac_text and length.
+struct MacPart { int at; int len; }
+MacPart mac_part(int font, int k) {
+    MacPart p;
+    p.at = try mac_fonts[font].at;
+    int end = p.at + try mac_fonts[font].len;
+    for (; k > 0; k--) {
+        while (p.at < end && try mac_text[p.at] != '|') { p.at++; }
+        if (p.at < end) { p.at++; }
+    }
+    while (p.at + p.len < end && try mac_text[p.at + p.len] != '|') { p.len++; }
+    return p;
+}
+
+// The file a part names: -1 not there, -2 not known yet.
+int mac_file(MacPart p) {
+    byte path[400]; int n = 0;
+    if (p.len < 1) { return -1; }
+    int c = try mac_text[p.at];
+    if (c == '*') { return try stand_download(mac_text, p.at + 1, p.len - 1); }
+    n = try sputs(path, 0, c == '+' ? "/System/Library/Fonts/Supplemental/" : "/System/Library/Fonts/");
+    int skip = c == '+' ? 1 : 0;
+    n = try sput(path, n, mac_text, p.at + skip, p.len - skip);
+    return font_file(path, 0, n) catch -1;
+}
+
+// A font of the table in a style: its face, -1 none, -2 not known yet.
+int mac_face(int font, int style) {
+    if (try mac_fonts[font].tried[style]) { return try mac_fonts[font].face[style]; }
+    MacPart file = try mac_part(font, 0); MacPart name = try mac_part(font, 1);
+    MacPart own = name;
+    if (style != 0) { own = try mac_part(font, style == FONT_BOLD ? 2 : style == FONT_ITALIC ? 3 : 4); }
+    if (own.len > 0) {
+        name = own;
+        int i = 0;
+        while (i < own.len && try mac_text[own.at + i] != '@') { i++; }
+        if (i < own.len) { name.len = i; file.at = own.at + i + 1; file.len = own.len - i - 1; }
+    }
+    int f = try mac_file(file);
+    if (f == -2) { return -2; }
+    int face = -1;
+    if (f >= 0) { face = font_face_named(f, mac_text, name.at, name.len) catch -1; }
+    try mac_fonts[font].tried[style] = true;
+    try mac_fonts[font].face[style] = face;
+    return face;
+}
+
+// The face standing in for a character; -1 none, -2 not known yet.
+int mac_stand(int key, int rune) {
+    try mac_tables();
+    int style = key & 3;
+    if ((key & 4) != 0) {
+        // The picture, if there is one.
+        for (int i = 0; i < len(mac_fonts); i++) {
+            MacPart p = try mac_part(i, 1);
+            if (!try sis(mac_text, p.at, p.len, "AppleColorEmoji")) { continue; }
+            int face = try mac_face(i, 0);
+            return face >= 0 && try font_glyph_of(face, rune) != 0 ? face : -1;
+        }
+        return -1;
+    }
+    int lo = 0; int hi = len(mac_runs);                 // the last run that begins at rune or before
+    while (lo < hi) {
+        int mid = (lo + hi) >> 1;
+        if (try mac_runs[mid].from <= rune) { lo = mid + 1; } else { hi = mid; }
+    }
+    for (int i = lo > 0 ? -1 : 0; i < MAC_FIRST; i++) {
+        int face = try mac_face(i < 0 ? try mac_runs[lo - 1].font : i, style);
+        if (face == -2) { return -2; }
+        if (face >= 0 && try font_glyph_of(face, rune) != 0) { return face; }
+    }
+    return -1;
+}
+
+// The face of the main font, asked for by name.
+int mac_named(const byte[] name, int n, int style) {
+    int end = 0;
+    while (end < n && try name[end] != ':') { end++; }
+    if (try sis(name, 0, end, "SFMono-Regular")) {
+        byte path[200];
+        int at = try sputs(path, 0, "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts/SF-Mono-");
+        at = try sputs(path, at, style == FONT_BOLD ? "Bold.otf" : style == FONT_ITALIC ? "RegularItalic.otf" : style == FONT_BOLDITALIC ? "BoldItalic.otf" : "Regular.otf");
+        int face = mac_open(path, at) catch -1;
+        if (face >= 0) { return face; }
+        if (style != 0) { fail FontError; }
+    }
+    try mac_tables();
+    for (int i = 0; i < len(mac_fonts); i++) {
+        MacPart p = try mac_part(i, 1);
+        // "Menlo" is as good as "Menlo-Regular".
+        int len = p.len;
+        if (len > end && try mac_text[p.at + end] == '-') { len = end; }
+        int same = 0;
+        while (same < end && same < len && try name[same] == try mac_text[p.at + same]) { same++; }
+        if (same != end || len != end) { continue; }
+        int face = try mac_face(i, style);
+        if (face >= 0) { return face; }
+    }
+    int face = try mac_face(0, style);                  // Menlo, as the C
+    if (face < 0) { fail FontError; }
+    return face;
+}
+int mac_open(const byte[] path, int n) { return try font_face(try font_file(path, 0, n), 0); }

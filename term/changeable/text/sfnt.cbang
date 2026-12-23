@@ -65,6 +65,29 @@ int font_face(int file, int index) {
     return i;
 }
 
+// The face with this PostScript name in a file, which may be a collection.
+int font_face_named(int file, const byte[] name, int at, int n) {
+    int faces = try font_u32(file, 0) == try font_tag("ttcf") ? try font_u32(file, 8) : 1;
+    for (int i = 0; i < faces && i < 100; i++) {
+        int dir = faces > 1 ? try font_u32(file, 12 + 4 * i) : 0;
+        FontTable t = try font_table(file, dir, "name");
+        if (t.size < 6) { continue; }
+        int count = try font_u16(file, t.at + 2); int text = t.at + try font_u16(file, t.at + 4);
+        for (int k = 0; k < count; k++) {
+            int rec = t.at + 6 + k * 12;
+            if (try font_u16(file, rec + 6) != 6) { continue; }
+            int wide = try font_u16(file, rec) == 1 ? 1 : 2;            // bytes in a letter
+            int size = try font_u16(file, rec + 8); int from = text + try font_u16(file, rec + 10);
+            if (size != n * wide) { continue; }
+            int same = 0;
+            while (same < n && try font_u8(file, from + same * wide + wide - 1) == try name[at + same]) { same++; }
+            if (same == n) { return try font_face(file, i); }
+        }
+    }
+    if (faces == 1) { return try font_face(file, 0); }
+    fail FontError;
+}
+
 FontFace font_face_read(int file, int index) {
     FontFace a;
     a.file = file; a.index = index; a.version = try font_files[file].version;
