@@ -1,5 +1,6 @@
 // The whole way: data/scene.ansi through the terminal's own parser, and what
-// data/do.bin says besides: a selection (1, from, to, kind) and, seventh, zoom steps.
+// data/do.bin says besides: a selection (1, from, to, kind); seventh, zoom steps; eighth,
+// whether an input method is putting something together.
 byte sm_buf[4194304]; int sm_do[8]; int sm_ticks;
 // What each line of data/colours.txt is as a colour, to data/out.txt.
 byte cm_buf[4096]; byte cm_out[8192];
@@ -40,6 +41,7 @@ void init() {
         try selextend(sm_do[3], sm_do[4], sm_do[5], 0);
         try selextend(sm_do[3], sm_do[4], sm_do[5], 1);
     }
+    if (sm_do[7] != 0) { copy(in_compose, "Agj 日本"); in_composen = 10; }
     print("cell", win.cw, win.ch, "grid", term.col, term.row, "scene", term.col, term.row);
 }
 void tick() {

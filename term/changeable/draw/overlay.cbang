@@ -87,3 +87,16 @@ void ov_clip(int x, int y, int w, int h) {
     draw_ovclip = w != 0;
     draw_ovl = x; draw_ovt = y; draw_ovr = x + w; draw_ovb = y + h;
 }
+
+// What an input method is still putting together, over the cells from the
+// cursor on, underlined. input_tick asks for a frame when it changes.
+void draw_composed() {
+    int n = in_composen;
+    if (n <= 0 || try cmdline_active()) { return; }
+    int font = try ov_font(1.0d);
+    int x = try draw_cellx(term.ocx); int y = try draw_celly(term.ocy);
+    int wide = try ov_textwidth(font, in_compose, 0, n);
+    try ov_rect(x, y, wide, win.ch, try draw_colour(defaultbg));
+    try ov_text(font, x, try draw_baseline(term.ocy), in_compose, 0, n, try draw_colour(defaultfg));
+    try ov_rect(x, y + win.ch - draw_pt, wide, draw_pt, try draw_colour(defaultcs));
+}

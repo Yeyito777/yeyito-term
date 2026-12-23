@@ -596,5 +596,12 @@ bool input_tick() {
         try modifierchange(state, (ev[0] == INPUT_KEY || ev[0] == INPUT_KEY_UP) && mouse_inside());
         in_state = state;
     }
+    // What an input method is still putting together is drawn at the cursor.
+    byte now[256];
+    int n = try imin(compose_text(now), len(now));
+    bool other = n != in_composen;
+    for (int i = 0; i < n && !other; i++) { other = try now[i] != try in_compose[i]; }
+    if (other) { copy(in_compose, now); in_composen = n; any = true; }
     return any;
 }
+byte in_compose[256]; int in_composen;

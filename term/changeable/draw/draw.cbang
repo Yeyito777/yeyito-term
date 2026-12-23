@@ -524,6 +524,7 @@ void xfinishdraw() {
     try sshind_draw(); draw_ovclip = false;
     try notif_draw(); draw_ovclip = false;
     try cmdline_draw(); draw_ovclip = false;
+    try draw_composed();
     try draw_addop(DRAW_OP_DYN, first, draw_dynn - first);
     draw_fontversion = try font_version();
     if (draw_again) { draw_needclear = true; return; }          // the atlas was full: nothing of this can be shown

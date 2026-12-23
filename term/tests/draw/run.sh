@@ -2,6 +2,7 @@
 # The tests of draw/, without a window: frames that were compared pixel by
 # pixel with the C st's are still the same, and colours are read as X reads them.
 #   sh tests/draw/run.sh [set]        set: take today's frames for right
+# ("composing" the C draws only on macOS: that one was checked by eye.)
 # With a window, against the C itself: pair.sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,7 +19,7 @@ frame() {
     [ -z "${8:-}" ] || printf "$8" >> "$d/data/scene.ansi"
     [ "$1" != pictures ] || python3 "$here/pics.py" 14 33 > "$d/data/scene.ansi"
     "$top/fontdump" "JetBrains Mono" "$6" "$d/data/runes.txt" "$d/data/font.bin" 14
-    python3 -c "import struct, sys; v = list(map(int, sys.argv[2:])); open(sys.argv[1] + '/size.bin', 'wb').write(struct.pack('<3i', *v[:3])); open(sys.argv[1] + '/do.bin', 'wb').write(struct.pack('<8i', *v[3:], 0))" "$d/data" "$2" "$3" "$4" $7
+    python3 -c "import struct, sys; v = list(map(int, sys.argv[2:])); open(sys.argv[1] + '/size.bin', 'wb').write(struct.pack('<3i', *v[:3])); open(sys.argv[1] + '/do.bin', 'wb').write(struct.pack('<8i', *(v[3:] + [0])[:8]))" "$d/data" "$2" "$3" "$4" $7
     timeout 100 "$cbang" --headless --allow files,pty --fps 20 "$d" > "$d/log" 2>&1 & p=$!
     i=0; until "$cbang" gpu "$d" 2>/dev/null | grep -qE ' ([4-9]|[1-9][0-9]+) frames'; do sleep 0.1; i=$((i + 1)); [ $i -lt 300 ] || { cat "$d/log"; return 1; }; done
     "$cbang" shot "$d" "$d/frame.ppm" > /dev/null
@@ -49,6 +50,7 @@ start frame unfocused 641 361 0 2 14 "0 0 0 0 0 0 0"
 start frame tall 901 359 1 6 15 "0 0 0 0 0 0 0"
 finish
 start frame pictures 700 431 1 2 14 "0 0 0 0 0 0 0"
+start frame composing 640 480 1 2 14 "0 0 0 0 0 0 0 1" '\033[3;40H'
 finish
 diff "$here/colours_want.txt" "$top/block/data/out.txt" && echo "colours: $(wc -l < "$here/colours.txt") read as X reads them" || bad=1
 exit $bad
