@@ -1,0 +1,31 @@
+// The whole way: data/scene.ansi through the terminal's own parser, and what
+// data/do.bin says besides: a selection (from, to, kind), the cursor's shape.
+byte sm_buf[4194304]; int sm_do[8]; int sm_ticks;
+void init() {
+    int n = try file_read("size.bin", sm_buf);
+    int w = try get_int(sm_buf, 0); int h = try get_int(sm_buf, 4);
+    win.mode = MODE_VISIBLE | MODE_ONSCREEN | MODE_NUMLOCK | (try get_int(sm_buf, 8) != 0 ? MODE_FOCUSED : 0);
+    try smoothscroll_configure(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
+    win.cursor = CURSOR_SHAPE;
+    win.w = w; win.h = h;
+    try xloadcols();
+    try xloadfonts("JetBrains Mono:pixelsize=14:antialias=true:autohint=true", 56, 0.0d);
+    try tnew(80, 24);
+    try selinit();
+    try cresize(w, h);
+    n = try file_read("scene.ansi", sm_buf);
+    try ttyparse(sm_buf, n);
+    n = file_read("do.bin", sm_buf) catch 0;
+    for (int i = 0; i < 8 && n >= 32; i++) { try sm_do[i] = try get_int(sm_buf, i * 4); }
+    if (sm_do[0] != 0) {
+        try selstart(sm_do[1], sm_do[2], 0);
+        try selextend(sm_do[3], sm_do[4], sm_do[5], 0);
+        try selextend(sm_do[3], sm_do[4], sm_do[5], 1);
+    }
+    print("cell", win.cw, win.ch, "grid", term.col, term.row, "scene", term.col, term.row);
+}
+void tick() {
+    try font_tick();
+    sm_ticks++;
+    if (sm_ticks < 5 || try xneedframe()) { try draw(); }
+}
