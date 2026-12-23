@@ -1,0 +1,76 @@
+// TEXT. Glyphs that are colour pictures: PNG files in the tables CBLC (where)
+// and CBDT (what), as Twemoji and Noto Color Emoji have them.
+
+byte pic_data[1048576];
+
+// Decode a font's PNG into glyph_pixels, premultiplied as FreeType does it.
+PngInfo pic_png(int file, int at, int n) {
+    if (n < 8 || n > len(pic_data)) { fail FontError; }
+    try font_bytes(file, at, n, pic_data);
+    PngInfo info = try png_info(pic_data, 0, n);
+    if (info.width < 1 || info.height < 1 || info.width > 2048 || info.width * info.height * 4 > len(glyph_pixels)) { fail FontError; }
+    try png_decode(pic_data, 0, n, glyph_pixels);
+    int end = info.width * info.height * 4;
+    for (int i = 0; i < end; i += 4) {
+        int a = try glyph_pixels[i + 3];
+        if (a == 255) { continue; }
+        for (int k = i; k < i + 3; k++) { int v = a * try glyph_pixels[k] + 128; try glyph_pixels[k] = (byte)((v + (v >> 8)) >> 8); }
+    }
+    return info;
+}
+
+// The glyph's picture in the font's first size, which is the one the C takes.
+GlyphBitmap pic_glyph(int face, int glyph) {
+    GlyphBitmap b;
+    int file = try font_faces[face].file;
+    FontTable where = try font_faces[face].cblc;
+    FontTable what = try font_faces[face].cbdt;
+    if (where.size < 56 || what.size < 8) { fail FontError; }
+    int list = where.at + try font_u32(file, where.at + 8);
+    int parts = try font_u32(file, where.at + 16);
+    for (int i = 0; i < parts; i++) {
+        int first = try font_u16(file, list + 8 * i);
+        int last = try font_u16(file, list + 8 * i + 2);
+        if (glyph < first || glyph > last) { continue; }
+        int part = list + try font_u32(file, list + 8 * i + 4);
+        int form = try font_u16(file, part);
+        int kind = try font_u16(file, part + 2);
+        int base = what.at + try font_u32(file, part + 4);
+        int from = 0; int to = 0; int metrics = 0;
+        int k = glyph - first;
+        switch (form) {
+            case 1: from = try font_u32(file, part + 8 + 4 * k); to = try font_u32(file, part + 12 + 4 * k);
+            case 2: int size = try font_u32(file, part + 8); from = size * k; to = from + size; metrics = part + 12;
+            case 3: from = try font_u16(file, part + 8 + 2 * k); to = try font_u16(file, part + 10 + 2 * k);
+            case 4:
+                int many = try font_u32(file, part + 8);
+                for (int j = 0; j < many; j++) {
+                    if (try font_u16(file, part + 12 + 4 * j) == glyph) { from = try font_u16(file, part + 14 + 4 * j); to = try font_u16(file, part + 18 + 4 * j); break; }
+                }
+            case 5:
+                int each = try font_u32(file, part + 8);
+                metrics = part + 12;
+                int count = try font_u32(file, part + 20);
+                for (int j = 0; j < count; j++) {
+                    if (try font_u16(file, part + 24 + 2 * j) == glyph) { from = each * j; to = from + each; break; }
+                }
+            default: fail FontError;
+        }
+        if (to <= from) { break; }
+        int at = base + from;
+        if (kind == 17) { metrics = at; at += 5; }
+        else if (kind == 18) { metrics = at; at += 8; }
+        else if (kind != 19 || metrics == 0) { fail FontError; }
+        PngInfo info = try pic_png(file, at + 4, try font_u32(file, at));
+        if (info.width != try font_u8(file, metrics + 1) || info.height != try font_u8(file, metrics)) { fail FontError; }
+        b.w = info.width; b.h = info.height;
+        b.left = (try font_u8(file, metrics + 2) << 24) >> 24;
+        b.top = (try font_u8(file, metrics + 3) << 24) >> 24;
+        b.advance = (double)try font_u8(file, metrics + 4);
+        b.color = true;
+        return b;
+    }
+    // A glyph without a picture is as empty as a space.
+    b.advance = (double)(try ft_mulfix((try font_width(face, glyph)).advance, try ft_divfix(try font_u8(file, where.at + 52) * 64, try font_faces[face].upem)) >> 6);
+    return b;
+}

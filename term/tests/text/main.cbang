@@ -1,58 +1,58 @@
 // Draws the glyphs of data/jobs.txt and writes what comes out, as ref.c does.
-byte job_text[1048576]; int job_n; int job_at; int job_no; bool job_have; bool started;
-byte job_path[512]; int job_path_n; int job_index; int job_size; int job_look; int job_from; int job_to; int job_face;
-byte lines[16777216]; int lines_n; int out_files; bool shown;
+byte tt_text[1048576]; int tt_n; int tt_at; int tt_no; bool tt_have; bool tt_started;
+byte tt_path[512]; int tt_path_n; int tt_index; int tt_size; int tt_look; int tt_from; int tt_to; int tt_face;
+byte tt_lines[16777216]; int tt_lines_n; int tt_out_files; bool tt_shown;
 void init() { }
 
-int job_int() {
-    while (job_at < job_n && try job_text[job_at] == ' ') { job_at++; }
-    bool minus = try job_text[job_at] == '-';
-    if (minus) { job_at++; }
+int tt_int() {
+    while (tt_at < tt_n && try tt_text[tt_at] == ' ') { tt_at++; }
+    bool minus = try tt_text[tt_at] == '-';
+    if (minus) { tt_at++; }
     int v = 0;
-    while (job_at < job_n && try job_text[job_at] >= '0' && try job_text[job_at] <= '9') { v = v * 10 + (try job_text[job_at] - '0'); job_at++; }
+    while (tt_at < tt_n && try tt_text[tt_at] >= '0' && try tt_text[tt_at] <= '9') { v = v * 10 + (try tt_text[tt_at] - '0'); tt_at++; }
     return minus ? -v : v;
 }
-void put(const byte[] s) { lines_n = try sputs(lines, lines_n, s); }
-void put_int(int v) { lines_n = try sputi(lines, lines_n, v); try lines[lines_n] = ' '; lines_n++; }
-void flush() {
+void tt_put(const byte[] s) { tt_lines_n = try sputs(tt_lines, tt_lines_n, s); }
+void tt_put_int(int v) { tt_lines_n = try sputi(tt_lines, tt_lines_n, v); try tt_lines[tt_lines_n] = ' '; tt_lines_n++; }
+void tt_flush() {
     byte name[32];
     int n = try sputs(name, 0, "out");
-    n = try sputi(name, n, 100 + out_files);
+    n = try sputi(name, n, 100 + tt_out_files);
     n = try sputs(name, n, ".txt");
-    try file_write(name, lines, lines_n);
-    out_files++; lines_n = 0;
+    try file_write(name, tt_lines, tt_lines_n);
+    tt_out_files++; tt_lines_n = 0;
 }
 void tick() {
-    if (!started) {
-        started = true;
-        job_n = try file_read("jobs.txt", job_text);
+    if (!tt_started) {
+        tt_started = true;
+        tt_n = try file_read("jobs.txt", tt_text);
     }
     while (budget_left() > 4000000) {
-        if (!job_have) {
-            while (job_at < job_n && try job_text[job_at] <= ' ') { job_at++; }
-            if (job_at >= job_n) { try flush(); try file_write("done.txt", lines, 0); quit(); return; }
-            int s = job_at;
-            while (try job_text[job_at] != ' ') { job_at++; }
-            job_path_n = try sput(job_path, 0, job_text, s, job_at - s);
-            job_index = try job_int(); job_size = try job_int();
-            job_at++; job_look = try job_text[job_at]; job_at++;
-            job_from = try job_int(); job_to = try job_int();
-            job_face = try font_face(try font_file(job_path, 0, job_path_n), job_index);
-            job_to = try imin(job_to, try font_faces[job_face].glyphs);
-            try put("job "); lines_n = try sputi(lines, lines_n, job_no); try put("\n");
-            job_no++; job_have = true;
+        if (!tt_have) {
+            while (tt_at < tt_n && try tt_text[tt_at] <= ' ') { tt_at++; }
+            if (tt_at >= tt_n) { try tt_flush(); try file_write("done.txt", tt_lines, 0); quit(); return; }
+            int s = tt_at;
+            while (try tt_text[tt_at] != ' ') { tt_at++; }
+            tt_path_n = try sput(tt_path, 0, tt_text, s, tt_at - s);
+            tt_index = try tt_int(); tt_size = try tt_int();
+            tt_at++; tt_look = try tt_text[tt_at]; tt_at++;
+            tt_from = try tt_int(); tt_to = try tt_int();
+            tt_face = try font_face(try font_file(tt_path, 0, tt_path_n), tt_index);
+            tt_to = try imin(tt_to, try font_faces[tt_face].glyphs);
+            try tt_put("job "); tt_lines_n = try sputi(tt_lines, tt_lines_n, tt_no); try tt_put("\n");
+            tt_no++; tt_have = true;
         }
-        if (job_from >= job_to) { job_have = false; continue; }
-        one(job_from) catch (e) { if (!shown) { shown = true; print("first failure: job", job_no - 1, "glyph", job_from, e); } lines_n = try sputi(lines, lines_n, job_from); try put(" fails\n"); }
-        job_from++;
-        if (lines_n > 900000) { try flush(); }
+        if (tt_from >= tt_to) { tt_have = false; continue; }
+        tt_one(tt_from) catch (e) { if (!tt_shown) { tt_shown = true; print("first failure: job", tt_no - 1, "glyph", tt_from, e); } tt_lines_n = try sputi(tt_lines, tt_lines_n, tt_from); try tt_put(" fails\n"); }
+        tt_from++;
+        if (tt_lines_n > 900000) { try tt_flush(); }
     }
 }
-void one(int g) {
-    GlyphBitmap b = try font_draw(job_face, g, job_size, job_look == 'l');
+void tt_one(int g) {
+    GlyphBitmap b = try font_draw(tt_face, g, tt_size, tt_look == 'l');
     int h = -2128831035;
-    int n = b.w * b.h;
+    int n = b.w * b.h * (b.color ? 4 : 1);
     for (int i = 0; i < n; i++) { h = (h ^ try glyph_pixels[i]) * 16777619; }
-    try put_int(g); try put_int(b.w); try put_int(b.h); try put_int(b.left); try put_int(b.top); try put_int((int)b.advance); lines_n = try sputi(lines, lines_n, h);
-    try put("\n");
+    try tt_put_int(g); try tt_put_int(b.w); try tt_put_int(b.h); try tt_put_int(b.left); try tt_put_int(b.top); try tt_put_int((int)b.advance); tt_lines_n = try sputi(tt_lines, tt_lines_n, h);
+    try tt_put("\n");
 }
