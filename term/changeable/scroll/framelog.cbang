@@ -2,7 +2,8 @@
 // data/smoothscroll.log exists, each glide adds a line for every frame drawn
 // while something moved: which copy of st, the time in ms, how far the
 // scrollback, the region and the application's rectangles are off in rows, and
-// how many rows the application has scrolled so far. Create the file, scroll,
+// how many rows the application has scrolled so far; and, which the C has not,
+// how many ms after its refresh the frame was begun. Create the file, scroll,
 // read it, delete it. With ST_SMOOTHSCROLL_LOG set it is begun at the start.
 
 byte ss_logged[262144];         // the lines of this glide, written once it is at rest
@@ -39,6 +40,10 @@ void ss_log(double now, bool moving) {
         at = try ss_putfixed(at, ss_reg.active ? ss_reg.glide.offset : 0.0d, 4);
         at = try ss_putfixed(at, ss_app.offset, 4);
         at = try sputi(ss_logged, at, (int)ss_app.scrolled);
+        if (!clock_set) {
+            at = try sputs(ss_logged, at, " ");
+            at = try ss_putfixed(at, (double)(time_us() - frame_us()) / 1000.0d, 3);
+        }
         ss_nlogged = try sputs(ss_logged, at, "\n");
         return;
     }
