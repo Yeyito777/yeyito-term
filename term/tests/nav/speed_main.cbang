@@ -1,0 +1,66 @@
+// How much of a tick the long searches take with a full history of COLS columns
+// (data/cols): the budget used and, with CBANG_PROFILE_CLOCK=1, the time.
+int t_cols; int t_lines; int t_step; byte t_in[4]; long t_seed;
+int t_vimnav;
+
+void init() {
+    byte s[16];
+    int n = try file_read("cols", s);
+    t_cols = try satoi(s, 0, n);
+    try tnew(t_cols, 50);
+    t_seed = 7L;
+}
+int rnd(int n) { t_seed = (t_seed * 1103515245L + 12345L) & 0x7fffffffL; return try (int)((t_seed >> 12) % (long)n); }
+
+// Lines of words, one in three as wide as the screen; no # or $ but in the first.
+void fill_some() {
+    byte line[1100];
+    while (t_lines < HISTSIZE + 60 && budget_left() > 10000000) {
+        int n = 0;
+        if (t_lines == 15) { n = try sputs(line, n, "$ first needle"); }
+        int width = try rnd(3) == 0 ? t_cols : try rnd(t_cols);
+        while (n < width) { try line[n] = (byte)(try rnd(6) == 0 ? 32 : 97 + try rnd(26)); n++; }
+        try line[n] = '\r'; try line[n + 1] = '\n';
+        try ttyparse(line, n + 2);
+        t_lines++;
+    }
+}
+
+void key(const byte[] what, int k) {
+    byte text[1];
+    text[0] = (byte)k;
+    long at = time_us();
+    int before = budget_left();
+    if (try cmdline_active()) { try cmdline_handle_key(k, 0, text, 1); } else { try vimnav_handle_key(k, 0); }
+    int used = before - budget_left();
+    print(what, " ", used / 1000, "k steps ", (int)(time_us() - at), " us, line ", term.histn - term.scr + vimnav.y);
+}
+void pattern(const byte[] what, const byte[] p) {
+    long at = time_us();
+    int before = budget_left();
+    try search_execute(p, len(p), 1);
+    print(what, " ", (before - budget_left()) / 1000, "k steps ", (int)(time_us() - at), " us, line ", term.histn - term.scr + vimnav.y);
+}
+
+void tick() {
+    if (t_lines < HISTSIZE + 60) { try fill_some(); return; }
+    t_step++;
+    switch (t_step) {
+        case 1: try vimnav_force_enter(); print("columns ", t_cols, " history ", term.histn);
+        case 2: try pattern("a word that is nowhere", "qqqqqqqq");
+        case 3: try pattern("a word on the first line", "needle");
+        case 4: vimnav.y++; try pattern("the same, all the way round", "needle");
+        case 5: vimnav.y++; try pattern("the same with a \\1", "(e)\\1dle");
+        case 6: vimnav.y++; try pattern("the same with a \\b", "\\bneedle\\b");
+        case 7: try pattern("a class, nowhere", "[0-9]+x|zz[A-Z]");
+        case 8: try pattern("with \\b, nowhere", "\\bqqqqqqqq\\b");
+        case 9: try pattern("heavy, nowhere", "(a|b|c|d)*.(e|f)*[0-9]{3}");
+        case 10: try pattern("heavy with a \\1, nowhere", "(a*)(b*)\\1\\2[0-9]");
+        case 11: try key("G", 'G');
+        case 12: try key("{ to the first line", '{');
+        case 13: vimnav.y++; try key("} back down", '}');
+        case 14: try key("g", 'g');
+        case 15: try key("gg", 'g');
+        default: quit();
+    }
+}

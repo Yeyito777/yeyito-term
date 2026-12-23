@@ -482,31 +482,33 @@ void vimnav_move_bottom() {
     try vimnav_update_selection();
 }
 
-// The nearest line of the history with a prompt, `back` lines before the
-// screen's first or farther: how far back it is, or 0. A few near ones are
-// looked at here; the rest on all cores, as there may be 32768 of them.
+// The first line with a prompt from line `from` (0: the oldest of the history) to
+// line `last`, or -1. A few near ones are looked at here; the rest on all cores,
+// as there may be 32768 of them.
 const int VIMNAV_CHUNK = 256;
-int vimnav_chunk_found[128];
-int vimnav_prompt_back(int back) {
-    int far = try imin(back + 128, term.histn + 1);
-    for (int b = back; b < far; b++) {
-        if (try vimnav_line_has_prompt(term.hist[(term.histi - b + 1 + HISTSIZE) & (HISTSIZE - 1)])) { return b; }
+int vimnav_chunk_found[32];
+int vimnav_prompt_from(int from, int last) {
+    int dir = last < from ? -1 : 1;
+    int n = abs(last - from) + 1;
+    int near = try imin(n, 128);
+    for (int i = 0; i < near; i++) {
+        if (try vimnav_line_has_prompt(try search_line(from + dir * i))) { return from + dir * i; }
     }
-    for (int from = far; from <= term.histn; from += VIMNAV_CHUNK * 32) {
-        parallel for (int i = 0; i < 32; i++) {
-            try vimnav_chunk_found[i] = 0;
+    for (int begin = near; begin < n; begin += VIMNAV_CHUNK * 32) {
+        parallel for (int j = 0; j < 32; j++) {
+            try vimnav_chunk_found[j] = -1;
             for (int k = 0; k < VIMNAV_CHUNK; k++) {
-                int b = from + i * VIMNAV_CHUNK + k;
-                if (b > term.histn) { break; }
-                if (try vimnav_line_has_prompt(term.hist[(term.histi - b + 1 + HISTSIZE) & (HISTSIZE - 1)])) {
-                    try vimnav_chunk_found[i] = b;
+                int i = begin + j * VIMNAV_CHUNK + k;
+                if (i >= n) { break; }
+                if (try vimnav_line_has_prompt(try search_line(from + dir * i))) {
+                    try vimnav_chunk_found[j] = from + dir * i;
                     break;
                 }
             }
         }
-        for (int i = 0; i < 32; i++) { if (try vimnav_chunk_found[i] != 0) { return try vimnav_chunk_found[i]; } }
+        for (int j = 0; j < 32; j++) { if (try vimnav_chunk_found[j] >= 0) { return try vimnav_chunk_found[j]; } }
     }
-    return 0;
+    return -1;
 }
 
 // {
@@ -517,8 +519,8 @@ void vimnav_move_prev_prompt() {
     if (y < 0) {
         y = 0;
         if ((term.mode & MODE_ALTSCREEN) == 0 && term.scr < term.histn) {
-            int back = try vimnav_prompt_back(term.scr + 1);
-            term.scr = back > 0 ? back : term.histn;
+            int found = try vimnav_prompt_from(term.histn - term.scr - 1, 0);
+            term.scr = found >= 0 ? term.histn - found : term.histn;
         }
     }
     vimnav.y = y;
@@ -530,10 +532,11 @@ void vimnav_move_prev_prompt() {
 
 // }
 void vimnav_move_next_prompt() {
-    int max_y = term.scr + term.c.y;
-    int y = vimnav.y + 1;
-    while (y <= max_y && !try vimnav_has_main_prompt(y)) { y++; }
-    if (y > max_y) {
+    int top = term.histn - term.scr;        // which line is on row 0
+    int found = -1;
+    if (vimnav.y < term.scr + term.c.y) { found = try vimnav_prompt_from(top + vimnav.y + 1, term.histn + term.c.y); }
+    int y = found - top;
+    if (found < 0) {
         // none below: the prompt itself, as G
         if (term.scr > 0) { try kscrolldown(term.scr); }
         vimnav.y = term.c.y;
