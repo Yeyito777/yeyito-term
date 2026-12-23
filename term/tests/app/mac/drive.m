@@ -1,0 +1,133 @@
+// Gives a terminal's own window macOS events from inside, as the system would.
+// Nothing goes through the system, so no other window can get any, and nothing
+// needs the focus. The pasteboard is one of the test's own.
+//   clang -dynamiclib -fobjc-arc -framework AppKit drive.m -o drive.dylib
+//   DYLD_INSERT_LIBRARIES=drive.dylib DRIVE=SOCKET TERMINAL ...
+// The socket brings one command a line, answered with a line when it is done:
+//   key CODE FLAGS TYPE         TYPE 1 down, 2 up, 3 down again as a repeat
+//   mod CODE FLAGS              a modifier went down or up
+//   mouse TYPE X Y FLAGS CLICKS TYPE as NSEventType; X Y in points from the top left
+//   wheel LINES X Y FLAGS       a wheel that clicks
+//   pad POINTS PHASE MOMENTUM X Y FLAGS
+//   copy HEX                    put a text on the pasteboard
+//   copied                      the text on it, in hex
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+static NSPasteboard *board;
+static id testboard(id self, SEL sel) { (void)self; (void)sel; return board; }
+
+static NSView *metal(NSView *v) {
+	if ([v isKindOfClass:NSClassFromString(@"MTKView")]) return v;
+	for (NSView *s in v.subviews) { NSView *f = metal(s); if (f) return f; }
+	return nil;
+}
+
+static NSWindow *window(NSView **view) {
+	for (NSWindow *w in NSApp.windows) {
+		*view = metal(w.contentView);
+		if (*view || [NSStringFromClass(w.class) hasPrefix:@"SDL"]) return w;
+	}
+	return nil;
+}
+
+// The C's view gets its events directly, cbang's window through the queue.
+static void give(NSEvent *e, NSView *v, SEL sel) {
+	if (!v) { [NSApp postEvent:e atStart:NO]; return; }
+	((void (*)(id, SEL, id))[v methodForSelector:sel])(v, sel, e);
+}
+
+static NSString *act(NSArray<NSString *> *p) {
+	NSView *v = nil;
+	NSWindow *w = window(&v);
+	if (!w) return @"no window";
+	NSString *what = p[0];
+	double now = NSProcessInfo.processInfo.systemUptime, high = w.contentView.bounds.size.height;
+	if ([what isEqual:@"key"]) {
+		int type = p[3].intValue;
+		CGEventRef c = CGEventCreateKeyboardEvent(NULL, p[1].intValue, type != 2);
+		CGEventSetFlags(c, p[2].longLongValue);
+		NSEvent *e = [NSEvent eventWithCGEvent:c];
+		e = [NSEvent keyEventWithType:type == 2 ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:e.modifierFlags
+		    timestamp:now windowNumber:w.windowNumber context:nil characters:e.characters
+		    charactersIgnoringModifiers:e.charactersIgnoringModifiers isARepeat:type == 3 keyCode:e.keyCode];
+		CFRelease(c);
+		give(e, v, type == 2 ? @selector(keyUp:) : @selector(keyDown:));
+	} else if ([what isEqual:@"mod"]) {
+		give([NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:p[2].longLongValue timestamp:now
+		    windowNumber:w.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:p[1].intValue],
+		    v, @selector(flagsChanged:));
+	} else if ([what isEqual:@"mouse"]) {
+		NSEventType t = p[1].intValue;
+		NSEvent *e = [NSEvent mouseEventWithType:t location:NSMakePoint(p[2].doubleValue, high - p[3].doubleValue) modifierFlags:p[4].longLongValue
+		    timestamp:now windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:p[5].intValue pressure:1];
+		SEL s = t == NSEventTypeLeftMouseDown ? @selector(mouseDown:) : t == NSEventTypeLeftMouseUp ? @selector(mouseUp:) :
+		    t == NSEventTypeRightMouseDown ? @selector(rightMouseDown:) : t == NSEventTypeRightMouseUp ? @selector(rightMouseUp:) :
+		    t == NSEventTypeLeftMouseDragged ? @selector(mouseDragged:) : t == NSEventTypeRightMouseDragged ? @selector(rightMouseDragged:) :
+		    @selector(mouseMoved:);
+		give(e, v, s);
+	} else if ([what isEqual:@"wheel"] || [what isEqual:@"pad"]) {
+		BOOL pad = [what isEqual:@"pad"];
+		int k = pad ? 4 : 2;
+		CGEventRef c = CGEventCreateScrollWheelEvent(NULL, pad ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, p[1].intValue);
+		NSPoint at = [w convertPointToScreen:NSMakePoint(p[k].doubleValue, high - p[k + 1].doubleValue)];
+		CGEventSetLocation(c, CGPointMake(at.x, NSMaxY(NSScreen.screens[0].frame) - at.y));
+		CGEventSetFlags(c, p[k + 2].longLongValue);
+		CGEventSetIntegerValueField(c, 51, w.windowNumber);	// which window it is for
+		CGEventSetIntegerValueField(c, 91, w.windowNumber);
+		CGEventSetIntegerValueField(c, 92, w.windowNumber);
+		if (pad) {
+			CGEventSetIntegerValueField(c, kCGScrollWheelEventIsContinuous, 1);
+			CGEventSetIntegerValueField(c, kCGScrollWheelEventScrollPhase, p[2].intValue);
+			CGEventSetIntegerValueField(c, kCGScrollWheelEventMomentumPhase, p[3].intValue);
+		}
+		NSEvent *e = [NSEvent eventWithCGEvent:c];
+		CFRelease(c);
+		give(e, v, @selector(scrollWheel:));
+		return [NSString stringWithFormat:@"%.2f precise %d phase %lu momentum %lu window %d at %.0f,%.0f", e.scrollingDeltaY, e.hasPreciseScrollingDeltas,
+		    (unsigned long)e.phase, (unsigned long)e.momentumPhase, e.window == w, e.locationInWindow.x, high - e.locationInWindow.y];
+	} else if ([what isEqual:@"copy"]) {
+		NSMutableData *d = [NSMutableData data];
+		for (NSUInteger i = 0; i + 1 < p[1].length; i += 2) {
+			unsigned char b = strtoul([p[1] substringWithRange:NSMakeRange(i, 2)].UTF8String, NULL, 16);
+			[d appendBytes:&b length:1];
+		}
+		[board clearContents];
+		[board setData:d forType:NSPasteboardTypeString];
+	} else if ([what isEqual:@"copied"]) {
+		NSData *d = [[board stringForType:NSPasteboardTypeString] ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
+		NSMutableString *s = [NSMutableString string];
+		for (NSUInteger i = 0; i < d.length; i++) [s appendFormat:@"%02x", ((const unsigned char *)d.bytes)[i]];
+		return s;
+	} else return @"what?";
+	return @"done";
+}
+
+__attribute__((constructor)) static void begin(void) {
+	const char *path = getenv("DRIVE");
+	if (!path) return;
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	strlcpy(a.sun_path, path, sizeof a.sun_path);
+	int s = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (connect(s, (struct sockaddr *)&a, sizeof a) < 0) return;
+	unsetenv("DYLD_INSERT_LIBRARIES");			// not for the program in the terminal
+	unsetenv("DRIVE");
+	dispatch_async(dispatch_get_main_queue(), ^{
+		board = [NSPasteboard pasteboardWithName:[NSString stringWithFormat:@"st-app-test-%d", getpid()]];
+		method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), (IMP)testboard);
+	});
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+		FILE *in = fdopen(s, "r");
+		static char line[1 << 20];
+		while (fgets(line, sizeof line, in)) {
+			line[strcspn(line, "\n")] = 0;
+			NSArray *p = [@(line) componentsSeparatedByString:@" "];
+			__block NSString *r;
+			dispatch_sync(dispatch_get_main_queue(), ^{ r = act(p); });
+			r = [r stringByAppendingString:@"\n"];
+			write(s, r.UTF8String, [r lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+		}
+	});
+}
