@@ -1,0 +1,415 @@
+// GFX. From what arrives to pixels: base64, then raw pixels, zlib or PNG
+// (append_transfer_data and decode_image in graphics.c), a stretch at a time.
+
+// Base64 ---------------------------------------------------------------------
+
+const int B64_BAD = 0x1000000;              // above any value, so four can be ored and tested
+int b64_table[256];
+int b64_ready;
+int b64_have; int b64_bits;                 // characters of a group of four not yet complete
+int b64_pads;                               // '=' in that group
+bool b64_over;                              // a group with '=' ended it
+bool b64_bad;
+
+void b64_begin() {
+    b64_have = 0; b64_bits = 0; b64_pads = 0; b64_over = false; b64_bad = false;
+    if (b64_ready == 1) { return; }
+    b64_ready = 1;
+    fill(b64_table, B64_BAD);
+    for (int i = 0; i < 26; i++) { try b64_table['A' + i] = i; try b64_table['a' + i] = 26 + i; }
+    for (int i = 0; i < 10; i++) { try b64_table['0' + i] = 52 + i; }
+    b64_table['+'] = 62; b64_table['/'] = 63;
+}
+
+// One more byte on chain k.
+void b64_put(int k, int v) {
+    int n = try gfx_bytes[k].n;
+    int at = n & (BLK_BYTES - 1);
+    if (at == 0) { try b64_block(k); }
+    int b = try gfx_bytes[k].last;
+    try blk_bytes[b].b[at] = (byte)v;
+    try gfx_bytes[k].n = n + 1;
+}
+
+void b64_block(int k) {
+    int b = try blk_byte_new();
+    int last = try gfx_bytes[k].last;
+    if (last == 0) { try gfx_bytes[k].first = b; } else { try blk_bytes[last].next = b; }
+    try gfx_bytes[k].last = b;
+}
+
+// The characters buf[at..end), whatever way the payload is cut into pieces.
+void b64_take(int k, const byte[] buf, int at, int end) {
+    if (b64_bad || at >= end) { return; }
+    while (at < end) {
+        if (b64_have == 0 && !b64_over && end - at >= 4) {
+            // whole groups, while they fit the block
+            int n = try gfx_bytes[k].n;
+            int to = n & (BLK_BYTES - 1);
+            if (to != 0) {
+                int b = try gfx_bytes[k].last;
+                int from = at;
+                at = try b64_groups(buf, at, end, blk_bytes[b].b, to);
+                try gfx_bytes[k].n = n + (at - from) / 4 * 3;
+                if (n + (at - from) / 4 * 3 > GRAPHICS_DATA_MAX) { b64_bad = true; return; }
+                if (end - at < 4 && at < end) { continue; }
+                if (at > from) { continue; }
+            }
+        }
+        // one character: the first of a block, near its end, or anything odd
+        int c = try buf[at];
+        at++;
+        if (b64_over) { b64_bad = true; return; }
+        int v = try b64_table[c];
+        if (c == '=' && b64_have >= 2) { b64_pads++; v = 0; }
+        else if (v == B64_BAD || b64_pads > 0) { b64_bad = true; return; }
+        b64_bits = (b64_bits << 6) | v;
+        b64_have++;
+        if (b64_have == 4) {
+            try b64_put(k, (b64_bits >> 16) & 255);
+            if (b64_pads < 2) { try b64_put(k, (b64_bits >> 8) & 255); }
+            if (b64_pads < 1) { try b64_put(k, b64_bits & 255); }
+            if (b64_pads > 0) { b64_over = true; }
+            b64_have = 0; b64_bits = 0; b64_pads = 0;
+        }
+    }
+    if (try gfx_bytes[k].n > GRAPHICS_DATA_MAX) { b64_bad = true; }
+}
+
+// Groups of four plain characters into dst from `to`, up to the first other
+// one; returns where in buf it stopped. 3 bytes are written as 4.
+int b64_groups(const byte[] buf, int at, int end, byte[] dst, int to) {
+    while (end - at >= 16 && to + 13 <= len(dst)) {
+        int w = try get_int(buf, at);
+        int a = (try b64_table[w & 255] << 18) | (try b64_table[(w >> 8) & 255] << 12) | (try b64_table[(w >> 16) & 255] << 6) | try b64_table[(w >> 24) & 255];
+        int bad = try b64_table[w & 255] | try b64_table[(w >> 8) & 255] | try b64_table[(w >> 16) & 255] | try b64_table[(w >> 24) & 255];
+        w = try get_int(buf, at + 4);
+        int b = (try b64_table[w & 255] << 18) | (try b64_table[(w >> 8) & 255] << 12) | (try b64_table[(w >> 16) & 255] << 6) | try b64_table[(w >> 24) & 255];
+        bad |= try b64_table[w & 255] | try b64_table[(w >> 8) & 255] | try b64_table[(w >> 16) & 255] | try b64_table[(w >> 24) & 255];
+        w = try get_int(buf, at + 8);
+        int c = (try b64_table[w & 255] << 18) | (try b64_table[(w >> 8) & 255] << 12) | (try b64_table[(w >> 16) & 255] << 6) | try b64_table[(w >> 24) & 255];
+        bad |= try b64_table[w & 255] | try b64_table[(w >> 8) & 255] | try b64_table[(w >> 16) & 255] | try b64_table[(w >> 24) & 255];
+        w = try get_int(buf, at + 12);
+        int d = (try b64_table[w & 255] << 18) | (try b64_table[(w >> 8) & 255] << 12) | (try b64_table[(w >> 16) & 255] << 6) | try b64_table[(w >> 24) & 255];
+        bad |= try b64_table[w & 255] | try b64_table[(w >> 8) & 255] | try b64_table[(w >> 16) & 255] | try b64_table[(w >> 24) & 255];
+        if ((bad & B64_BAD) != 0) { break; }
+        // highest first in a group, lowest first in an int
+        try put_int(dst, to, ((a >> 16) & 255) | (a & 0xFF00) | ((a & 255) << 16) | ((b >> 16) << 24));
+        try put_int(dst, to + 4, ((b >> 8) & 255) | ((b & 255) << 8) | (((c >> 16) & 255) << 16) | (((c >> 8) & 255) << 24));
+        try put_int(dst, to + 8, (c & 255) | (((d >> 16) & 255) << 8) | (((d >> 8) & 255) << 16) | ((d & 255) << 24));
+        at += 16; to += 12;
+    }
+    while (end - at >= 4 && to + 3 <= len(dst)) {
+        int a = try b64_table[buf[at]]; int b = try b64_table[buf[at + 1]]; int c = try b64_table[buf[at + 2]]; int d = try b64_table[buf[at + 3]];
+        if (((a | b | c | d) & B64_BAD) != 0) { break; }
+        a = (a << 18) | (b << 12) | (c << 6) | d;
+        try dst[to] = (byte)(a >> 16); try dst[to + 1] = (byte)((a >> 8) & 255); try dst[to + 2] = (byte)(a & 255);
+        at += 4; to += 3;
+    }
+    return at;
+}
+
+// The payload is over: whether it was good. The last '=' or two may be missing,
+// as kitten icat leaves them.
+bool b64_end(int k) {
+    if (b64_bad || gfx_payload == 0 || b64_have == 1 || b64_pads > 0) { return false; }
+    if (b64_have == 2) { try b64_put(k, (b64_bits >> 4) & 255); }
+    if (b64_have == 3) { try b64_put(k, (b64_bits >> 10) & 255); try b64_put(k, (b64_bits >> 2) & 255); }
+    b64_have = 0;
+    return try gfx_bytes[k].n <= GRAPHICS_DATA_MAX;
+}
+
+// The picture being unpacked -------------------------------------------------
+
+enum GfxStage { GJ_RAW, GJ_RAWZ, GJ_ZIP, GJ_PNG_OPEN, GJ_PNG, GJ_DONE }
+
+struct GraphicsJob {
+    GfxStage stage;
+    int wrong;                              // GE_: what is the matter with it
+    int width; int height;
+    int px;                                 // the pixels: a chain of PixBlocks
+    int px_last; int px_n;                  // and its last one, and how many
+    bool solid;                             // no pixel so far lets anything through
+    int src; int src_at; int src_len;       // the block being read, and how far it is in all
+    int x; int y;
+}
+GraphicsJob gfx_job;
+GraphicsCommand gfx_job_cmd;
+int gfx_px_blocks[2100];                    // the PixBlocks of the picture, by number
+
+const long GFX_SLICE_US = 12000L;           // of a tick, for unpacking
+const int GFX_BUDGET = 3000000;             // left for the rest of the tick; no single step takes as much
+
+// Whether there is time for another step.
+bool gfx_time(long start) { return budget_left() > GFX_BUDGET && time_us() - start < GFX_SLICE_US; }
+
+// Give the job room for a picture of w x h pixels.
+void gfx_job_size(int w, int h) {
+    gfx_job.width = w; gfx_job.height = h; gfx_job.solid = true;
+    gfx_job.x = 0; gfx_job.y = 0;
+}
+
+// The block that holds row y; blocks are made as rows are reached.
+int gfx_job_block(int y) {
+    int i = try y / (BLK_PIXELS / gfx_job.width);
+    while (gfx_job.px_n <= i) {
+        int b = try blk_pixel_new();
+        if (gfx_job.px_last == 0) { gfx_job.px = b; } else { try blk_pixels[gfx_job.px_last].next = b; }
+        gfx_job.px_last = b;
+        try gfx_px_blocks[gfx_job.px_n] = b;
+        gfx_job.px_n++;
+    }
+    return try gfx_px_blocks[i];
+}
+
+void gfx_job_drop() {
+    try blk_pixels_drop(gfx_job.px);
+    gfx_job.px = 0; gfx_job.px_last = 0; gfx_job.px_n = 0;
+    gfx_job.stage = GJ_DONE;
+}
+
+// decode_image(): begin with chain 1, as gfx_job_cmd says it is.
+void gfx_job_begin() {
+    GraphicsJob blank;
+    gfx_job = blank;
+    int format = gfx_job_cmd.format;
+    int zip = gfx_job_cmd.compression;
+    int n = gfx_bytes[1].n;
+    gfx_job.src = gfx_bytes[1].first; gfx_job.src_len = n;
+    gfx_job.stage = GJ_DONE;
+    if (format == 24 || format == 32) {
+        long w = gfx_job_cmd.width; long h = gfx_job_cmd.height;
+        if (w == 0L || h == 0L || w > GR_DIMENSION_MAX || h > GR_DIMENSION_MAX || w * h * 4L > GR_IMAGE_MAX) { gfx_job.wrong = GE_RAW_SIZE; return; }
+        if (zip != 0 && zip != 'z') { gfx_job.wrong = GE_COMPRESSED; return; }
+        try gfx_job_size((int)w, (int)h);
+        if (zip != 0) { try inf_begin(0, true, true); gfx_job.stage = GJ_RAWZ; return; }
+        if ((long)n != w * h * (format / 8)) { gfx_job.wrong = GE_RAW_LENGTH; return; }
+        gfx_job.stage = GJ_RAW;
+        return;
+    }
+    if (zip != 0) {
+        if (zip != 'z') { gfx_job.wrong = GE_COMPRESSED; return; }
+        try inf_begin(0, true, true);
+        try gfx_chain_drop(2);
+        gfx_job.stage = GJ_ZIP;
+        return;
+    }
+    if (format != 100) { gfx_job.wrong = GE_PNG; return; }
+    gfx_job.stage = GJ_PNG_OPEN;
+}
+
+// Go on while there is time; whether it is finished. Out of memory is an
+// answer to the program too, not an Error of ours.
+bool gfx_job_run() {
+    long start = time_us();
+    while (gfx_job.stage != GJ_DONE) {
+        if (!try gfx_time(start)) { return false; }
+        gfx_job_step() catch (e) {
+            if (e != OutOfMemory) { fail e; }
+            gfx_job.wrong = GE_MEMORY;
+            gfx_job.stage = GJ_DONE;
+        }
+    }
+    if (gfx_job.wrong != GE_NONE) { try gfx_job_drop(); }
+    return true;
+}
+
+void gfx_job_fail(int e) { gfx_job.wrong = e; gfx_job.stage = GJ_DONE; }
+
+// Hand slot 0 more of chain 1.
+void gfx_job_feed() {
+    int room = try inf_room(0);
+    while (room > 0) {
+        int left = gfx_job.src_len - gfx_job.src_at;
+        if (left == 0) { inf_s[0].in_over = true; return; }
+        int at = gfx_job.src_at % BLK_BYTES;
+        int n = try imin(try imin(left, BLK_BYTES - at), room);
+        try inf_feed(0, blk_bytes[gfx_job.src].b, at, n);
+        gfx_job.src_at += n;
+        room -= n;
+        if (at + n == BLK_BYTES) { gfx_job.src = try blk_bytes[gfx_job.src].next; }
+    }
+}
+
+void gfx_job_step() {
+    switch (gfx_job.stage) {
+        case GJ_RAW: {
+            // one block of the source: 24-bit pixels may lie across two
+            int at = gfx_job.src_at % BLK_BYTES;
+            int n = try imin(gfx_job.src_len - gfx_job.src_at, BLK_BYTES - at);
+            int each = gfx_job_cmd.format / 8;
+            int used;
+            if (each == 4) { used = try gfx_raw4(blk_bytes[gfx_job.src].b, at, at + n); }
+            else {
+                used = try gfx_raw3(blk_bytes[gfx_job.src].b, at, at + n);
+                int over = n - used;
+                if (over > 0) {
+                    // the pixel cut in two
+                    byte cut[3];
+                    int next = try blk_bytes[gfx_job.src].next;
+                    for (int i = 0; i < 3; i++) { try cut[i] = i < over ? try blk_bytes[gfx_job.src].b[at + used + i] : try blk_bytes[next].b[i - over]; }
+                    int one = try gfx_raw3(cut, 0, 3);
+                    used += 3;
+                }
+            }
+            gfx_job.src_at += used;
+            if (at + used >= BLK_BYTES) { gfx_job.src = try blk_bytes[gfx_job.src].next; }
+            if (gfx_job.src_at >= gfx_job.src_len) { gfx_job.stage = GJ_DONE; }
+        }
+        case GJ_RAWZ: {
+            int each = gfx_job_cmd.format / 8;
+            int why = try inf_run(0);
+            if (why == INF_BAD) { try gfx_job_fail(GE_COMPRESSED); return; }
+            long all = (long)gfx_job.width * gfx_job.height * each;
+            if (inf_s[0].before + inf_s[0].out_at > all) { try gfx_job_fail(GE_COMPRESSED); return; }
+            int from = inf_s[0].taken; int end = inf_s[0].out_at;
+            int used = each == 4 ? try gfx_raw4(inf_s[0].out, from, end) : try gfx_raw3(inf_s[0].out, from, end);
+            inf_s[0].taken = from + used;
+            if (why == INF_FULL) { try inf_slide(0); }
+            else if (why == INF_FEED) { try gfx_job_feed(); }
+            else if (inf_s[0].before + inf_s[0].out_at != all) { try gfx_job_fail(GE_COMPRESSED); }
+            else { gfx_job.stage = GJ_DONE; }
+        }
+        case GJ_ZIP: {
+            // a zipped PNG: unpack to chain 2, which then takes chain 1's place
+            int why = try inf_run(0);
+            int from = inf_s[0].taken; int n = inf_s[0].out_at - from;
+            if (why == INF_BAD || (long)gfx_bytes[2].n + n > GR_IMAGE_MAX) { try gfx_chain_drop(2); try gfx_job_fail(GE_COMPRESSED); return; }
+            while (n > 0) {
+                int at = gfx_bytes[2].n % BLK_BYTES;
+                if (at == 0) { try b64_block(2); }
+                int m = try imin(n, BLK_BYTES - at);
+                try bytes_copy(blk_bytes[gfx_bytes[2].last].b, at, inf_s[0].out, from, m);
+                gfx_bytes[2].n += m; from += m; n -= m;
+            }
+            inf_s[0].taken = from;
+            if (why == INF_FULL) { try inf_slide(0); }
+            else if (why == INF_FEED) { try gfx_job_feed(); }
+            else {
+                try gfx_chain_drop(1);
+                gfx_bytes[1] = gfx_bytes[2];
+                GraphicsBytes none;
+                gfx_bytes[2] = none;
+                if (gfx_job_cmd.format != 100) { try gfx_job_fail(GE_PNG); return; }
+                gfx_job.stage = GJ_PNG_OPEN;
+            }
+        }
+        case GJ_PNG_OPEN: {
+            byte none[1];
+            try png_chain(0, gfx_bytes[1].first);
+            try png_begin(0, 0, gfx_bytes[1].n);
+            if (!try png_open(0, none, true)) { try gfx_job_fail(GE_PNG); return; }
+            if ((long)png_s[0].width * png_s[0].height * 4L > GR_IMAGE_MAX) { try gfx_job_fail(GE_PNG); return; }
+            try png_begin(0, 0, gfx_bytes[1].n);
+            if (!try png_open(0, none, false)) { try gfx_job_fail(GE_PNG_DECODE); return; }
+            try gfx_job_size(png_s[0].width, png_s[0].height);
+            gfx_job.stage = GJ_PNG;
+        }
+        case GJ_PNG: {
+            byte none[1];
+            int why = try png_step(0, none);
+            if (why == PNG_BAD) { try gfx_job_fail(GE_PNG_DECODE); return; }
+            if (why == PNG_DONE) { gfx_job.stage = GJ_DONE; return; }
+            if (why == PNG_ROW) {
+                int y = png_s[0].row_y;
+                int b = try gfx_job_block(y);
+                int to = y % (BLK_PIXELS / gfx_job.width) * gfx_job.width + png_s[0].row_x catch 0;
+                bool solid = try gfx_row(png_s[0].cur, png_s[0].row_n, blk_pixels[b].px, to, png_s[0].row_dx);
+                if (!solid) { gfx_job.solid = false; }
+            }
+        }
+        default:
+    }
+}
+
+// A row of pixels with red lowest, as they are in a file, to pixels with blue
+// lowest, as textures are written. Returns whether all are opaque.
+bool gfx_row(const int[] src, int n, int[] dst, int to, int step) {
+    int all = -1;
+    if (step == 1) {
+        int i = 0;
+        while (i + 4 <= n) {
+            int a = try src[i]; int b = try src[i + 1]; int c = try src[i + 2]; int d = try src[i + 3];
+            all = all & a & b & c & d;
+            try dst[to + i] = (a & 0xFF00FF00) | ((a & 255) << 16) | ((a >> 16) & 255);
+            try dst[to + i + 1] = (b & 0xFF00FF00) | ((b & 255) << 16) | ((b >> 16) & 255);
+            try dst[to + i + 2] = (c & 0xFF00FF00) | ((c & 255) << 16) | ((c >> 16) & 255);
+            try dst[to + i + 3] = (d & 0xFF00FF00) | ((d & 255) << 16) | ((d >> 16) & 255);
+            i += 4;
+        }
+        while (i < n) { int a = try src[i]; all = all & a; try dst[to + i] = (a & 0xFF00FF00) | ((a & 255) << 16) | ((a >> 16) & 255); i++; }
+    } else {
+        for (int i = 0; i < n; i++) { int a = try src[i]; all = all & a; try dst[to] = (a & 0xFF00FF00) | ((a & 255) << 16) | ((a >> 16) & 255); to += step; }
+    }
+    return (all >> 24) == -1;
+}
+
+// Raw pixels src[from..end), 4 bytes each, from where the job has got to;
+// returns how many bytes were used.
+int gfx_raw4(const byte[] src, int from, int end) {
+    int at = from;
+    while (end - at >= 4 && gfx_job.y < gfx_job.height) {
+        int n = try imin((end - at) / 4, gfx_job.width - gfx_job.x);
+        int b = try gfx_job_block(gfx_job.y);
+        int to = gfx_job.y % (BLK_PIXELS / gfx_job.width) * gfx_job.width + gfx_job.x catch 0;
+        int all = try gfx_px4(src, at, blk_pixels[b].px, to, n);
+        if ((all >> 24) != -1) { gfx_job.solid = false; }
+        at += n * 4;
+        try gfx_job_on(n);
+    }
+    return at - from;
+}
+
+int gfx_raw3(const byte[] src, int from, int end) {
+    int at = from;
+    while (end - at >= 3 && gfx_job.y < gfx_job.height) {
+        int n = try imin((end - at) / 3, gfx_job.width - gfx_job.x);
+        int b = try gfx_job_block(gfx_job.y);
+        int to = gfx_job.y % (BLK_PIXELS / gfx_job.width) * gfx_job.width + gfx_job.x catch 0;
+        try gfx_px3(src, at, blk_pixels[b].px, to, n);
+        at += n * 3;
+        try gfx_job_on(n);
+    }
+    return at - from;
+}
+
+void gfx_job_on(int n) {
+    gfx_job.x += n;
+    if (gfx_job.x >= gfx_job.width) { gfx_job.x = 0; gfx_job.y++; }
+}
+
+int gfx_px4(const byte[] src, int at, int[] dst, int to, int n) {
+    int all = -1;
+    while (n >= 4) {
+        int a = try get_int(src, at); int b = try get_int(src, at + 4); int c = try get_int(src, at + 8); int d = try get_int(src, at + 12);
+        all = all & a & b & c & d;
+        try dst[to] = (a & 0xFF00FF00) | ((a & 255) << 16) | ((a >> 16) & 255);
+        try dst[to + 1] = (b & 0xFF00FF00) | ((b & 255) << 16) | ((b >> 16) & 255);
+        try dst[to + 2] = (c & 0xFF00FF00) | ((c & 255) << 16) | ((c >> 16) & 255);
+        try dst[to + 3] = (d & 0xFF00FF00) | ((d & 255) << 16) | ((d >> 16) & 255);
+        at += 16; to += 4; n -= 4;
+    }
+    while (n > 0) {
+        int a = try get_int(src, at);
+        all = all & a;
+        try dst[to] = (a & 0xFF00FF00) | ((a & 255) << 16) | ((a >> 16) & 255);
+        at += 4; to++; n--;
+    }
+    return all;
+}
+
+void gfx_px3(const byte[] src, int at, int[] dst, int to, int n) {
+    while (n >= 4) {
+        int a = try get_int(src, at); int b = try get_int(src, at + 4); int c = try get_int(src, at + 8);
+        // r g b r | g b r g | b r g b
+        try dst[to] = 0xFF000000 | ((a & 255) << 16) | (a & 0xFF00) | ((a >> 16) & 255);
+        try dst[to + 1] = 0xFF000000 | ((a >> 8) & 0xFF0000) | ((b & 255) << 8) | ((b >> 8) & 255);
+        try dst[to + 2] = 0xFF000000 | (b & 0xFF0000) | ((b >> 16) & 0xFF00) | (c & 255);
+        try dst[to + 3] = 0xFF000000 | ((c << 8) & 0xFF0000) | ((c >> 8) & 0xFF00) | ((c >> 24) & 255);
+        at += 12; to += 4; n -= 4;
+    }
+    while (n > 0) {
+        try dst[to] = 0xFF000000 | (src[at] << 16) | (src[at + 1] << 8) | src[at + 2];
+        at += 3; to++; n--;
+    }
+}

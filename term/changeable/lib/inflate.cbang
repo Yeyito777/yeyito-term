@@ -15,8 +15,9 @@
 //                       INF_FULL  take out[taken..out_at), then inf_slide(k)
 //                       INF_DONE, INF_BAD
 //
-// Slot 0 is the pictures' (it can stay half done for several ticks), slot 1 is
-// used by whatever is unpacked in one go.
+// Slot 0 is for pictures as they arrive and slot 2 for those unpacked again to
+// be shown: both can stay half done for several ticks. Slot 1 is for whatever
+// is unpacked in one go.
 
 error BadData;
 
@@ -64,7 +65,7 @@ struct InfState {
     byte inp[INF_IN];
     byte out[INF_OUT];
 }
-InfState inf_s[2];
+InfState inf_s[3];
 
 void inf_begin(int k, bool strict, bool header) {
     try inf_s[k].step = header ? INF_HEAD : INF_BLOCK;

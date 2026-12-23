@@ -1,0 +1,175 @@
+// GFX. The pictures' GPU textures: gpuimagetexture, gpupruneimages and
+// gpureleaseimages in render/gpu.c. Only what is in view has a texture, and a
+// PNG's pixels are kept only until they are in one: with many terminals full
+// of pictures, everything else would fill the graphics memory and stall the
+// whole desktop. Scrolling back to a picture unpacks it again.
+
+// The picture being unpacked again (slot 2), or 0.
+int gfx_again; long gfx_again_serial;
+int gfx_again_px; int gfx_again_last; int gfx_again_n; bool gfx_again_solid;
+int gfx_again_blocks[2100];
+
+void gfx_texture_drop(int image) {
+    int t = try gfx_images[image].texture;
+    if (t != 0) { gpu_free(t) catch { } }
+    try gfx_images[image].texture = 0;
+    if (gfx_again == image) { try gfx_again_drop(); }
+}
+
+void gfx_again_drop() {
+    try blk_pixels_drop(gfx_again_px);
+    gfx_again = 0; gfx_again_px = 0; gfx_again_last = 0; gfx_again_n = 0;
+}
+
+// Fill a texture with an image's pixels.
+void gfx_upload(int image) {
+    int w = try gfx_images[image].width; int h = try gfx_images[image].height;
+    int t = try gpu_texture(w, h, GPU_LINEAR);
+    try gfx_images[image].texture = t;
+    int each = try BLK_PIXELS / w;
+    int b = try gfx_images[image].px;
+    int y = 0;
+    while (y < h && b != 0) {
+        int n = try imin(each, h - y);
+        try gpu_texture_write_rect(t, 0, y, w, n, blk_pixels[b].px);
+        y += n;
+        b = try blk_pixels[b].next;
+    }
+}
+
+// Unpack a compacted PNG again: graphics_image_pixels(). True: done, or
+// given up on.
+bool gfx_unpack_again(int image, long start) {
+    byte none[1];
+    int w = try gfx_images[image].width; int h = try gfx_images[image].height;
+    if (gfx_again != image || gfx_again_serial != try gfx_images[image].serial) {
+        try gfx_again_drop();
+        gfx_again = image; gfx_again_serial = try gfx_images[image].serial; gfx_again_solid = true;
+        try png_chain(2, try gfx_images[image].encoded);
+        try png_begin(2, 0, try gfx_images[image].encoded_bytes);
+        if (!try png_open(2, none, false) || png_s[2].width != w || png_s[2].height != h) {
+            try gfx_images[image].broken = true;
+            try gfx_again_drop();
+            return true;
+        }
+    }
+    int each = try BLK_PIXELS / w;
+    while (try gfx_time(start)) {
+        int why = try png_step(2, none);
+        if (why == PNG_BAD) { try gfx_images[image].broken = true; try gfx_again_drop(); return true; }
+        if (why == PNG_DONE) {
+            long bytes = try gfx_images[image].pixel_bytes;
+            try gfx_images[image].px = gfx_again_px;
+            try gfx_images[image].solid = gfx_again_solid;
+            try gfx_images[image].bytes += bytes;
+            gfx_total_bytes += bytes;
+            gfx_again_px = 0;
+            try gfx_again_drop();
+            return true;
+        }
+        if (why != PNG_ROW) { continue; }
+        int y = png_s[2].row_y;
+        int i = try y / each;
+        while (gfx_again_n <= i) {
+            int b = try blk_pixel_new();
+            if (gfx_again_last == 0) { gfx_again_px = b; } else { try blk_pixels[gfx_again_last].next = b; }
+            gfx_again_last = b;
+            try gfx_again_blocks[gfx_again_n] = b;
+            gfx_again_n++;
+        }
+        bool solid = try gfx_row(png_s[2].cur, png_s[2].row_n, blk_pixels[gfx_again_blocks[i]].px, (y - i * each) * w + png_s[2].row_x, png_s[2].row_dx);
+        if (!solid) { gfx_again_solid = false; }
+    }
+    return false;
+}
+
+// graphics_release_image_pixels(): the PNG is kept, its pixels are not.
+void gfx_release_pixels(int image) {
+    if (try gfx_images[image].px == 0 || try gfx_images[image].encoded == 0) { return; }
+    try blk_pixels_drop(try gfx_images[image].px);
+    try gfx_images[image].px = 0;
+    long bytes = try gfx_images[image].pixel_bytes;
+    try gfx_images[image].bytes -= bytes;
+    gfx_total_bytes -= bytes;
+}
+
+// graphics_compact_images()
+void gfx_compact() {
+    int i = gfx_image_first;
+    while (i != 0) { try gfx_release_pixels(i); i = try gfx_images[i].next; }
+}
+
+// Make an image's texture. False: there was no time for all of it yet.
+bool gfx_texture_make(int image, long start) {
+    if (try gfx_images[image].texture != 0 || try gfx_images[image].broken || try gfx_images[image].video != 0) { return true; }
+    if (try gfx_images[image].px == 0) {
+        bool done = try gfx_unpack_again(image, start);
+        if (!done) { return false; }
+        if (try gfx_images[image].px == 0) { return true; }
+    }
+    // writing one costs about what unpacking a tenth of it does; never two in a tick that is already late
+    if (!try gfx_time(start)) { return false; }
+    gfx_upload(image) catch (e) {
+        if (e == OutOfBudget) { fail e; }
+        int t = try gfx_images[image].texture;
+        if (t != 0) { gpu_free(t) catch { } }
+        try gfx_images[image].texture = 0;
+        if (e != OutOfMemory) { try gfx_images[image].broken = true; }
+        return true;
+    }
+    try gfx_release_pixels(image);
+    return true;
+}
+
+// Before a frame is begun: whether every image on rows [first, end) has its
+// texture. False: some are still being unpacked; leave the last picture and
+// ask again next tick. The C held the frame up until they were ready.
+bool graphics_prepare(int alt, int first_row, int end_row) {
+    if (gfx_place_count == 0 || !gpu_ok()) { return true; }
+    long start = time_us();
+    int p = gfx_place_first;
+    bool looked = false;
+    while (p != 0) {
+        int image = try gfx_places[p].image;
+        if (try gfx_images[image].texture == 0 && try gfx_images[image].video == 0 && !try gfx_images[image].broken && try gfx_places[p].alt == (alt != 0 ? 1 : 0)) {
+            if (!looked) { try tlineviewprepare(); looked = true; }
+            int row = try tlineviewrow(try gfx_places[p].anchor, try gfx_places[p].alt);
+            if (row != NOROW && row < end_row && row + try gfx_places[p].rows > first_row) {
+                if (!try gfx_texture_make(image, start)) { return false; }
+            }
+        }
+        p = try gfx_places[p].next;
+    }
+    return true;
+}
+
+void graphics_frame_begin() {
+    int i = gfx_image_first;
+    while (i != 0) { try gfx_images[i].drawn = false; i = try gfx_images[i].next; }
+}
+
+// The image's texture, GPU_RGBA8 and GPU_LINEAR; 0 if it cannot be had now.
+// Those not asked for between graphics_frame_begin and _end are let go.
+int graphics_texture(long serial) {
+    int i = try gfx_find_serial(serial);
+    if (i == 0) { return 0; }
+    try gfx_images[i].drawn = true;
+    if (try gfx_images[i].texture == 0) { bool done = try gfx_texture_make(i, time_us()); }
+    return try gfx_images[i].texture;
+}
+
+void graphics_frame_end() {
+    int i = gfx_image_first;
+    while (i != 0) {
+        if (try gfx_images[i].texture != 0 && !try gfx_images[i].drawn) { try gfx_texture_drop(i); }
+        i = try gfx_images[i].next;
+    }
+    try gfx_compact();
+}
+
+// The window cannot be seen: keep only what cannot be made again.
+void graphics_hidden() {
+    int i = gfx_image_first;
+    while (i != 0) { try gfx_texture_drop(i); i = try gfx_images[i].next; }
+    try gfx_compact();
+}

@@ -1,0 +1,132 @@
+// The operations of gfx_cases.py; prints what gfx_ref.c does.
+byte tg_file[16777216];
+int tg_at; int tg_n;
+byte tg_text[262144];
+int tg_anchor; int tg_column; int tg_alt; int tg_cw; int tg_ch; int tg_rows; bool tg_avail; bool tg_busy;
+
+int tg_num() { int v = try get_int(tg_file, tg_at); tg_at += 4; return v; }
+
+void init() {
+    int n = file_read("cases", tg_file) catch (e) { print("cases:", e); quit(); return; }
+    term.row = 12; term.col = 80;
+}
+
+int tg_hash(int image) {
+    bool had = try gfx_images[image].px != 0;
+    while (try gfx_images[image].px == 0 && !try gfx_images[image].broken) { bool done = try gfx_unpack_again(image, time_us()); }
+    if (try gfx_images[image].broken) { try gfx_images[image].broken = false; return -1; }
+    int w = try gfx_images[image].width;
+    int n = w * try gfx_images[image].height;
+    int each = try BLK_PIXELS / w * w;
+    int b = try gfx_images[image].px;
+    int h = 0; int from = 0; int i = 0;
+    while (i < n) {
+        while (i - from >= each) { from += each; b = try blk_pixels[b].next; }
+        h = h * 31 + try blk_pixels[b].px[i - from];
+        i += 1 + n / 100000;
+    }
+    if (!had) { try gfx_release_pixels(image); }
+    return h;
+}
+
+void tg_result(GraphicsCommandResult r) {
+    int n = r.response_len;
+    try fill(tg_text, 0);
+    for (int i = 0; i < n; i++) { int c = try graphics_response[i]; try tg_text[i] = (byte)(c == 27 ? '^' : c); }
+    print(tg_n, "apc", r.redraw, r.move_cursor, r.columns, r.rows, n, tg_text);
+}
+
+void tick() {
+    if (tg_busy) {
+        GraphicsCommandResult r = try graphics_apc_continue(tg_anchor, tg_column, tg_alt, tg_cw, tg_ch, tg_rows, tg_avail);
+        if (r.busy != 0) { return; }
+        tg_busy = false;
+        try tg_result(r);
+        tg_n++;
+    }
+    long until = time_us() + 20000L;
+    while (time_us() < until && budget_left() > 8000000) {
+        int kind = try tg_file[tg_at];
+        tg_at++;
+        switch (kind) {
+            case 'T': {
+                int alt = try tg_num();
+                term.mode = alt != 0 ? MODE_ALTSCREEN : 0;
+                term.scr = try tg_num(); term.histn = try tg_num(); term.histi = term.histn - 1;
+                for (int i = 0; i < 12; i++) { try term.line[i] = try tg_num(); }
+                // what treflowline() answers with: rows as outputs 5 to 16
+                core_rftotal = 17; core_rfnout = 12;
+                for (int i = 0; i < 12; i++) { try core_rfout[11 - i] = try term.line[i]; }
+                for (int i = 0; i < term.histn; i++) { try thistset(i, try tg_num()); }
+            }
+            case 'R': try graphics_recycle_line(try tg_num());
+            case 'M': { int a = try tg_num(); int b = try tg_num(); try graphics_reanchor_line(a, b); }
+            case 'D': { int a = try tg_num(); int b = try tg_num(); int c = try tg_num(); try graphics_detach_line(a, b, c); }
+            case 'F': {
+                int a = try tg_num(); int b = try tg_num(); int c = try tg_num(); int d = try tg_num();
+                try graphics_reflow_line(a, b, c, (long)d);
+            }
+            case 'C': try graphics_clear_buffer(try tg_num());
+            case 'E': print(tg_n, "extent", try graphics_line_extent(try tg_num()));
+            case 'X': try gfx_compact();
+            case 'Z': try graphics_reset();
+            case 'B': {
+                int n = try tg_num();
+                try graphics_apc_begin();
+                if (n > 1) { try graphics_apc_data(tg_file, tg_at + 1, n - 1); }
+                try graphics_apc_abort();
+                tg_at += n;
+            }
+            case 'A': {
+                tg_anchor = try tg_num(); tg_column = try tg_num(); tg_alt = try tg_num(); tg_cw = try tg_num(); tg_ch = try tg_num();
+                tg_rows = try tg_num(); tg_avail = try tg_num() != 0;
+                int cut = try tg_num();                 // says how the bytes are cut into pieces
+                int n = try tg_num();
+                int at = tg_at + 1; int end = tg_at + n;
+                tg_at = end;
+                try graphics_apc_begin();
+                while (at < end) {
+                    int m = try imin(end - at, 1 + cut % ((cut & 16) != 0 ? 7 : 40000));
+                    cut = (cut * 1103515245 + 12345) & 0x7FFFFFFF;
+                    try graphics_apc_data(tg_file, at, m);
+                    at += m;
+                }
+                GraphicsCommandResult r = try graphics_apc_end(tg_anchor, tg_column, tg_alt, tg_cw, tg_ch, tg_rows, tg_avail);
+                if (r.busy != 0) { tg_busy = true; return; }
+                try tg_result(r);
+            }
+            case 'V': {
+                int first = try tg_num(); int end = try tg_num();
+                int alt = try tisaltscreen();
+                print(tg_n, "images", gfx_image_count, "places", gfx_place_count, "bytes", (int)gfx_total_bytes);
+                try tlineviewprepare();
+                for (int s = 0; s < 3; s++) {
+                    try gfx_look(alt, s, first, end);
+                    for (int k = 0; k < gfx_seen_n; k++) {
+                        int p = try gfx_seen[k];
+                        GraphicsPlacementView v = try gfx_view(p, try gfx_seen_row[k]);
+                        int image = try gfx_places[p].image;
+                        print(" ", (int)v.serial, v.image_id, v.placement_id, "size", v.image_width, v.image_height, "src", v.source_x, v.source_y, v.source_width, v.source_height,
+                            "line", v.anchor, "col", v.column, "row", v.row, "alt", v.alt, "cells", v.columns, v.rows, "off", v.pixel_x, v.pixel_y,
+                            "nat", v.natural_size, "z", v.z, "sel", v.selected, "text", v.has_text ? 1 : 0, "px", try tg_hash(image));
+                        long now = try gfx_touch();
+                        try gfx_images[image].access = now;
+                    }
+                }
+                int n = try graphics_text_objects(alt);
+                for (int i = 0; i < n; i++) {
+                    GraphicsTextObject o = try graphics_objects[i];
+                    int m = try graphics_object_text(o.serial, tg_text, 0);
+                    int h = 0;
+                    for (int j = 0; j < m; j++) { h = h * 31 + try tg_text[j]; }
+                    print("  text", o.column, o.row, o.columns, o.rows, ":", m, h);
+                }
+                int rows = 0;
+                for (int i = 0; i < 12; i++) { rows = rows * 2 + (try graphics_row_has_text_object(alt, i) ? 1 : 0); }
+                print("  seen", try graphics_has_visible_placements(alt, 12) ? 1 : 0, "rows", rows);
+            }
+            default: { quit(); return; }
+        }
+        tg_n++;
+    }
+}

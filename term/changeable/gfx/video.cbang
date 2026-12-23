@@ -1,6 +1,5 @@
 // GFX. Videos in the terminal (a=v): video.c and the players. STUB.
 
-int graphics_video_count() { return 0; }
 // Every tick with videos open: choose the pictures due now, feed the decoders and
 // the sound. Milliseconds until it is to be called again, or -1.
 double video_tick() { return -1.0d; }
@@ -11,3 +10,6 @@ void video_begin_frame() { }
 struct VideoFrameView { bool ok; int width; int height; int y; int cb; int cr; int matrix; bool fullrange; }
 VideoFrameView video_frame(int video) { VideoFrameView v; return v; }
 void video_drawn(int video) { }
+
+void video_close(int video) { }
+void video_command(GraphicsCommand c, int first, int n, bool available) { }

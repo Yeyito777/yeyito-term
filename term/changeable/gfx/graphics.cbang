@@ -1,63 +1,1098 @@
-// GFX. Kitty graphics: graphics.c, and the pictures' GPU textures. STUB.
+// GFX. Kitty graphics: graphics.c. What a program may send, what it is
+// answered, and where pictures hang (docs/kitty-graphics.md). The pictures'
+// GPU textures are in textures.cbang, unpacking them in unpack.cbang.
+//
+// Images and placements are lists, newest first, as in the C: the order
+// decides what is deleted and which of two equals is found. Numbers a program
+// chooses are 32 bits without a sign and are kept in longs.
 
 const int GRAPHICS_STAGE_BELOW_BACKGROUND = 0;
 const int GRAPHICS_STAGE_BELOW_TEXT = 1;
 const int GRAPHICS_STAGE_ABOVE_TEXT = 2;
 
+const int GRAPHICS_HEADER_MAX = 2048;
+const int GRAPHICS_DATA_MAX = 67108864;
+const int GRAPHICS_PAYLOAD_MAX = 89478488;
+const long GR_IMAGE_MAX = 67108864L;
+const long GR_TOTAL_MAX = 335544320L;
+const int GR_COUNT_MAX = 1024;              // of images, and of placements
+const int GR_DIMENSION_MAX = 8192;
+const long GR_CELLS_MAX = 4096L;            // of a placement, each way
+const int GR_TEXT_MAX = 65536;
+
+const int GF_ACTION = 1;
+const int GF_MORE = 2;
+const int GF_QUIET = 4;
+const int GF_OTHER = 8;                     // any other key it knows
+
+struct GraphicsCommand {
+    int action; int medium; int compression; int remove; int kind;
+    int format;                             // -1: a number no format has
+    int more; int quiet;
+    bool has_id; bool has_number;
+    long id; long number; long placement;
+    long width; long height;
+    long source_x; long source_y; long source_width; long source_height;
+    long columns; long rows; long pixel_x; long pixel_y;
+    int z;
+    bool no_cursor_move; bool unicode; bool selected;
+    int fields;
+}
+
+struct GraphicsImage {
+    int next;                               // the list; 0 ends it
+    long serial; long access;
+    long id; long number; bool has_number;
+    int width; int height;
+    long bytes; long pixel_bytes;           // what counts against the limits
+    int px;                                 // chain of PixBlocks with its pixels, or 0
+    int encoded; int encoded_bytes;         // chain of ByteBlocks with the PNG, or 0
+    int placed;                             // how many placements
+    bool candidate;                         // marked to be deleted
+    int text; int text_len;                 // chain with the PNG's "selection-text"
+    int opaque;                             // -1: not known
+    bool solid;                             // whether the pixels in `px` all are
+    int video;                              // which player, or 0
+    long video_received; int video_error;
+    int texture; bool drawn;                // textures.cbang
+    bool broken;                            // could not be unpacked again
+}
+
+struct GraphicsPlacement {
+    int next;
+    long serial; long access;
+    int image; long id;
+    int anchor; int column; int alt;
+    int source_x; int source_y; int source_width; int source_height;
+    int columns; int rows; int pixel_x; int pixel_y;
+    bool natural; int z; bool selected;
+}
+
+GraphicsImage gfx_images[1025];             // slot 0 is nobody
+GraphicsPlacement gfx_places[1025];
+int gfx_image_first; int gfx_place_first;
+int gfx_image_free; int gfx_place_free;     // slots given back; and how many were ever used
+int gfx_image_used; int gfx_place_used;
+int gfx_image_count; int gfx_place_count; int gfx_video_count;
+long gfx_total_bytes;
+long gfx_next_serial = 1;
+long gfx_access = 1;
+long gfx_next_id = 1;
+long gfx_detached_id = 0xFF000000L;
+const int GFX_ANCHORS = 262144;             // more than there are slots: a resize gives lines passing numbers past them
+int gfx_hung[GFX_ANCHORS];                  // how many placements hang on a line
+
+// Bytes as they arrive: chain 0 is the transfer under way (m=1), 1 the payload
+// of a sequence that begins one, 2 is for unpacking.
+struct GraphicsBytes { int first; int last; int n; }
+GraphicsBytes gfx_bytes[3];
+bool gfx_transfer;                          // one is under way
+GraphicsCommand gfx_transfer_cmd;
+
 struct GraphicsPlacementView {
-    long serial;                    // names the image: graphics_texture(serial)
+    long serial;                            // names the image: graphics_texture(serial)
     int image_id; int placement_id;
     int image_width; int image_height;
     int source_x; int source_y; int source_width; int source_height;
-    int anchor;                     // the line it hangs on
+    int anchor;                             // the line it hangs on
     int column; int row; int alt; int columns; int rows;
     int pixel_x; int pixel_y;
     int natural_size; int z; int selected;
-    bool has_text;                  // it copies as text
-    int video;                      // 0, or which player: video_frame(video)
+    bool has_text;                          // it copies as text
+    int video;                              // 0, or which player: video_frame(video)
 }
 
-// An APC sequence that begins with G. Its payload can be 85 MB, so it is taken
-// as it arrives and never collected: begin after "ESC _ G", then every piece
-// (n bytes of buf from at) up to the end of the string, then end or abort.
-struct GraphicsCommandResult { int handled; int redraw; int move_cursor; int columns; int rows; int response_len; }
+// busy: a large picture is still being unpacked and nothing else here counts
+// yet. Take no more output, and call graphics_apc_continue next tick.
+struct GraphicsCommandResult { int handled; int redraw; int move_cursor; int columns; int rows; int response_len; int busy; }
 byte graphics_response[512];
-void graphics_apc_begin() { }
-void graphics_apc_data(const byte[] buf, int at, int n) { }
-GraphicsCommandResult graphics_apc_end(int anchor, int column, int alt, int cell_width, int cell_height, int viewport_rows, bool available) {
-    GraphicsCommandResult r; return r;
+GraphicsCommandResult gfx_result;
+
+// What went wrong, as programs are told -------------------------------------
+
+const int GE_NONE = 0;
+const int GE_UNAVAILABLE = 1;
+const int GE_MEDIUM = 2;
+const int GE_RAW_SIZE = 3;
+const int GE_COMPRESSED = 4;
+const int GE_RAW_LENGTH = 5;
+const int GE_MEMORY = 6;
+const int GE_PNG = 7;
+const int GE_PNG_DECODE = 8;
+const int GE_NO_IDS = 9;
+const int GE_TOO_MANY = 10;
+const int GE_QUOTA = 11;
+const int GE_UNICODE = 12;
+const int GE_ANCHOR = 13;
+const int GE_SOURCE = 14;
+const int GE_GEOMETRY = 15;
+const int GE_LARGE = 16;
+const int GE_NO_IMAGE = 17;
+const int GE_ACTION = 18;
+const int GE_CHUNK = 19;
+const int GE_PAYLOAD = 20;
+const int GE_BASE64 = 21;
+
+int gfx_say(int e, byte[] dst, int at) {
+    switch (e) {
+        case GE_NONE: return try sputs(dst, at, "OK");
+        case GE_UNAVAILABLE: return try sputs(dst, at, "ENOSYS:graphics renderer unavailable");
+        case GE_MEDIUM: return try sputs(dst, at, "ENOSYS:only direct transmission is supported");
+        case GE_RAW_SIZE: return try sputs(dst, at, "EINVAL:invalid raw image dimensions");
+        case GE_COMPRESSED: return try sputs(dst, at, "EINVAL:invalid compressed image");
+        case GE_RAW_LENGTH: return try sputs(dst, at, "EINVAL:raw image size mismatch");
+        case GE_MEMORY: return try sputs(dst, at, "ENOMEM:image allocation failed");
+        case GE_PNG: return try sputs(dst, at, "EINVAL:invalid PNG image");
+        case GE_PNG_DECODE: return try sputs(dst, at, "EINVAL:PNG decode failed");
+        case GE_NO_IDS: return try sputs(dst, at, "ENOMEM:no image IDs available");
+        case GE_TOO_MANY: return try sputs(dst, at, "ENOMEM:too many images");
+        case GE_QUOTA: return try sputs(dst, at, "ENOMEM:image quota exceeded");
+        case GE_UNICODE: return try sputs(dst, at, "ENOSYS:Unicode placeholders are not supported");
+        case GE_ANCHOR: return try sputs(dst, at, "EINVAL:invalid placement anchor");
+        case GE_SOURCE: return try sputs(dst, at, "EINVAL:source rectangle is outside image");
+        case GE_GEOMETRY: return try sputs(dst, at, "EINVAL:invalid placement geometry");
+        case GE_LARGE: return try sputs(dst, at, "E2BIG:placement is too large");
+        case GE_NO_IMAGE: return try sputs(dst, at, "ENOENT:image not found");
+        case GE_ACTION: return try sputs(dst, at, "ENOSYS:graphics action is not supported");
+        case GE_CHUNK: return try sputs(dst, at, "EINVAL:invalid image chunk");
+        case GE_PAYLOAD: return try sputs(dst, at, "EINVAL:placement has a payload");
+        case GE_BASE64: return try sputs(dst, at, "EINVAL:invalid base64 payload");
+        default: return try sputs(dst, at, "EINVAL:invalid image");
+    }
 }
-void graphics_apc_abort() { }
+
+int gfx_number(byte[] dst, int at, long v) {
+    byte digits[20];
+    int n = 0;
+    bool minus = v < 0L;
+    if (minus) { v = -v; }
+    while (n == 0 || v > 0L) { try digits[n] = (byte)('0' + (int)(v % 10L)); v = v / 10L; n++; }
+    if (minus) { try dst[at] = '-'; at++; }
+    while (n > 0) { n--; try dst[at] = try digits[n]; at++; }
+    return at;
+}
+
+// set_response(): "ESC _ G i=..,I=..,p=..; message ESC \"
+void gfx_respond(GraphicsCommand c, long id, long placement, int e, bool include_number) {
+    if (e == GE_NONE ? c.quiet >= 1 : c.quiet >= 2) { return; }
+    if (id == 0L && c.action != 'q' && !c.has_number) { return; }
+    graphics_response[0] = 27;
+    int at = try sputs(graphics_response, 1, "_Gi=");
+    at = try gfx_number(graphics_response, at, id);
+    if (include_number && c.has_number) {
+        at = try sputs(graphics_response, at, ",I=");
+        at = try gfx_number(graphics_response, at, c.number);
+    }
+    if (placement != 0L) {
+        at = try sputs(graphics_response, at, ",p=");
+        at = try gfx_number(graphics_response, at, placement);
+    }
+    at = try sputs(graphics_response, at, ";");
+    at = try gfx_say(e, graphics_response, at);
+    try graphics_response[at] = 27; try graphics_response[at + 1] = '\\';
+    gfx_result.response_len = at + 2;
+}
+
+// The control part of a sequence ---------------------------------------------
+
+// Digits only, below 2^32; -1 otherwise.
+long gfx_uint(const byte[] s, int at, int n) {
+    if (n <= 0) { return -1L; }
+    long v = 0L;
+    for (int i = 0; i < n; i++) {
+        int c = try s[at + i];
+        if (c < '0' || c > '9') { return -1L; }
+        v = v * 10L + (c - '0');
+        if (v > 0xFFFFFFFFL) { return -1L; }
+    }
+    return v;
+}
+
+struct GraphicsParsed { bool ok; GraphicsCommand c; }
+
+// parse_command(): "k=v,k=v" in s[0..n). An unknown key is passed over, a bad
+// value is not.
+GraphicsParsed gfx_parse(const byte[] s, int n) {
+    GraphicsParsed r;
+    r.c.action = 't'; r.c.medium = 'd'; r.c.format = 32; r.c.remove = 'a';
+    int at = 0;
+    while (at < n) {
+        int end = at;
+        while (end < n && try s[end] != ',') { end++; }
+        if (end - at < 3 || try s[at + 1] != '=' || try s[at] == '=') { return r; }
+        int from = at + 2;
+        int size = end - from;
+        int key = try s[at];
+        int one = try s[from];
+        long v = 0L;
+        switch (key) {
+            case 'a', 't', 'o', 'd', 'k': if (size != 1) { return r; }
+            case 'z': {
+                bool minus = one == '-';
+                v = minus ? try gfx_uint(s, from + 1, size - 1) : try gfx_uint(s, from, size);
+                if (v < 0L || v > (minus ? 2147483648L : 2147483647L)) { return r; }
+                r.c.z = (int)(minus ? -v : v);
+            }
+            case 'f', 'm', 'q', 'i', 'I', 'p', 's', 'v', 'x', 'y', 'w', 'h', 'c', 'r', 'X', 'Y', 'C', 'U', 'S', 'O', 'N', 'V': {
+                v = try gfx_uint(s, from, size);
+                if (v < 0L) { return r; }
+            }
+            default: at = end < n ? end + 1 : end; continue;        // unknown
+        }
+        if (key != 'a' && key != 'm' && key != 'q') { r.c.fields |= GF_OTHER; }
+        switch (key) {
+            case 'a': r.c.action = one; r.c.fields |= GF_ACTION;
+            case 't': r.c.medium = one;
+            case 'o': r.c.compression = one;
+            case 'd': r.c.remove = one;
+            case 'k': r.c.kind = one;
+            case 'f': r.c.format = v > 100L ? -1 : (int)v;
+            case 'm': if (v > 1L) { return r; } r.c.more = (int)v; r.c.fields |= GF_MORE;
+            case 'q': if (v > 2L) { return r; } r.c.quiet = (int)v; r.c.fields |= GF_QUIET;
+            case 'i': r.c.id = v; r.c.has_id = v != 0L;
+            case 'I': if (v == 0L) { return r; } r.c.number = v; r.c.has_number = true;
+            case 'p': r.c.placement = v;
+            case 's': r.c.width = v;
+            case 'v': r.c.height = v;
+            case 'x': r.c.source_x = v;
+            case 'y': r.c.source_y = v;
+            case 'w': r.c.source_width = v;
+            case 'h': r.c.source_height = v;
+            case 'c': r.c.columns = v;
+            case 'r': r.c.rows = v;
+            case 'X': r.c.pixel_x = v;
+            case 'Y': r.c.pixel_y = v;
+            case 'C': if (v > 1L) { return r; } r.c.no_cursor_move = v == 1L;
+            case 'U': if (v > 1L) { return r; } r.c.unicode = v == 1L;
+            case 'V': if (v > 1L) { return r; } r.c.selected = v == 1L;
+            default:
+        }
+        at = end < n ? end + 1 : end;
+    }
+    r.ok = !(r.c.has_id && r.c.has_number);
+    return r;
+}
+
+// Images and placements ------------------------------------------------------
+
+int gfx_find_id(long id) {
+    if (id == 0L) { return 0; }
+    int i = gfx_image_first;
+    while (i != 0) { if (try gfx_images[i].id == id) { return i; } i = try gfx_images[i].next; }
+    return 0;
+}
+
+int gfx_find_number(long number) {
+    int best = 0;
+    int i = gfx_image_first;
+    while (i != 0) {
+        if (try gfx_images[i].has_number && try gfx_images[i].number == number &&
+            (best == 0 || try gfx_images[i].serial > try gfx_images[best].serial)) { best = i; }
+        i = try gfx_images[i].next;
+    }
+    return best;
+}
+
+int gfx_find_serial(long serial) {
+    int i = gfx_image_first;
+    while (i != 0) { if (try gfx_images[i].serial == serial) { return i; } i = try gfx_images[i].next; }
+    return 0;
+}
+
+long gfx_new_id() {
+    while (true) {
+        long id = gfx_next_id;
+        gfx_next_id = gfx_next_id == 0xFFFFFFFFL ? 1L : gfx_next_id + 1L;
+        if (try gfx_find_id(id) == 0) { return id; }
+    }
+    return 0L;
+}
+
+long gfx_serial() { long s = gfx_next_serial; gfx_next_serial += 1L; return s; }
+long gfx_touch() { long a = gfx_access; gfx_access += 1L; return a; }
+
+void gfx_hang(int p, int line) {
+    try gfx_places[p].anchor = line;
+    try gfx_hung[line] += 1;
+}
+
+void gfx_unlink(int p) {
+    int before = 0;
+    int i = gfx_place_first;
+    while (i != p) { if (i == 0) { return; } before = i; i = try gfx_places[i].next; }
+    int next = try gfx_places[p].next;
+    if (before == 0) { gfx_place_first = next; } else { try gfx_places[before].next = next; }
+    int image = try gfx_places[p].image;
+    if (try gfx_images[image].placed > 0) { try gfx_images[image].placed -= 1; }
+    try gfx_hung[gfx_places[p].anchor] -= 1;
+    try gfx_places[p].next = gfx_place_free;
+    gfx_place_free = p;
+    gfx_place_count--;
+}
+
+// A new image at the head of the list, all of it zero but its serial number.
+int gfx_image_new() {
+    int i = gfx_image_free;
+    if (i != 0) { gfx_image_free = try gfx_images[i].next; }
+    else { gfx_image_used++; i = gfx_image_used; }
+    GraphicsImage blank;
+    try gfx_images[i] = blank;
+    try gfx_images[i].serial = try gfx_serial();
+    try gfx_images[i].access = try gfx_touch();
+    try gfx_images[i].next = gfx_image_first;
+    gfx_image_first = i;
+    gfx_image_count++;
+    return i;
+}
+
+void gfx_image_delete(int image) {
+    int p = gfx_place_first;
+    while (p != 0) {
+        int next = try gfx_places[p].next;
+        if (try gfx_places[p].image == image) { try gfx_unlink(p); }
+        p = next;
+    }
+    int before = 0;
+    int i = gfx_image_first;
+    while (i != image) { if (i == 0) { return; } before = i; i = try gfx_images[i].next; }
+    int after = try gfx_images[image].next;
+    if (before == 0) { gfx_image_first = after; } else { try gfx_images[before].next = after; }
+    try gfx_texture_drop(image);
+    if (try gfx_images[image].video != 0) { try video_close(try gfx_images[image].video); gfx_video_count--; }
+    gfx_total_bytes -= try gfx_images[image].bytes;
+    try blk_pixels_drop(try gfx_images[image].px);
+    try blk_bytes_drop(try gfx_images[image].encoded);
+    try blk_bytes_drop(try gfx_images[image].text);
+    try gfx_images[image].serial = 0L;
+    try gfx_images[image].px = 0; try gfx_images[image].encoded = 0; try gfx_images[image].text = 0;
+    try gfx_images[image].next = gfx_image_free;
+    gfx_image_free = image;
+    gfx_image_count--;
+}
+
+// Nothing can name an image without an id again once it is not shown.
+void gfx_collect_anonymous() {
+    int i = gfx_image_first;
+    while (i != 0) {
+        int next = try gfx_images[i].next;
+        if (try gfx_images[i].id == 0L && try gfx_images[i].placed == 0) { try gfx_image_delete(i); }
+        i = next;
+    }
+}
+
+bool gfx_evict(int spare) {
+    int oldest = 0;
+    int i = gfx_image_first;
+    while (i != 0) {
+        if (i != spare && try gfx_images[i].placed == 0 && try gfx_images[i].video == 0 &&
+            (oldest == 0 || try gfx_images[i].access < try gfx_images[oldest].access)) { oldest = i; }
+        i = try gfx_images[i].next;
+    }
+    if (oldest == 0) { return false; }
+    try gfx_image_delete(oldest);
+    return true;
+}
+
+// store_image(): keep what job `gfx_job` unpacked. Returns the image, or 0
+// with gfx_error set.
+int gfx_store(GraphicsCommand c, int encoded, int encoded_bytes) {
+    bool png = c.format == 100 && c.compression != 'z';
+    long pixel_bytes = (long)gfx_job.width * gfx_job.height * 4L;
+    long bytes = pixel_bytes + (png ? encoded_bytes : 0);
+    long id = c.has_number ? try gfx_new_id() : c.id;
+    int old = try gfx_find_id(id);
+    while (gfx_image_count >= GR_COUNT_MAX && old == 0) {
+        if (!try gfx_evict(0)) { gfx_error = GE_TOO_MANY; return 0; }
+    }
+    while (bytes > GR_TOTAL_MAX - (gfx_total_bytes - (old != 0 ? try gfx_images[old].bytes : 0L))) {
+        if (!try gfx_evict(old)) { gfx_error = GE_QUOTA; return 0; }
+    }
+    if (old != 0) { try gfx_image_delete(old); }
+    int i = try gfx_image_new();
+    try gfx_images[i].id = id;
+    try gfx_images[i].number = c.number; try gfx_images[i].has_number = c.has_number;
+    try gfx_images[i].width = gfx_job.width; try gfx_images[i].height = gfx_job.height;
+    try gfx_images[i].bytes = bytes; try gfx_images[i].pixel_bytes = pixel_bytes;
+    try gfx_images[i].px = gfx_job.px;
+    try gfx_images[i].solid = gfx_job.solid;
+    gfx_job.px = 0;
+    if (png) { try gfx_images[i].encoded = encoded; try gfx_images[i].encoded_bytes = encoded_bytes; }
+    try gfx_images[i].opaque = c.format == 24 ? 1 : -1;
+    gfx_total_bytes += bytes;
+    return i;
+}
+
+bool gfx_is_opaque(int i) {
+    if (try gfx_images[i].video != 0) { return true; }
+    if (try gfx_images[i].opaque >= 0) { return try gfx_images[i].opaque == 1; }
+    if (try gfx_images[i].px == 0) { return false; }        // not worth unpacking to find out
+    try gfx_images[i].opaque = try gfx_images[i].solid ? 1 : 0;
+    return try gfx_images[i].solid;
+}
+
+struct GraphicsRect { long x0; long y0; long x1; long y1; }
+
+// A placement's pixels, relative to where its line begins.
+GraphicsRect gfx_rect(int p, int cw, int ch) {
+    GraphicsRect r;
+    r.x0 = (long)(try gfx_places[p].column) * cw + try gfx_places[p].pixel_x;
+    r.y0 = (long)(try gfx_places[p].pixel_y);
+    bool natural = try gfx_places[p].natural;
+    r.x1 = r.x0 + (natural ? (long)(try gfx_places[p].source_width) : (long)(try gfx_places[p].columns) * cw);
+    r.y1 = r.y0 + (natural ? (long)(try gfx_places[p].source_height) : (long)(try gfx_places[p].rows) * ch);
+    return r;
+}
+
+// Players of raw frames (mpv --vo=kitty, timg) send each as a new image
+// without an id, over the last one. Once an opaque one covers another it is
+// out of sight for good, and is dropped rather than kept until memory is full.
+void gfx_drop_covered(int top, int cw, int ch) {
+    bool known = false; bool removed = false;
+    GraphicsRect over = try gfx_rect(top, cw, ch);
+    int p = gfx_place_first;
+    while (p != 0) {
+        int next = try gfx_places[p].next;
+        if (p != top && try gfx_images[gfx_places[p].image].id == 0L && try gfx_places[p].anchor == try gfx_places[top].anchor &&
+            try gfx_places[p].alt == try gfx_places[top].alt && try gfx_places[p].z <= try gfx_places[top].z) {
+            GraphicsRect r = try gfx_rect(p, cw, ch);
+            if (r.x0 >= over.x0 && r.y0 >= over.y0 && r.x1 <= over.x1 && r.y1 <= over.y1) {
+                if (!known) {
+                    if (!try gfx_is_opaque(try gfx_places[top].image)) { return; }
+                    known = true;
+                }
+                try gfx_unlink(p);
+                removed = true;
+            }
+        }
+        p = next;
+    }
+    if (removed) { try gfx_collect_anonymous(); }
+}
+
+// C's conversion of a double to 32 bits without a sign.
+long gfx_u32(double v) { return (long)v & 0xFFFFFFFFL; }
+
+// place_image(): the placement, or 0 with gfx_error set.
+int gfx_place(int image, GraphicsCommand c, int anchor, int column, int alt, int cw, int ch) {
+    if (c.unicode) { gfx_error = GE_UNICODE; return 0; }
+    if (anchor == NOLINE || cw <= 0 || ch <= 0) { gfx_error = GE_ANCHOR; return 0; }
+    long iw = try gfx_images[image].width; long ih = try gfx_images[image].height;
+    if (c.source_x >= iw || c.source_y >= ih) { gfx_error = GE_SOURCE; return 0; }
+    long sw = c.source_width != 0L ? c.source_width : iw - c.source_x;
+    long sh = c.source_height != 0L ? c.source_height : ih - c.source_y;
+    if (sw > iw - c.source_x) { sw = iw - c.source_x; }
+    if (sh > ih - c.source_y) { sh = ih - c.source_y; }
+    if (c.pixel_x >= (long)cw || c.pixel_y >= (long)ch) { gfx_error = GE_GEOMETRY; return 0; }
+    long columns = c.columns; long rows = c.rows;
+    bool natural = columns == 0L && rows == 0L;
+    double aspect = (double)sw / (double)sh;
+    if (natural) {
+        columns = try (c.pixel_x + sw + cw - 1L) / cw;
+        rows = try (c.pixel_y + sh + ch - 1L) / ch;
+    } else if (rows == 0L) {
+        rows = try gfx_u32((double)columns * (double)cw / aspect / (double)ch + 0.999999d);
+    } else if (columns == 0L) {
+        columns = try gfx_u32((double)rows * (double)ch * aspect / (double)cw + 0.999999d);
+    }
+    if (columns == 0L) { columns = 1L; }
+    if (rows == 0L) { rows = 1L; }
+    if (columns > GR_CELLS_MAX || rows > GR_CELLS_MAX || gfx_place_count >= GR_COUNT_MAX) { gfx_error = GE_LARGE; return 0; }
+    if (c.placement != 0L) {
+        int old = gfx_place_first;
+        while (old != 0 && !(try gfx_places[old].image == image && try gfx_places[old].id == c.placement)) { old = try gfx_places[old].next; }
+        if (old != 0) { try gfx_unlink(old); }
+    }
+    int p = gfx_place_free;
+    if (p != 0) { gfx_place_free = try gfx_places[p].next; }
+    else { gfx_place_used++; p = gfx_place_used; }
+    GraphicsPlacement n;
+    n.serial = try gfx_serial(); n.access = try gfx_touch();
+    n.image = image; n.id = c.placement;
+    n.column = column; n.alt = alt != 0 ? 1 : 0;
+    n.source_x = (int)c.source_x; n.source_y = (int)c.source_y;
+    n.source_width = (int)sw; n.source_height = (int)sh;
+    n.columns = (int)columns; n.rows = (int)rows;
+    n.pixel_x = (int)c.pixel_x; n.pixel_y = (int)c.pixel_y;
+    n.natural = natural; n.z = c.z; n.selected = c.selected;
+    n.next = gfx_place_first;
+    try gfx_places[p] = n;
+    try gfx_hang(p, anchor);
+    gfx_place_first = p;
+    gfx_place_count++;
+    try gfx_images[image].placed += 1;
+    try gfx_images[image].access = try gfx_touch();
+    try gfx_drop_covered(p, cw, ch);
+    gfx_result.redraw = 1;
+    if (!c.no_cursor_move) { gfx_result.move_cursor = 1; gfx_result.columns = (int)columns; gfx_result.rows = (int)rows; }
+    return p;
+}
+
+bool gfx_covers(int p, int row, int x, int y) {
+    int column = try gfx_places[p].column;
+    return row != NOROW && x >= column && x < column + try gfx_places[p].columns && y >= row && y < row + try gfx_places[p].rows;
+}
+
+// handle_delete()
+void gfx_delete(GraphicsCommand c, int cursor_line, int cursor_column, int alt, int viewport_rows) {
+    bool hard = c.remove >= 'A' && c.remove <= 'Z';
+    int mode = hard ? c.remove + 32 : c.remove;
+    bool changed = false;
+    int cursor_row = try tlineviewrowslow(cursor_line, alt);
+    int chosen = 0;
+    if (mode == 'i' && c.has_id) { chosen = try gfx_find_id(c.id); }
+    else if (mode == 'n' && c.has_number) { chosen = try gfx_find_number(c.number); }
+    int i = gfx_image_first;
+    while (i != 0) {
+        long id = try gfx_images[i].id;
+        try gfx_images[i].candidate = hard && (i == chosen || (mode == 'r' && id >= c.source_x && id <= c.source_y));
+        i = try gfx_images[i].next;
+    }
+    int p = gfx_place_first;
+    while (p != 0) {
+        int next = try gfx_places[p].next;
+        int here = try gfx_places[p].alt;
+        bool same = here == (alt != 0 ? 1 : 0);
+        int row = NOROW;
+        if (same || mode == 'a') { row = try tlineviewrowslow(try gfx_places[p].anchor, here); }
+        int column = try gfx_places[p].column; int columns = try gfx_places[p].columns; int rows = try gfx_places[p].rows;
+        long id = try gfx_images[gfx_places[p].image].id;
+        bool remove = false;
+        switch (mode) {
+            case 'a': remove = same && row != NOROW && row < viewport_rows && row + rows > 0;
+            case 'i', 'n': remove = try gfx_places[p].image == chosen && (c.placement == 0L || try gfx_places[p].id == c.placement);
+            case 'c': remove = cursor_row != NOROW && same && try gfx_covers(p, row, cursor_column, cursor_row);
+            case 'p', 'q': remove = c.source_x != 0L && c.source_y != 0L && same && try gfx_covers(p, row, (int)(c.source_x - 1L), (int)(c.source_y - 1L)) &&
+                (mode != 'q' || try gfx_places[p].z == c.z);
+            case 'x': remove = c.source_x != 0L && same && c.source_x - 1L >= column && c.source_x - 1L < (long)column + columns;
+            // as the C compares, without signs: an image that begins above the first row is never hit
+            case 'y': remove = c.source_y != 0L && same && row != NOROW && c.source_y - 1L >= ((long)row & 0xFFFFFFFFL) &&
+                c.source_y - 1L < ((long)(row + rows) & 0xFFFFFFFFL);
+            case 'z': remove = try gfx_places[p].z == c.z;
+            case 'r': remove = id >= c.source_x && id <= c.source_y;
+            default:
+        }
+        if (remove) {
+            if (hard) { try gfx_images[gfx_places[p].image].candidate = true; }
+            try gfx_unlink(p);
+            changed = true;
+        }
+        p = next;
+    }
+    if (hard) {
+        i = gfx_image_first;
+        while (i != 0) {
+            int next = try gfx_images[i].next;
+            if (try gfx_images[i].candidate && try gfx_images[i].placed == 0) { try gfx_image_delete(i); }
+            i = next;
+        }
+    }
+    try gfx_collect_anonymous();
+    if (changed) { gfx_result.redraw = 1; }
+}
+
+// Sequences ------------------------------------------------------------------
+
+byte gfx_head[GRAPHICS_HEADER_MAX];         // the control part, up to its ';'
+int gfx_head_len;
+bool gfx_head_done;
+bool gfx_head_long;
+GraphicsParsed gfx_cmd;
+bool gfx_continues;                         // it goes on with the transfer under way
+int gfx_payload;                            // how many characters of payload so far
+int gfx_error;
+int gfx_was_n; int gfx_was_last;            // the transfer before this piece, to go back to
+bool gfx_waiting;                           // graphics_apc_end said busy
+
+void gfx_chain_drop(int k) {
+    try blk_bytes_drop(try gfx_bytes[k].first);
+    try gfx_bytes[k].first = 0; try gfx_bytes[k].last = 0; try gfx_bytes[k].n = 0;
+}
+
+void gfx_clear_transfer() { gfx_transfer = false; try gfx_chain_drop(0); }
+
+void graphics_apc_begin() {
+    gfx_head_len = 0; gfx_head_done = false; gfx_head_long = false;
+    gfx_payload = 0; gfx_continues = false;
+    gfx_waiting = false;
+    try b64_begin();
+}
+
+// The control part is whole: whose is the payload that follows?
+void gfx_head_end() {
+    gfx_head_done = true;
+    GraphicsParsed none;
+    gfx_cmd = none;
+    if (gfx_head_long) { return; }
+    gfx_cmd = try gfx_parse(gfx_head, gfx_head_len);
+    bool deletes = gfx_cmd.c.action == 'd' && (gfx_cmd.c.fields & GF_ACTION) != 0;
+    gfx_continues = gfx_cmd.ok && gfx_transfer && !deletes && (gfx_cmd.c.fields & ~GF_QUIET) == GF_MORE;
+    if (gfx_continues) { gfx_was_n = gfx_bytes[0].n; gfx_was_last = gfx_bytes[0].last; }
+}
+
+void graphics_apc_data(const byte[] buf, int at, int n) {
+    int end = at + n;
+    while (at < end && !gfx_head_done) {
+        int c = try buf[at];
+        at++;
+        if (c == ';') { try gfx_head_end(); }
+        else if (gfx_head_len >= GRAPHICS_HEADER_MAX) { gfx_head_long = true; }
+        else { try gfx_head[gfx_head_len] = (byte)c; gfx_head_len++; }
+    }
+    if (at >= end) { return; }
+    gfx_payload += end - at;
+    if (gfx_cmd.ok && gfx_payload <= GRAPHICS_PAYLOAD_MAX) { try b64_take(gfx_continues ? 0 : 1, buf, at, end); }
+}
+
+void graphics_apc_abort() {
+    if (gfx_continues) {
+        // forget what this piece added
+        int last = gfx_was_last;
+        if (last == 0) { try gfx_chain_drop(0); }
+        else {
+            try blk_bytes_drop(try blk_bytes[last].next);
+            try blk_bytes[last].next = 0;
+            gfx_bytes[0].last = last; gfx_bytes[0].n = gfx_was_n;
+        }
+        gfx_continues = false;
+    }
+    try gfx_chain_drop(1);
+}
+
+// graphics_handle_apc(), once the string has ended.
+GraphicsCommandResult graphics_apc_end(int anchor, int column, int alt, int cell_width, int cell_height, int viewport_rows, bool available) {
+    GraphicsCommandResult blank;
+    gfx_result = blank;
+    gfx_result.handled = 1;
+    if (!gfx_head_done) { try gfx_head_end(); }
+    if (!gfx_cmd.ok || gfx_payload > GRAPHICS_PAYLOAD_MAX) {
+        // after a mistake there is no telling whom to answer, or whether to
+        try gfx_clear_transfer();
+        try gfx_chain_drop(1);
+        return gfx_result;
+    }
+    bool good = try b64_end(gfx_continues ? 0 : 1);
+    GraphicsCommand c = gfx_cmd.c;
+    if (gfx_continues) {
+        gfx_continues = false;
+        if (!good) {
+            c = gfx_transfer_cmd;
+            try gfx_clear_transfer();
+            try gfx_respond(c, c.id, c.placement, GE_CHUNK, false);
+            return gfx_result;
+        }
+        if ((c.fields & GF_QUIET) != 0) { gfx_transfer_cmd.quiet = c.quiet; }
+        if (c.more != 0) { return gfx_result; }
+        c = gfx_transfer_cmd;
+        gfx_transfer = false;
+        try gfx_chain_drop(1);
+        gfx_bytes[1] = gfx_bytes[0];
+        gfx_bytes[0].first = 0; gfx_bytes[0].last = 0; gfx_bytes[0].n = 0;
+        return try gfx_process(c, anchor, column, alt, cell_width, cell_height, viewport_rows, available);
+    }
+    if (gfx_transfer) { try gfx_clear_transfer(); }
+    if (c.action == 'd' && (c.fields & GF_ACTION) != 0) { try gfx_chain_drop(1); }
+    else if (c.action == 'p') {
+        if (gfx_payload > 0) {
+            try gfx_chain_drop(1);
+            try gfx_respond(c, c.id, c.placement, GE_PAYLOAD, false);
+            return gfx_result;
+        }
+    }
+    else if (c.action == 'v' && gfx_payload == 0 && c.more == 0) { }
+    else if (gfx_payload == 0 || !good) {
+        try gfx_chain_drop(1);
+        try gfx_respond(c, c.id, c.placement, GE_BASE64, false);
+        return gfx_result;
+    }
+    else if (c.more != 0) {
+        gfx_transfer = true;
+        gfx_transfer_cmd = c;
+        gfx_bytes[0] = gfx_bytes[1];
+        gfx_bytes[1].first = 0; gfx_bytes[1].last = 0; gfx_bytes[1].n = 0;
+        return gfx_result;
+    }
+    return try gfx_process(c, anchor, column, alt, cell_width, cell_height, viewport_rows, available);
+}
+
+// process_command(). The data is chain 1, which is gone afterwards.
+GraphicsCommandResult gfx_process(GraphicsCommand c, int anchor, int column, int alt, int cw, int ch, int viewport_rows, bool available) {
+    int e = GE_NONE;
+    long id = c.id;
+    switch (c.action) {
+        case 't', 'T', 'q': {
+            if (!available) { e = GE_UNAVAILABLE; }
+            else if (c.medium != 'd') { e = GE_MEDIUM; }
+            else {
+                gfx_job_cmd = c;
+                try gfx_job_begin();
+                return try graphics_apc_continue(anchor, column, alt, cw, ch, viewport_rows, available);
+            }
+        }
+        case 'p': {
+            int image = c.has_id ? try gfx_find_id(c.id) : c.has_number ? try gfx_find_number(c.number) : 0;
+            if (!available) { e = GE_UNAVAILABLE; }
+            else if (image == 0) { e = GE_NO_IMAGE; }
+            else {
+                id = try gfx_images[image].id;
+                int p = try gfx_place(image, c, anchor, column, alt, cw, ch);
+                if (p == 0) { e = gfx_error; }
+                else { try gfx_respond(c, id, try gfx_places[p].id, GE_NONE, c.has_number); return gfx_result; }
+            }
+        }
+        case 'd': try gfx_delete(c, anchor, column, alt, viewport_rows); return gfx_result;
+        case 'v': {
+            try video_command(c, gfx_bytes[1].first, gfx_bytes[1].n, available);
+            try gfx_chain_drop(1);
+            return gfx_result;
+        }
+        default: e = GE_ACTION;
+    }
+    try gfx_chain_drop(1);
+    try gfx_respond(c, id, c.placement, e, false);
+    return gfx_result;
+}
+
+// Go on unpacking what graphics_apc_end was given, and finish the command if
+// it is unpacked: process_data_command() from there on.
+GraphicsCommandResult graphics_apc_continue(int anchor, int column, int alt, int cell_width, int cell_height, int viewport_rows, bool available) {
+    if (!try gfx_job_run()) { gfx_waiting = true; gfx_result.busy = 1; return gfx_result; }
+    gfx_waiting = false;
+    gfx_result.busy = 0;
+    GraphicsCommand c = gfx_job_cmd;
+    long id = c.id;
+    int e = gfx_job.wrong;
+    int p = 0;
+    if (e == GE_NONE && c.action != 'q') {
+        int first = gfx_bytes[1].first; int n = gfx_bytes[1].n;
+        int image = try gfx_store(c, first, n);
+        if (image == 0) { e = gfx_error; }
+        else {
+            if (try gfx_images[image].encoded != 0) {
+                gfx_bytes[1].first = 0; gfx_bytes[1].last = 0; gfx_bytes[1].n = 0;     // the image's now
+                try gfx_png_text(image, n);
+            }
+            id = try gfx_images[image].id;
+            if (c.action == 'T') {
+                p = try gfx_place(image, c, anchor, column, alt, cell_width, cell_height);
+                if (p == 0) { e = gfx_error; }
+            }
+            if (id == 0L && (c.action == 't' || p == 0)) { try gfx_image_delete(image); }
+            if (c.action == 't' && id == 0L) { try gfx_chain_drop(1); try gfx_job_drop(); return gfx_result; }
+        }
+    }
+    try gfx_chain_drop(1);
+    try gfx_job_drop();
+    if (e != GE_NONE) { try gfx_respond(c, id, c.placement, e, false); }
+    else if (c.action == 'q') { try gfx_respond(c, id, 0L, GE_NONE, false); }
+    else { try gfx_respond(c, id, p != 0 ? try gfx_places[p].id : 0L, GE_NONE, c.has_number); }
+    return gfx_result;
+}
+
+// Drawing --------------------------------------------------------------------
+
+int gfx_seen[1024]; int gfx_seen_row[1024]; int gfx_seen_n;     // placements to draw, back to front
+
+int gfx_stage(int z) { return z < -1073741824 ? GRAPHICS_STAGE_BELOW_BACKGROUND : z < 0 ? GRAPHICS_STAGE_BELOW_TEXT : GRAPHICS_STAGE_ABOVE_TEXT; }
+
+bool gfx_below(int a, int b) {
+    int za = try gfx_places[a].z; int zb = try gfx_places[b].z;
+    if (za != zb) { return za < zb; }
+    long ia = try gfx_images[gfx_places[a].image].id; long ib = try gfx_images[gfx_places[b].image].id;
+    if (ia != ib) { return ia < ib; }
+    return try gfx_places[a].serial < try gfx_places[b].serial;
+}
+
+// Fill gfx_seen with the placements of one layer that touch rows [first, end).
+void gfx_look(int alt, int stage, int first, int end) {
+    gfx_seen_n = 0;
+    int p = gfx_place_first;
+    while (p != 0) {
+        if (try gfx_places[p].alt == (alt != 0 ? 1 : 0) && try gfx_stage(try gfx_places[p].z) == stage) {
+            int row = try tlineviewrow(try gfx_places[p].anchor, try gfx_places[p].alt);
+            if (row != NOROW && row < end && row + try gfx_places[p].rows > first) {
+                // few are ever in view, and the list is newest first: sorted as they come
+                int i = gfx_seen_n;
+                while (i > 0 && try gfx_below(p, try gfx_seen[i - 1])) {
+                    try gfx_seen[i] = try gfx_seen[i - 1]; try gfx_seen_row[i] = try gfx_seen_row[i - 1];
+                    i--;
+                }
+                try gfx_seen[i] = p; try gfx_seen_row[i] = row;
+                gfx_seen_n++;
+            }
+        }
+        p = try gfx_places[p].next;
+    }
+}
+
+GraphicsPlacementView gfx_view(int p, int row) {
+    GraphicsPlacementView v;
+    int i = try gfx_places[p].image;
+    v.serial = try gfx_images[i].serial;
+    v.image_id = (int)(try gfx_images[i].id); v.placement_id = (int)(try gfx_places[p].id);
+    v.image_width = try gfx_images[i].width; v.image_height = try gfx_images[i].height;
+    v.source_x = try gfx_places[p].source_x; v.source_y = try gfx_places[p].source_y;
+    v.source_width = try gfx_places[p].source_width; v.source_height = try gfx_places[p].source_height;
+    v.anchor = try gfx_places[p].anchor;
+    v.column = try gfx_places[p].column; v.row = row; v.alt = try gfx_places[p].alt;
+    v.columns = try gfx_places[p].columns; v.rows = try gfx_places[p].rows;
+    v.pixel_x = try gfx_places[p].pixel_x; v.pixel_y = try gfx_places[p].pixel_y;
+    v.natural_size = try gfx_places[p].natural ? 1 : 0;
+    v.z = try gfx_places[p].z;
+    v.selected = try gfx_places[p].selected ? 1 : 0;
+    v.has_text = try gfx_images[i].text != 0;
+    v.video = try gfx_images[i].video;
+    return v;
+}
 
 // Each image of one layer on rows [first, end), back to front: xdrawimage().
-void graphics_draw_rows(int alt, int stage, int cell_width, int cell_height, int first_row, int end_row) { }
-bool graphics_has_visible_placements(int alt, int viewport_rows) { return false; }
-int graphics_placement_count() { return 0; }
+void graphics_draw_rows(int alt, int stage, int cell_width, int cell_height, int first_row, int end_row) {
+    if (gfx_place_count == 0) { return; }
+    try gfx_look(alt, stage, first_row, end_row);
+    for (int k = 0; k < gfx_seen_n; k++) {
+        int p = try gfx_seen[k];
+        try xdrawimage(try gfx_view(p, try gfx_seen_row[k]));
+        long now = try gfx_touch();
+        try gfx_places[p].access = now;
+        try gfx_images[gfx_places[p].image].access = now;
+    }
+}
 
-// Lines move and are used again; images hang on them.
-void graphics_recycle_line(int line) { }
-void graphics_reanchor_line(int oldline, int newline) { }
-void graphics_detach_line(int oldline, int newline, int keep_rows) { }
-void graphics_reflow_line(int oldline, int logical_offset, int new_columns, long first_output) { }     // calls treflowline()
-int graphics_line_extent(int line) { return 0; }
-void graphics_clear_buffer(int alt) { }
-void graphics_reset() { }
+bool graphics_has_visible_placements(int alt, int viewport_rows) {
+    int p = gfx_place_first;
+    while (p != 0) {
+        if (try gfx_places[p].alt == (alt != 0 ? 1 : 0)) {
+            int row = try tlineviewrow(try gfx_places[p].anchor, try gfx_places[p].alt);
+            if (row != NOROW && row < viewport_rows && row + try gfx_places[p].rows > 0) { return true; }
+        }
+        p = try gfx_places[p].next;
+    }
+    return false;
+}
 
-// For the selection. The PNG goes to selpng; its length, or 0.
-int graphics_selection_png(int alt) { return 0; }
+int graphics_placement_count() { return gfx_place_count; }
+
+// Lines move and are used again; images hang on them -------------------------
+
+void graphics_recycle_line(int line) {
+    if (line == NOLINE || gfx_place_count == 0) { return; }
+    if (try gfx_hung[line] == 0) { return; }
+    int p = gfx_place_first;
+    while (p != 0) {
+        int next = try gfx_places[p].next;
+        if (try gfx_places[p].anchor == line) { try gfx_unlink(p); }
+        p = next;
+    }
+    try gfx_collect_anonymous();
+}
+
+void graphics_reanchor_line(int oldline, int newline) {
+    if (oldline == NOLINE || oldline == newline || gfx_place_count == 0) { return; }
+    if (try gfx_hung[oldline] == 0) { return; }
+    int p = gfx_place_first;
+    while (p != 0) {
+        if (try gfx_places[p].anchor == oldline) { try gfx_hung[oldline] -= 1; try gfx_hang(p, newline); }
+        p = try gfx_places[p].next;
+    }
+}
+
+// Smooth scrolling keeps copies of lines that left a region while the program
+// glides it. Their images go with them, under ids no command can name (so the
+// program placing the image again does not take it back), and only the first
+// keep_rows rows of them: the part that left with the line.
+void graphics_detach_line(int oldline, int newline, int keep_rows) {
+    if (oldline == NOLINE || newline == NOLINE || oldline == newline || gfx_place_count == 0) { return; }
+    if (try gfx_hung[oldline] == 0) { return; }
+    int p = gfx_place_first;
+    while (p != 0) {
+        if (try gfx_places[p].anchor == oldline) {
+            try gfx_hung[oldline] -= 1;
+            try gfx_hang(p, newline);
+            gfx_detached_id = gfx_detached_id >= 0xFFFFFFFFL ? 0xFF000000L : gfx_detached_id + 1L;
+            try gfx_places[p].id = gfx_detached_id;
+            int rows = try gfx_places[p].rows;
+            if (!try gfx_places[p].natural && keep_rows > 0 && keep_rows < rows) {
+                try gfx_places[p].source_height = try imax(1, (int)((long)gfx_places[p].source_height * keep_rows / rows));
+                try gfx_places[p].rows = keep_rows;
+            }
+        }
+        p = try gfx_places[p].next;
+    }
+}
+
+// The new width moved an old line's cells: treflowline() knows where.
+void graphics_reflow_line(int oldline, int logical_offset, int new_columns, long first_output) {
+    if (oldline == NOLINE || new_columns <= 0 || gfx_place_count == 0) { return; }
+    if (try gfx_hung[oldline] == 0) { return; }
+    int p = gfx_place_first;
+    while (p != 0) {
+        int next = try gfx_places[p].next;
+        if (try gfx_places[p].anchor == oldline) {
+            long offset = (long)logical_offset + try gfx_places[p].column;
+            int newline = try treflowline(first_output + offset / new_columns);
+            if (newline == NOLINE) { try gfx_unlink(p); }
+            else {
+                try gfx_hung[oldline] -= 1;
+                try gfx_hang(p, newline);
+                try gfx_places[p].column = (int)(offset % new_columns);
+            }
+        }
+        p = next;
+    }
+    try gfx_collect_anonymous();
+}
+
+int graphics_line_extent(int line) {
+    int extent = 0;
+    if (line == NOLINE || gfx_place_count == 0) { return 0; }
+    if (try gfx_hung[line] == 0) { return 0; }
+    int p = gfx_place_first;
+    while (p != 0) {
+        if (try gfx_places[p].anchor == line) { extent = try imax(extent, try gfx_places[p].column + 1); }
+        p = try gfx_places[p].next;
+    }
+    return extent;
+}
+
+void graphics_clear_buffer(int alt) {
+    int p = gfx_place_first;
+    while (p != 0) {
+        int next = try gfx_places[p].next;
+        if (try gfx_places[p].alt == (alt != 0 ? 1 : 0)) { try gfx_unlink(p); }
+        p = next;
+    }
+    try gfx_collect_anonymous();
+}
+
+void graphics_reset() {
+    try gfx_clear_transfer();
+    while (gfx_image_first != 0) { try gfx_image_delete(gfx_image_first); }
+}
+
+// For the selection ----------------------------------------------------------
+
 struct GraphicsTextObject { int column; int row; int columns; int rows; long serial; int text_len; }
 GraphicsTextObject graphics_objects[1024];
-int graphics_text_objects(int alt) { return 0; }                    // fills graphics_objects; how many
-int graphics_object_text(long serial, byte[] dst, int at) { return at; }    // appends its text; where it ends
-bool graphics_row_has_text_object(int alt, int row) { return false; }
 
-// A GPU_RGBA8 texture with the image, made when first asked for; 0 if it cannot be
-// had now. Between graphics_frame_begin and _end, those not asked for can be let go.
-// Before a frame is begun: whether every image on rows [first, end) has its
-// texture. False: some are still being unpacked; leave the last picture and
-// ask again next tick. The C held the frame up until they were ready.
-bool graphics_prepare(int alt, int first_row, int end_row) { return true; }
-void graphics_frame_begin() { }
-int graphics_texture(long serial) { return 0; }
-void graphics_frame_end() { }
-void graphics_hidden() { }                                          // the window cannot be seen: free what can be made again
+// Placements of images that copy as text, at their rows in view; how many.
+int graphics_text_objects(int alt) {
+    int n = 0;
+    int p = gfx_place_first;
+    while (p != 0) {
+        int i = try gfx_places[p].image;
+        if (try gfx_places[p].alt == (alt != 0 ? 1 : 0) && try gfx_images[i].text != 0) {
+            int row = try tlineviewrowslow(try gfx_places[p].anchor, try gfx_places[p].alt);
+            if (row != NOROW) {
+                GraphicsTextObject o;
+                o.column = try gfx_places[p].column; o.row = row;
+                o.columns = try gfx_places[p].columns; o.rows = try gfx_places[p].rows;
+                o.serial = try gfx_images[i].serial; o.text_len = try gfx_images[i].text_len;
+                try graphics_objects[n] = o;
+                n++;
+            }
+        }
+        p = try gfx_places[p].next;
+    }
+    return n;
+}
+
+// Append the text of an image; where it ends.
+int graphics_object_text(long serial, byte[] dst, int at) {
+    int i = try gfx_find_serial(serial);
+    if (i == 0) { return at; }
+    int left = try gfx_images[i].text_len;
+    int b = try gfx_images[i].text;
+    while (left > 0 && b != 0) {
+        int n = try imin(left, BLK_BYTES);
+        at = try sput(dst, at, blk_bytes[b].b, 0, n);
+        left -= n;
+        b = try blk_bytes[b].next;
+    }
+    return at;
+}
+
+bool graphics_row_has_text_object(int alt, int row) {
+    int p = gfx_place_first;
+    while (p != 0) {
+        if (try gfx_places[p].alt == (alt != 0 ? 1 : 0) && try gfx_images[gfx_places[p].image].text != 0) {
+            int top = try tlineviewrowslow(try gfx_places[p].anchor, try gfx_places[p].alt);
+            if (top != NOROW && row >= top && row < top + try gfx_places[p].rows) { return true; }
+        }
+        p = try gfx_places[p].next;
+    }
+    return false;
+}
+
+// Text for the clipboard, without control characters other than tab and
+// newline, so that a copied image cannot bring any along; none at all if it is
+// not UTF-8. `from`..`end` are places in the PNG of slot 0.
+void gfx_text_keep(int image, int from, int end, bool latin1) {
+    int first = 0; int last = 0; int n = 0;
+    byte out[4];
+    byte none[1];
+    while (from < end) {
+        int u = try png_byte(0, none, from);
+        int size = 1;
+        bool bad = false;
+        if (!latin1 && u >= 0x80) {
+            size = (u & 0xE0) == 0xC0 ? 2 : (u & 0xF0) == 0xE0 ? 3 : (u & 0xF8) == 0xF0 ? 4 : 0;
+            bad = size == 0 || from + size > end;
+            if (!bad) {
+                u = u & (size == 2 ? 0x1F : size == 3 ? 0x0F : 0x07);
+                for (int k = 1; k < size; k++) {
+                    int c = try png_byte(0, none, from + k);
+                    if ((c & 0xC0) != 0x80) { bad = true; }
+                    u = (u << 6) | (c & 0x3F);
+                }
+                bad = bad || (size == 2 && u < 0x80) || (size == 3 && u < 0x800) || (size == 4 && (u < 0x10000 || u > 0x10FFFF)) || (u >= 0xD800 && u <= 0xDFFF);
+            }
+        }
+        if (bad) { try blk_bytes_drop(first); return; }
+        from += size;
+        if ((u < 0x20 && u != '\t' && u != '\n') || (u >= 0x7F && u < 0xA0)) { continue; }
+        int m = try utf8encode(u, out, 0);
+        for (int k = 0; k < m; k++) {
+            if (n % BLK_BYTES == 0) {
+                int b = try blk_byte_new();
+                if (first == 0) { first = b; } else { try blk_bytes[last].next = b; }
+                last = b;
+            }
+            try blk_bytes[last].b[n % BLK_BYTES] = try out[k];
+            n++;
+        }
+    }
+    try gfx_images[image].text = first; try gfx_images[image].text_len = n;
+}
+
+// A PNG can carry the text its picture shows, such as an equation's TeX, in a
+// chunk with the keyword "selection-text" (png_selection_text in the C).
+void gfx_png_text(int image, int length) {
+    byte none[1];
+    int at = 8;
+    while (at + 12 <= length) {
+        int n = try png_word(0, none, at);
+        int kind = try png_word(0, none, at + 4);
+        if (n < 0 || n > length - at - 12) { return; }
+        if (kind == PNG_IEND) { return; }
+        if (n > 15 && n - 15 <= GR_TEXT_MAX && (kind == 0x74455874 || kind == 0x69545874)) {
+            byte word[15];
+            for (int i = 0; i < 15; i++) { try word[i] = (byte)(try png_byte(0, none, at + 8 + i)); }
+            if (word[14] == 0 && try sis(word, 0, 14, "selection-text")) {
+                int from = at + 23; int end = at + 8 + n;
+                if (kind == 0x74455874) { try gfx_text_keep(image, from, end, true); return; }
+                if (end - from >= 2 && try png_byte(0, none, from) == 0) {
+                    // not compressed; past the language and the translated keyword
+                    from += 2;
+                    int zeros = 0;
+                    while (zeros < 2 && from < end) { if (try png_byte(0, none, from) == 0) { zeros++; } from++; }
+                    if (zeros == 2) { try gfx_text_keep(image, from, end, false); return; }
+                }
+            }
+        }
+        at += 12 + n;
+    }
+}
+
+// The PNG goes to selpng; its length, or 0. STUB.
+int graphics_selection_png(int alt) { return 0; }
+
+int graphics_video_count() { return gfx_video_count; }

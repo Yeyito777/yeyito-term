@@ -12,8 +12,8 @@
 //           PNG_BUSY   nothing yet: call again, now or later
 //           PNG_DONE, PNG_BAD
 //
-// Slot 1 reads the array `src`. Slot 0 is the pictures': the file is in blocks
-// named by png_blocks, and `src` is not looked at.
+// Slot 1 reads the array `src`. In the others the file is in blocks, those
+// png_blocks[k] names (png_chain fills it), and `src` is not looked at.
 
 
 
@@ -38,18 +38,24 @@ struct PngDec {
     int cur[8200];
     byte line[65544];
 }
-PngDec png_s[2];
-int png_blocks[4100];
+PngDec png_s[3];
+int png_blocks[3][4100];
 
 int png_byte(int k, const byte[] src, int at) {
     if (at < 0 || at >= try png_s[k].size) { return 0; }
     if (k == 1) { return try src[png_s[k].base + at]; }
-    int b = try png_blocks[at >> 14];
+    int b = try png_blocks[k][at >> 14];
     return try blk_bytes[b].b[at & 16383];
 }
 
 int png_word(int k, const byte[] src, int at) {
     return (try png_byte(k, src, at) << 24) | (try png_byte(k, src, at + 1) << 16) | (try png_byte(k, src, at + 2) << 8) | try png_byte(k, src, at + 3);
+}
+
+// Name the blocks of a chain, for slot k.
+void png_chain(int k, int first) {
+    int i = 0;
+    while (first != 0) { try png_blocks[k][i] = first; i++; first = try blk_bytes[first].next; }
 }
 
 void png_begin(int k, int base, int size) {
@@ -186,7 +192,7 @@ void png_feed(int k, const byte[] src) {
         if (k == 1) { try inf_feed(k, src, png_s[k].base + at, n); }
         else {
             n = try imin(n, BLK_BYTES - (at & 16383));
-            int b = try png_blocks[at >> 14];
+            int b = try png_blocks[k][at >> 14];
             try inf_feed(k, blk_bytes[b].b, at & 16383, n);
         }
         room -= n;
