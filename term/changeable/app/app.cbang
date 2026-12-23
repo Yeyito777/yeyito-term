@@ -355,6 +355,9 @@ void app_tick() {
         app_drawing = false;
         app_trigger = now;
     }
+    // Characters the drawing found no font for are looked for, and what came is
+    // drawn in the next tick (xneedframe).
+    try font_tick();
 
     if (try persist_active() && app_unsaved) {
         double left = PERSIST_INTERVAL - (now - app_lastsave);
