@@ -20,7 +20,7 @@ byte ps_altcmd[4096]; int ps_altcmdn;
 byte ps_savecmd[4096]; int ps_savecmdn;
 bool ps_ephemeral;
 
-bool ps_touched[PS_BLOCKS];         // blocks changed since they were written: thistset() says so
+bool ps_touched[PS_BLOCKS];         // blocks changed since they were written, says thistset(); a block never touched has no file
 byte ps_buf[16777216]; int ps_bufn;
 bool ps_saving;                     // blocks first, then NAME.save
 
@@ -368,7 +368,6 @@ void persist_init() {
     ps_namen = try sputi(ps_name, n, copy_number());
     try ps_copyfile();
     file_write(ps_path, ps_name, ps_namen) catch { }
-    fill(ps_touched, true);
     byte none[64];
     try ps_orphan(none, true);
 }
