@@ -1,0 +1,50 @@
+// The cases of regex_c.c, answered by nav/regex.cbang. PROFILE in the arguments: timings.
+byte t_in[16000000]; int t_n; int t_at;
+byte t_out[16000000]; int t_o;
+
+void init() { t_n = try file_read("cases", t_in); }
+
+void t_num(int v) { t_o = try sputi(t_out, t_o, v); }
+
+void t_case() {
+    int p = t_at;
+    while (try t_in[t_at] != '\n') { t_at++; }
+    int pn = t_at - p;
+    t_at++;
+    int cols = 0;
+    while (try t_in[t_at] != '\n') {
+        Utf8 u = try utf8decode(t_in, t_at, 4);
+        try glyphs[0].g[cols].u = u.u;
+        cols++;
+        t_at += u.len;
+    }
+    t_at++;
+    if (cols == 0) { glyphs[0].g[0].u = ' '; cols = 1; }
+    term.col = cols;
+    byte pat[256];
+    for (int i = 0; i < pn; i++) { try pat[i] = try t_in[p + i]; }
+    if (pn == 0 || !try rx_compile(pat, pn)) { t_o = try sputs(t_out, t_o, "bad\n"); return; }
+    int start[64]; int end[64]; int n = 0; int at = 0;
+    bool may = try rx_line_may(0, cols);
+    if (!rx_table) { may = true; }
+    while (n < 64 && at < cols) {
+        RxHit h = try rx_find(0, cols, at);
+        if (h.start < 0) { break; }
+        try start[n] = h.start; try end[n] = h.end; n++;
+        at = h.end;
+    }
+    if ((n > 0 && !may) || (n == 0 && may && rx_exact && rx_table)) { t_o = try sputs(t_out, t_o, "TABLES DIFFER "); }
+    try t_num(n);
+    for (int i = 0; i < n; i++) {
+        t_o = try sputs(t_out, t_o, " "); try t_num(try start[i]);
+        t_o = try sputs(t_out, t_o, "-"); try t_num(try end[i]);
+    }
+    for (int i = 0; i <= cols; i += 3) { t_o = try sputs(t_out, t_o, " "); try t_num(try search_first_on(0, i)); }
+    for (int i = 0; i <= cols; i += 3) { t_o = try sputs(t_out, t_o, " "); try t_num(try search_last_on(0, i)); }
+    t_o = try sputs(t_out, t_o, "\n");
+}
+
+void tick() {
+    while (t_at < t_n && budget_left() > 12000000) { try t_case(); }
+    if (t_at >= t_n) { try file_write("answers", t_out, t_o); quit(); }
+}

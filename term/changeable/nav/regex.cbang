@@ -1,0 +1,904 @@
+// NAV. Regular expressions for the search: POSIX extended ones, with what
+// glibc adds (\w \s \b \< \1 and so on), since the C st used its regcomp().
+// Errors are where glibc has errors, and a match is the longest of the
+// leftmost, as POSIX wants.
+//
+// The text is a line of cells, one character each. A pattern becomes a
+// program (rx_op: characters, forks, assertions), and that becomes two tables,
+// one row for each set of places in it that can be reached: RX_FIND tells in one
+// pass over a line whether it holds a match, RX_LONGEST how far one from a given
+// cell goes. Patterns with word assertions or \1 are looked for with the first
+// table made too generous, then with the program itself. The tables only change
+// in rx_compile(), so any number of cores can search with them.
+
+const int RX_MAXCAT = 1024;         // kinds of characters the pattern tells apart
+const int RX_MAXPROG = 4096;
+const int RX_WORDS = 64;            // RX_MAXPROG / 64
+const int RX_MAXDFA = 1024;
+const int RX_CELLS = 262144;        // of a table
+const int RX_LOW = 131072;          // characters below have their kind in a table
+const int RX_REPEAT = 513;          // more often than a line has cells is the same as any number
+
+// Whether a pattern is compiled, and how it is to be looked for.
+bool rx_ok;
+bool rx_exact;                      // the tables say all there is to say
+bool rx_table;                      // there are tables: a few patterns would need huge ones
+bool rx_refs;                       // it has \1 to \9
+
+// --- Reading the pattern ---
+
+byte rx_pat[256];
+int rx_len; int rx_at;
+bool rx_bad;                        // it is not a regular expression
+int rx_groups; int rx_closed;       // how many ( so far; which are closed, as bits
+
+const int RXT_END = 0; const int RXT_CHAR = 1; const int RXT_ALT = 2; const int RXT_STAR = 3; const int RXT_PLUS = 4;
+const int RXT_QUESTION = 5; const int RXT_OPEN = 6; const int RXT_CLOSE = 7; const int RXT_BRACKET = 8;
+const int RXT_DOT = 9; const int RXT_ANCHOR = 10; const int RXT_REF = 11; const int RXT_CLASS = 12;
+const int RXT_NOTCLASS = 13; const int RXT_REPEAT = 14; const int RXT_REPEAT_END = 15; const int RXT_BACKSLASH = 16;
+int rx_tok; int rx_tokc;            // the current token, and its character or number
+
+// What the pattern is made of, as a tree. -1 is nothing.
+const int RXN_SET = 0; const int RXN_CAT = 1; const int RXN_ALT = 2; const int RXN_REPEAT = 3; const int RXN_GROUP = 4;
+const int RXN_ANCHOR = 5; const int RXN_REF = 6;
+struct RxNode { int kind; int a; int b; int least; int most; }
+RxNode rx_node[1024];
+int rx_nnode;
+
+// Sets of characters: ranges, and for a class its number and lo -1.
+struct RxSet { int from; int n; bool not; }
+RxSet rx_set[260];
+int rx_nset;
+int rx_lo[600]; int rx_hi[600];
+int rx_nrange;
+
+void rx_fail() { rx_bad = true; }
+
+int rx_new(int kind, int a, int b) {
+    int i = rx_nnode;
+    if (i >= len(rx_node)) { try rx_fail(); return -1; }
+    rx_nnode++;
+    RxNode n;
+    n.kind = kind; n.a = a; n.b = b;
+    try rx_node[i] = n;
+    return i;
+}
+
+void rx_range(int lo, int hi) {
+    if (rx_nrange >= len(rx_lo)) { try rx_fail(); return; }
+    try rx_lo[rx_nrange] = lo;
+    try rx_hi[rx_nrange] = hi;
+    rx_nrange++;
+}
+
+// A set of the ranges added since `from`. One like an earlier one is that one.
+int rx_new_set(int from, bool not) {
+    int n = rx_nrange - from;
+    for (int i = 0; i < rx_nset; i++) {
+        if (try rx_set[i].n != n || try rx_set[i].not != not) { continue; }
+        int k = 0;
+        while (k < n) {
+            int at = try rx_set[i].from + k;
+            if (try rx_lo[at] != try rx_lo[from + k] || try rx_hi[at] != try rx_hi[from + k]) { break; }
+            k++;
+        }
+        if (k == n) { rx_nrange = from; return i; }
+    }
+    if (rx_nset >= len(rx_set)) { try rx_fail(); return 0; }
+    RxSet s;
+    s.from = from; s.n = n; s.not = not;
+    try rx_set[rx_nset] = s;
+    rx_nset++;
+    return rx_nset - 1;
+}
+
+int rx_new_char(int c) {
+    int from = rx_nrange;
+    try rx_range(c, c);
+    return try rx_new(RXN_SET, try rx_new_set(from, false), 0);
+}
+
+// The byte at an offset from here, 0 past the end.
+int rx_peek(int by) { return rx_at + by < rx_len ? try rx_pat[rx_at + by] : 0; }
+
+// The character here, whole. A broken one matches nothing.
+int rx_rune() {
+    Utf8 u = try utf8decode(rx_pat, rx_at, rx_len - rx_at);
+    if (u.len < 1) { u.len = 1; }
+    if (u.u == UTF_INVALID && u.len < 3) { u.u = -2; }
+    rx_at += u.len;
+    return u.u;
+}
+
+void rx_token() {
+    rx_tokc = 0;
+    if (rx_at >= rx_len) { rx_tok = RXT_END; return; }
+    int c = try rx_rune();
+    rx_tokc = c;
+    rx_tok = RXT_CHAR;
+    if (c == '\\') {
+        if (rx_at >= rx_len) { rx_tok = RXT_BACKSLASH; return; }
+        c = try rx_rune();
+        rx_tokc = c;
+        if (c >= '1' && c <= '9') { rx_tok = RXT_REF; rx_tokc = c - '1'; return; }
+        switch (c) {
+            case '<', '>', 'b', 'B', '`', '\'': rx_tok = RXT_ANCHOR;
+            case 'w': rx_tok = RXT_CLASS; rx_tokc = RX_ALNUM;
+            case 'W': rx_tok = RXT_NOTCLASS; rx_tokc = RX_ALNUM;
+            case 's': rx_tok = RXT_CLASS; rx_tokc = RX_SPACE;
+            case 'S': rx_tok = RXT_NOTCLASS; rx_tokc = RX_SPACE;
+            default:
+        }
+        return;
+    }
+    switch (c) {
+        case '|': rx_tok = RXT_ALT;
+        case '*': rx_tok = RXT_STAR;
+        case '+': rx_tok = RXT_PLUS;
+        case '?': rx_tok = RXT_QUESTION;
+        case '{': rx_tok = RXT_REPEAT;
+        case '}': rx_tok = RXT_REPEAT_END;
+        case '(': rx_tok = RXT_OPEN;
+        case ')': rx_tok = RXT_CLOSE;
+        case '[': rx_tok = RXT_BRACKET;
+        case '.': rx_tok = RXT_DOT;
+        case '^', '$': rx_tok = RXT_ANCHOR;
+        default:
+    }
+}
+
+// Inside [ ]: an element is a character, or [:name:] [=x=] [.x.].
+const int RXE_CHAR = 0; const int RXE_CLASS = 1; const int RXE_EQUAL = 2;
+struct RxElement { int kind; int c; }
+
+int rx_class_number(int at, int n) {
+    if (try sis(rx_pat, at, n, "alpha")) { return RX_ALPHA; }
+    if (try sis(rx_pat, at, n, "upper")) { return RX_UPPER; }
+    if (try sis(rx_pat, at, n, "lower")) { return RX_LOWER; }
+    if (try sis(rx_pat, at, n, "punct")) { return RX_PUNCT; }
+    if (try sis(rx_pat, at, n, "print")) { return RX_PRINT; }
+    if (try sis(rx_pat, at, n, "graph")) { return RX_GRAPH; }
+    if (try sis(rx_pat, at, n, "cntrl")) { return RX_CNTRL; }
+    if (try sis(rx_pat, at, n, "space")) { return RX_SPACE; }
+    if (try sis(rx_pat, at, n, "blank")) { return RX_BLANK; }
+    if (try sis(rx_pat, at, n, "digit")) { return RX_DIGIT; }
+    if (try sis(rx_pat, at, n, "xdigit")) { return RX_XDIGIT; }
+    if (try sis(rx_pat, at, n, "alnum")) { return RX_ALNUM; }
+    return -1;
+}
+
+RxElement rx_element(bool hyphen) {
+    RxElement e;
+    int c = try rx_peek(0);
+    int kind = try rx_peek(1);
+    if (c == '[' && (kind == ':' || kind == '=' || kind == '.')) {
+        rx_at += 2;
+        int from = rx_at;
+        while (try rx_peek(0) != kind || try rx_peek(1) != ']') {
+            rx_at++;
+            if (rx_at >= rx_len - 1 || rx_at - from >= 32) { try rx_fail(); return e; }
+        }
+        int n = rx_at - from;
+        rx_at += 2;
+        if (kind == ':') {
+            e.kind = RXE_CLASS;
+            e.c = try rx_class_number(from, n);
+            if (e.c < 0) { try rx_fail(); }
+        } else {
+            // no locale's collating names: only a character of one byte
+            if (kind == '=') { e.kind = RXE_EQUAL; }
+            if (n != 1) { try rx_fail(); return e; }
+            e.c = try rx_pat[from];
+            if (e.c > 127) { try rx_fail(); }
+        }
+        return e;
+    }
+    e.c = try rx_rune();
+    if (e.c == '-' && !hyphen && try rx_peek(0) != ']') { try rx_fail(); }
+    return e;
+}
+
+int rx_bracket() {
+    int from = rx_nrange;
+    bool not = false;
+    bool first = true;
+    if (try rx_peek(0) == '^') { not = true; rx_at++; }
+    while (!rx_bad) {
+        if (rx_at >= rx_len) { try rx_fail(); break; }
+        if (try rx_peek(0) == ']' && !first) { rx_at++; break; }
+        RxElement e = try rx_element(first);
+        first = false;
+        if (rx_bad) { break; }
+        if (e.kind == RXE_CLASS) { try rx_range(-1, e.c); continue; }
+        if (e.kind == RXE_EQUAL) { try rx_range(e.c, e.c); continue; }
+        if (try rx_peek(0) == '-' && try rx_peek(1) != ']') {
+            rx_at++;
+            if (rx_at >= rx_len) { try rx_fail(); break; }
+            RxElement f = try rx_element(true);
+            if (f.kind != RXE_CHAR || f.c < e.c) { try rx_fail(); }
+            try rx_range(e.c, f.c);
+        } else {
+            try rx_range(e.c, e.c);
+        }
+    }
+    if (rx_bad) { return -1; }
+    return try rx_new(RXN_SET, try rx_new_set(from, not), 0);
+}
+
+// A number of {n,m}: -1 there is none, -2 that is no number.
+int rx_number() {
+    int num = -1;
+    while (true) {
+        try rx_token();
+        if (rx_tok == RXT_END) { return -2; }
+        if (rx_tok == RXT_REPEAT_END || rx_tokc == ',') { return num; }
+        if (rx_tok != RXT_CHAR || rx_tokc < '0' || rx_tokc > '9' || num == -2) { num = -2; }
+        else { num = num == -1 ? rx_tokc - '0' : try imin(32768, num * 10 + rx_tokc - '0'); }
+    }
+    return num;
+}
+
+int rx_repeat(int elem) {
+    int least = rx_tok == RXT_PLUS ? 1 : 0;
+    int most = rx_tok == RXT_QUESTION ? 1 : -1;
+    if (rx_tok == RXT_REPEAT) {
+        least = try rx_number();
+        if (least == -1) {
+            if (rx_tok != RXT_CHAR) { try rx_fail(); return -1; }
+            least = 0;                          // {,m}
+        }
+        if (least != -2) {
+            if (rx_tok == RXT_REPEAT_END) { most = least; }
+            else { most = rx_tok == RXT_CHAR ? try rx_number() : -2; }
+        }
+        if (least == -2 || most == -2 || rx_tok != RXT_REPEAT_END || (most != -1 && least > most)
+            || least > 32767 || most > 32767) { try rx_fail(); return -1; }
+    }
+    try rx_token();
+    if (elem < 0 || (least == 0 && most == 0)) { return -1; }
+    RxNode e = try rx_node[elem];
+    if (least <= 1 && e.kind == RXN_REPEAT && e.least == 0 && e.most == -1) { return elem; }    // x** is x*
+    int n = try rx_new(RXN_REPEAT, elem, 0);
+    if (n < 0) { return -1; }
+    try rx_node[n].least = try imin(least, RX_REPEAT);
+    try rx_node[n].most = most > RX_REPEAT ? -1 : most;
+    return n;
+}
+
+depth(260) int rx_expression(int nest) {
+    int n = -1;
+    switch (rx_tok) {
+        case RXT_CHAR, RXT_CLOSE, RXT_REPEAT_END: n = try rx_new_char(rx_tokc);
+        case RXT_OPEN:
+            int group = rx_groups;
+            rx_groups++;
+            try rx_token();
+            if (rx_tok != RXT_CLOSE) {
+                n = try rx_alternatives(nest + 1);
+                if (rx_tok != RXT_CLOSE) { try rx_fail(); }
+            }
+            if (rx_bad) { return -1; }
+            if (group < 9) { rx_closed |= 1 << group; }
+            n = try rx_new(RXN_GROUP, n, group);
+        case RXT_BRACKET: n = try rx_bracket();
+        case RXT_REF:
+            if ((rx_closed >> rx_tokc & 1) == 0) { try rx_fail(); return -1; }
+            rx_refs = true;
+            n = try rx_new(RXN_REF, rx_tokc, 0);
+        case RXT_ANCHOR:
+            // Nothing can be repeated here: "^*" is an error.
+            n = try rx_new(RXN_ANCHOR, rx_tokc, 0);
+            try rx_token();
+            return n;
+        case RXT_DOT: n = try rx_new(RXN_SET, try rx_new_set(rx_nrange, true), 0);
+        case RXT_CLASS, RXT_NOTCLASS:
+            int from = rx_nrange;
+            try rx_range(-1, rx_tokc);
+            if (rx_tokc == RX_ALNUM) { try rx_range('_', '_'); }
+            n = try rx_new(RXN_SET, try rx_new_set(from, rx_tok == RXT_NOTCLASS), 0);
+        case RXT_ALT, RXT_END: return -1;
+        default: try rx_fail(); return -1;      // a * with nothing before it, a \ with nothing after
+    }
+    if (rx_bad) { return -1; }
+    try rx_token();
+    while (rx_tok == RXT_STAR || rx_tok == RXT_PLUS || rx_tok == RXT_QUESTION || rx_tok == RXT_REPEAT) {
+        n = try rx_repeat(n);
+        if (rx_bad) { return -1; }
+    }
+    return n;
+}
+
+bool rx_branch_over(int nest) { return rx_tok == RXT_ALT || rx_tok == RXT_END || (nest > 0 && rx_tok == RXT_CLOSE); }
+
+depth(260) int rx_branch(int nest) {
+    int tree = try rx_expression(nest);
+    while (!rx_bad && !try rx_branch_over(nest)) {
+        int e = try rx_expression(nest);
+        if (tree < 0) { tree = e; }
+        else if (e >= 0) { tree = try rx_new(RXN_CAT, tree, e); }
+    }
+    return tree;
+}
+
+depth(260) int rx_alternatives(int nest) {
+    int before = rx_closed;
+    int tree = try rx_branch(nest);
+    while (!rx_bad && rx_tok == RXT_ALT) {
+        int right = -1;
+        try rx_token();
+        if (!try rx_branch_over(nest)) {
+            int closed = rx_closed;
+            rx_closed = before;                 // \1 cannot mean a group of another branch
+            right = try rx_branch(nest);
+            rx_closed |= closed;
+        }
+        if (rx_bad) { return -1; }
+        tree = try rx_new(RXN_ALT, tree, right);
+    }
+    return tree;
+}
+
+// --- Kinds of characters ---
+// Two characters that are in the same sets are of one kind.
+
+int rx_cat[RX_LOW];                 // the kind of a character below RX_LOW
+int rx_far[1300]; int rx_farcat[1300]; int rx_nfar;     // above: from rx_far[i] up to the next, rx_farcat[i]
+int rx_ncat;
+bool rx_has[260][RX_MAXCAT];        // rx_has[set][kind]
+int rx_split[RX_MAXCAT];
+
+int rx_uc_n[RX_NUC];                // the classes' ranges, decoded when first used
+int rx_uc_lo[RX_NUC][820];
+int rx_uc_hi[RX_NUC][820];
+
+void rx_uc_decode(int k, const byte[] text) {
+    int at = 0; int edge = 0; int n = 0;
+    while (at < len(text)) {
+        int step = 0; int shift = 0;
+        while (true) {
+            int d = try text[at];
+            at++;
+            d = (d == 'p' ? 92 : d) - '0';
+            step |= (d & 31) << shift;
+            shift += 5;
+            if (d < 32) { break; }
+        }
+        edge += step;
+        if (n % 2 == 0) { try rx_uc_lo[k][n / 2] = edge; } else { try rx_uc_hi[k][n / 2] = edge - 1; }
+        n++;
+    }
+    try rx_uc_n[k] = n / 2;
+}
+
+int rx_kind(int u) {
+    if (u >= 0 && u < RX_LOW) { return try rx_cat[u]; }
+    if (u > 0x10ffff || u < 0) { return rx_cat[UTF_INVALID]; }
+    int i = rx_nfar - 1;
+    while (i > 0 && try rx_far[i] > u) { i--; }
+    return try rx_farcat[i];
+}
+
+// The kind that the characters of c in the set being added are to have.
+int rx_split_off(int c, int first, int set) {
+    int d = try rx_split[c];
+    if (d != 0) { return d; }
+    if (rx_ncat >= RX_MAXCAT) { try rx_fail(); return c; }
+    d = rx_ncat;
+    rx_ncat++;
+    try rx_split[c] = d;
+    for (int i = 0; i < set; i++) { try rx_has[i][d] = try rx_has[i][c]; }
+    try rx_has[set][d] = true;
+    return d;
+}
+
+void rx_add_range(int lo, int hi, int first, int set) {
+    int end = try imin(hi, RX_LOW - 1);
+    for (int u = lo; u <= end; u++) {
+        if (u < 0) { continue; }
+        int c = try rx_cat[u];
+        if (c < first) { try rx_cat[u] = try rx_split_off(c, first, set); }
+    }
+    if (hi < RX_LOW) { return; }
+    for (int i = 0; i < rx_nfar; i++) {
+        int at = try rx_far[i];
+        if (at < lo || at > hi) { continue; }
+        int c = try rx_farcat[i];
+        if (c < first) { try rx_farcat[i] = try rx_split_off(c, first, set); }
+    }
+}
+
+void rx_far_edge(int u) {
+    if (u <= RX_LOW || u > 0x10ffff || rx_nfar >= len(rx_far)) { return; }
+    int i = rx_nfar;
+    while (i > 0 && try rx_far[i - 1] > u) { i--; }
+    if (i > 0 && try rx_far[i - 1] == u) { return; }
+    for (int k = rx_nfar; k > i; k--) { try rx_far[k] = try rx_far[k - 1]; }
+    try rx_far[i] = u;
+    rx_nfar++;
+}
+
+void rx_make_kinds() {
+    fill(rx_cat, 0);
+    rx_ncat = 1;
+    rx_nfar = 1;
+    rx_far[0] = RX_LOW;
+    for (int i = 0; i < rx_nrange; i++) {
+        int lo = try rx_lo[i]; int hi = try rx_hi[i];
+        if (lo != -1) { try rx_far_edge(lo); try rx_far_edge(hi + 1); continue; }
+        if (try rx_uc_n[hi] == 0) { try rx_uc_load(hi); }
+        for (int k = try rx_uc_n[hi] - 1; k >= 0 && try rx_uc_hi[hi][k] >= RX_LOW; k--) {
+            try rx_far_edge(try rx_uc_lo[hi][k]);
+            try rx_far_edge(try rx_uc_hi[hi][k] + 1);
+        }
+    }
+    for (int i = 0; i < rx_nfar; i++) { try rx_farcat[i] = 0; }
+    for (int s = 0; s < rx_nset; s++) {
+        try fill(rx_has[s], false);
+        for (int c = 0; c < rx_ncat; c++) { try rx_split[c] = 0; }
+        int first = rx_ncat;
+        RxSet set = try rx_set[s];
+        for (int i = set.from; i < set.from + set.n; i++) {
+            int lo = try rx_lo[i]; int hi = try rx_hi[i];
+            if (lo != -1) { try rx_add_range(lo, hi, first, s); continue; }
+            for (int k = 0; k < try rx_uc_n[hi]; k++) {
+                try rx_add_range(try rx_uc_lo[hi][k], try rx_uc_hi[hi][k], first, s);
+            }
+        }
+    }
+    for (int s = 0; s < rx_nset; s++) {
+        if (!try rx_set[s].not) { continue; }
+        for (int c = 0; c < rx_ncat; c++) { try rx_has[s][c] = !try rx_has[s][c]; }
+    }
+    rx_cat[0] = rx_cat[' '];                    // an empty cell, and the second half of a wide one
+}
+
+// --- The program ---
+
+const int RXO_MATCH = 0; const int RXO_SET = 1; const int RXO_FORK = 2; const int RXO_JUMP = 3; const int RXO_ANCHOR = 4;
+const int RXO_SAVE = 5; const int RXO_REF = 6;
+const int RXO_LOOP = 7;             // a round of a * begins: remember where (only with \1)
+const int RXO_AGAIN = 8;            // and ends: another, if it was not empty
+struct RxOp { int op; int a; int b; int c; }
+RxOp rx_op[RX_MAXPROG];
+int rx_nop;
+int rx_nloop;
+
+int rx_emit(int op, int a, int b) {
+    if (rx_nop >= RX_MAXPROG) { try rx_fail(); return 0; }
+    RxOp o;
+    o.op = op; o.a = a; o.b = b;
+    try rx_op[rx_nop] = o;
+    rx_nop++;
+    return rx_nop - 1;
+}
+
+depth(600) void rx_write(int n) {
+    if (n < 0 || rx_bad) { return; }
+    RxNode t = try rx_node[n];
+    switch (t.kind) {
+        case RXN_SET: try rx_emit(RXO_SET, t.a, 0);
+        case RXN_ANCHOR: try rx_emit(RXO_ANCHOR, t.a, 0);
+        case RXN_REF: try rx_emit(RXO_REF, t.a, 0);
+        case RXN_CAT: try rx_write(t.a); try rx_write(t.b);
+        case RXN_ALT:
+            int fork = try rx_emit(RXO_FORK, rx_nop + 1, 0);
+            try rx_write(t.a);
+            int jump = try rx_emit(RXO_JUMP, 0, 0);
+            try rx_op[fork].b = rx_nop;
+            try rx_write(t.b);
+            try rx_op[jump].a = rx_nop;
+        case RXN_GROUP:
+            if (rx_refs && t.b < 9) {
+                try rx_emit(RXO_SAVE, t.b * 2, 0);
+                try rx_write(t.a);
+                try rx_emit(RXO_SAVE, t.b * 2 + 1, 0);
+            } else {
+                try rx_write(t.a);
+            }
+        case RXN_REPEAT:
+            for (int i = 0; i < t.least && !rx_bad; i++) { try rx_write(t.a); }
+            if (t.most < 0) {
+                int fork2 = try rx_emit(RXO_FORK, rx_nop + 1, 0);
+                if (rx_refs) {
+                    int loop = rx_nloop;
+                    rx_nloop++;
+                    try rx_emit(RXO_LOOP, loop, 0);
+                    try rx_write(t.a);
+                    try rx_emit(RXO_AGAIN, fork2, loop);
+                } else {
+                    try rx_write(t.a);
+                    try rx_emit(RXO_JUMP, fork2, 0);
+                }
+                try rx_op[fork2].b = rx_nop;
+            } else {
+                // x{0,3} is (x(x(x)?)?)?: every fork leaves to the same place, linked until it is known
+                int last = -1;
+                for (int i = t.least; i < t.most && !rx_bad; i++) {
+                    last = try rx_emit(RXO_FORK, rx_nop + 1, last);
+                    try rx_write(t.a);
+                }
+                while (last >= 0 && !rx_bad) {
+                    int next = try rx_op[last].b;
+                    try rx_op[last].b = rx_nop;
+                    last = next;
+                }
+            }
+        default:
+    }
+}
+
+// --- What can be reached without a character ---
+
+const int RXC_LINE = 1;             // at the start of the line
+const int RXC_START = 2;            // at the start of what is searched
+const int RXC_AFTER = 4;            // after a word's character
+const int RXC_BEFORE = 8;           // before one
+const int RXC_END = 16;
+const int RXC_ANY = 32;             // word assertions and \` hold everywhere (the generous table)
+
+bool rx_holds(int anchor, int ctx) {
+    bool after = (ctx & RXC_AFTER) != 0;
+    bool before = (ctx & RXC_BEFORE) != 0;
+    switch (anchor) {
+        case '^': return (ctx & RXC_LINE) != 0;
+        case '$', '\'': return (ctx & RXC_END) != 0;
+        case '`': return (ctx & (RXC_START | RXC_ANY)) != 0;
+        case '<': return (!after && before) || (ctx & RXC_ANY) != 0;
+        case '>': return (after && !before) || (ctx & RXC_ANY) != 0;
+        case 'b': return after != before || (ctx & RXC_ANY) != 0;
+        case 'B': return after == before || (ctx & RXC_ANY) != 0;
+        default: return false;
+    }
+}
+
+// Add to the list the places that wait for a character and can be reached from
+// pc. list[0] is how many there are; mark[] keeps each from being visited twice.
+// True: so can the end of the pattern.
+bool rx_reach(int pc, int ctx, int[] list, int[] mark, int stamp, int[] todo) {
+    bool matched = false;
+    int n = 1;
+    try todo[0] = pc;
+    while (n > 0) {
+        n--;
+        pc = try todo[n];
+        if (try mark[pc] == stamp) { continue; }
+        try mark[pc] = stamp;
+        RxOp o = try rx_op[pc];
+        switch (o.op) {
+            case RXO_MATCH: matched = true;
+            case RXO_SET:
+                try list[0] += 1;
+                try list[try list[0]] = pc;
+            case RXO_REF:                       // any text at all: only the generous table comes here
+                try list[0] += 1;
+                try list[try list[0]] = pc;
+                try todo[n] = pc + 1; n++;
+            case RXO_FORK, RXO_AGAIN:
+                try todo[n] = o.op == RXO_FORK ? o.b : pc + 1;
+                try todo[n + 1] = o.a;
+                n += 2;
+            case RXO_JUMP: try todo[n] = o.a; n++;
+            case RXO_ANCHOR: if (try rx_holds(o.a, ctx)) { try todo[n] = pc + 1; n++; }
+            default: try todo[n] = pc + 1; n++;
+        }
+    }
+    return matched;
+}
+
+// --- The tables ---
+
+const int RX_FIND = 0;
+const int RX_LONGEST = 1;
+const int RX_NOTHING = 0;           // the row nothing can come out of; in RX_FIND it means found
+int rx_next[2][RX_CELLS];           // rx_next[table][row * rx_ncat + kind]
+bool rx_accept[2][RX_MAXDFA];       // a match can end here
+bool rx_accept_end[2][RX_MAXDFA];   // if this is the line's end
+int rx_nrow[2];
+int rx_begin[2][3];                 // the row to begin with: at the line's start, at the start of what is searched, later
+long rx_places[RX_MAXDFA][RX_WORDS];
+int rx_hash[2048];
+long rx_new_places[RX_WORDS];
+long rx_restart[RX_WORDS];
+int rx_list[RX_MAXPROG + 1]; int rx_list2[RX_MAXPROG + 1];
+int rx_mark[RX_MAXPROG]; int rx_mark2[RX_MAXPROG]; int rx_todo[RX_MAXPROG * 2 + 2];
+int rx_stamp;
+
+void rx_put_list(long[] to) {
+    for (int i = 1; i <= rx_list[0]; i++) {
+        int pc = try rx_list[i];
+        try to[pc >> 6] |= 1L << (pc & 63);
+    }
+}
+
+// The row for rx_new_places, made if there is none like it. -1: too many.
+int rx_row(int t, bool accept, bool accept_end) {
+    int words = (rx_nop + 63) >> 6;
+    long h = (accept ? 1L : 0L) + (accept_end ? 2L : 0L);
+    for (int i = 0; i < words; i++) { h = (h ^ try rx_new_places[i]) * 0x9E3779B97F4A7C15L; h ^= h >> 29; }
+    int at = (int)(h & 2047L);
+    while (try rx_hash[at] != 0) {
+        int r = try rx_hash[at];
+        if (try rx_accept[t][r] == accept && try rx_accept_end[t][r] == accept_end) {
+            int i = 0;
+            while (i < words && try rx_places[r][i] == try rx_new_places[i]) { i++; }
+            if (i == words) { return r; }
+        }
+        at = (at + 1) & 2047;
+    }
+    int row = try rx_nrow[t];
+    if (row >= RX_MAXDFA || (row + 1) * rx_ncat > RX_CELLS) { return -1; }
+    try rx_nrow[t] = row + 1;
+    try rx_hash[at] = row;
+    try rx_accept[t][row] = accept;
+    try rx_accept_end[t][row] = accept_end;
+    for (int i = 0; i < words; i++) { try rx_places[row][i] = try rx_new_places[i]; }
+    return row;
+}
+
+// Fill a table. False: it would be too large.
+bool rx_make_table(int t) {
+    int words = (rx_nop + 63) >> 6;
+    fill(rx_hash, 0);
+    try rx_nrow[t] = 1;
+    for (int k = 0; k < rx_ncat; k++) { try rx_next[t][k] = 0; }
+    try rx_accept[t][0] = false;
+    try rx_accept_end[t][0] = false;
+    int work = 0;
+
+    // In RX_FIND a match may begin at every cell: the start's places are in every row.
+    for (int i = 0; i < words; i++) { try rx_restart[i] = 0L; }
+    for (int b = 2; b >= 0; b--) {
+        int ctx = b == 0 ? RXC_LINE | RXC_START : b == 1 ? RXC_START : 0;
+        rx_stamp++;
+        rx_list[0] = 0;
+        try rx_reach(0, ctx | RXC_ANY, rx_list, rx_mark, rx_stamp, rx_todo);
+        if (b == 2 && t == RX_FIND) { try rx_put_list(rx_restart); }
+        for (int i = 0; i < words; i++) { try rx_new_places[i] = try rx_restart[i]; }
+        try rx_put_list(rx_new_places);
+        try rx_begin[t][b] = try rx_row(t, false, false);
+    }
+
+    for (int row = 1; row < try rx_nrow[t]; row++) {
+        for (int k = 0; k < rx_ncat; k++) {
+            rx_stamp++;
+            rx_list[0] = 0; rx_list2[0] = 0;
+            bool accept = false; bool accept_end = false;
+            for (int w = 0; w < words; w++) {
+                long bits = try rx_places[row][w];
+                while (bits != 0L) {
+                    long low = bits & -bits;
+                    bits ^= low;
+                    int pc = w * 64;
+                    for (int by = 32; by > 0; by >>= 1) { if ((low >> by) != 0L) { low = low >> by; pc += by; } }
+                    if (pc < 0) { continue; }
+                    RxOp o = try rx_op[pc];
+                    if (o.op == RXO_SET) {
+                        if (!try rx_has[o.a][k]) { continue; }
+                        pc++;
+                    }
+                    if (try rx_reach(pc, RXC_ANY, rx_list, rx_mark, rx_stamp, rx_todo)) { accept = true; }
+                    if (try rx_reach(pc, RXC_ANY | RXC_END, rx_list2, rx_mark2, rx_stamp, rx_todo)) { accept_end = true; }
+                }
+            }
+            work += 4 + rx_list[0];
+            if (work > 1000000 || budget_left() < 8000000) { return false; }
+            int to = RX_NOTHING;
+            if (t == RX_LONGEST || !accept) {
+                if (t == RX_FIND) { accept = false; }
+                for (int i = 0; i < words; i++) { try rx_new_places[i] = try rx_restart[i]; }
+                try rx_put_list(rx_new_places);
+                if (t == RX_FIND || rx_list[0] > 0 || accept || accept_end) {
+                    to = try rx_row(t, accept, accept_end);
+                    if (to < 0) { return false; }
+                }
+            }
+            try rx_next[t][row * rx_ncat + k] = to;
+        }
+    }
+    return true;
+}
+
+// --- Compiling ---
+
+// False: it is not a regular expression.
+bool rx_compile(const byte[] pattern, int n) {
+    rx_ok = false;
+    rx_len = try imin(n, len(rx_pat));
+    for (int i = 0; i < rx_len; i++) { try rx_pat[i] = try pattern[i]; }
+    rx_at = 0; rx_bad = false; rx_refs = false;
+    rx_groups = 0; rx_closed = 0; rx_nnode = 0; rx_nset = 0; rx_nrange = 0; rx_nop = 0; rx_nloop = 0;
+
+    try rx_token();
+    int tree = try rx_alternatives(0);
+    if (rx_bad || rx_tok != RXT_END) { return false; }
+    try rx_write(tree);
+    try rx_emit(RXO_MATCH, 0, 0);
+
+    rx_exact = !rx_refs;
+    for (int i = 0; i < rx_nop; i++) {
+        RxOp o = try rx_op[i];
+        if (o.op == RXO_ANCHOR && o.a != '^' && o.a != '$' && o.a != '\'') { rx_exact = false; }
+    }
+    if (!rx_exact) {
+        // the last set is what a word is made of, for the assertions
+        int from = rx_nrange;
+        try rx_range(-1, RX_ALNUM);
+        try rx_range('_', '_');
+        rx_word_set = try rx_new_set(from, false);
+    }
+    if (rx_bad) { return false; }
+    try rx_make_kinds();
+    if (rx_bad) { return false; }
+    rx_table = try rx_make_table(RX_FIND);
+    if (rx_table && rx_exact) { rx_table = try rx_make_table(RX_LONGEST); }
+    rx_ok = true;
+    return true;
+}
+int rx_word_set;
+
+// --- Searching a line ---
+
+// Whether the line may hold a match that is not empty: with rx_exact, whether it does.
+bool rx_line_may(int row, int cols) {
+    int at = rx_begin[RX_FIND][0];
+    int kinds = rx_ncat;
+    int x = 0;
+    // four cells a round: rounds are what a tick's budget counts
+    while (x + 4 <= cols) {
+        int a = try glyphs[row].g[x].u; int b = try glyphs[row].g[x + 1].u;
+        int c = try glyphs[row].g[x + 2].u; int d = try glyphs[row].g[x + 3].u;
+        if (((a | b | c | d) & ~(RX_LOW - 1)) != 0) {
+            a = try rx_kind(a); b = try rx_kind(b); c = try rx_kind(c); d = try rx_kind(d);
+        } else {
+            a = try rx_cat[a]; b = try rx_cat[b]; c = try rx_cat[c]; d = try rx_cat[d];
+        }
+        at = try rx_next[RX_FIND][at * kinds + a];
+        at = try rx_next[RX_FIND][at * kinds + b];
+        at = try rx_next[RX_FIND][at * kinds + c];
+        at = try rx_next[RX_FIND][at * kinds + d];
+        if (at == RX_NOTHING) { return true; }
+        x += 4;
+    }
+    while (x < cols) {
+        at = try rx_next[RX_FIND][at * kinds + try rx_kind(try glyphs[row].g[x].u)];
+        if (at == RX_NOTHING) { return true; }
+        x++;
+    }
+    return try rx_accept_end[RX_FIND][at];
+}
+
+struct RxHit { int start; int end; }        // start -1: none
+
+// The next match that is not empty, at column `from` or later. An empty one is
+// stepped over by one cell and what follows is searched as a text of its own,
+// as search.c went on with regexec().
+RxHit rx_find(int row, int cols, int from) {
+    RxHit h;
+    h.start = -1;
+    if (!rx_table || !rx_exact) { return try rx_find_slow(row, cols, from); }
+    int kinds = rx_ncat;
+    for (int s = from; s < cols; s++) {
+        int at = rx_begin[RX_LONGEST][2];
+        if (s == from) { at = from == 0 ? rx_begin[RX_LONGEST][0] : rx_begin[RX_LONGEST][1]; }
+        int x = s;
+        while (true) {
+            at = try rx_next[RX_LONGEST][at * kinds + try rx_kind(try glyphs[row].g[x].u)];
+            if (at == RX_NOTHING) { break; }
+            x++;
+            if (try rx_accept[RX_LONGEST][at] || (x == cols && try rx_accept_end[RX_LONGEST][at])) { h.end = x; }
+            if (x == cols) { break; }
+        }
+        if (h.end > 0) { h.start = s; return h; }
+    }
+    return h;
+}
+
+bool rx_word_at(int row, int x) { return try rx_has[rx_word_set][try rx_kind(try glyphs[row].g[x].u)]; }
+
+// What holds before cell x of a text that begins at `from`.
+int rx_context(int row, int cols, int from, int x) {
+    int ctx = 0;
+    if (x == 0) { ctx |= RXC_LINE; }
+    if (x == from) { ctx |= RXC_START; }
+    else if (try rx_word_at(row, x - 1)) { ctx |= RXC_AFTER; }
+    if (x == cols) { return ctx | RXC_END; }
+    if (try rx_word_at(row, x)) { ctx |= RXC_BEFORE; }
+    return ctx;
+}
+
+// By the program itself.
+RxHit rx_find_slow(int row, int cols, int from) {
+    RxHit h;
+    h.start = -1;
+    int cur[RX_MAXPROG + 1]; int next[RX_MAXPROG + 1];
+    int mark[RX_MAXPROG]; int todo[RX_MAXPROG * 2 + 2];
+    int stamp = 0;
+    int s = from;
+    while (s < cols) {
+        int longest = -1;
+        if (rx_refs) {
+            longest = try rx_longest_refs(row, cols, from, s);
+        } else {
+            stamp++;
+            cur[0] = 0;
+            if (try rx_reach(0, try rx_context(row, cols, from, s), cur, mark, stamp, todo)) { longest = s; }
+            for (int x = s; x < cols && cur[0] > 0; x++) {
+                int k = try rx_kind(try glyphs[row].g[x].u);
+                int ctx = -1;
+                stamp++;
+                next[0] = 0;
+                for (int i = 1; i <= cur[0]; i++) {
+                    int pc = try cur[i];
+                    if (!try rx_has[try rx_op[pc].a][k]) { continue; }
+                    if (ctx < 0) { ctx = try rx_context(row, cols, from, x + 1); }
+                    if (try rx_reach(pc + 1, ctx, next, mark, stamp, todo)) { longest = x + 1; }
+                }
+                for (int i = 0; i <= next[0]; i++) { try cur[i] = try next[i]; }
+            }
+        }
+        if (longest > s) { h.start = s; h.end = longest; return h; }
+        if (longest == s) { from = s + 1; }
+        s++;
+    }
+    return h;
+}
+
+// With \1 there is no way but to try every path. Tries are limited: a line on
+// which they run out has no more matches.
+const int RX_TRIES = 30000;
+const int RX_STACK = 4096;
+int rx_longest_refs(int row, int cols, int from, int s) {
+    int reg[1100];                              // 0 to 17 the groups' ends, then where each loop's round began
+    int what[RX_STACK]; int value[RX_STACK];    // to come back to: a place and a cell, or ~register and its old value
+    int n = 1;
+    int longest = -1;
+    int tries = 0;
+    for (int i = 0; i < 18; i++) { try reg[i] = -1; }
+    value[0] = s;
+    while (n > 0) {
+        n--;
+        int pc = try what[n];
+        int x = try value[n];
+        if (pc < 0) { try reg[~pc] = x; continue; }
+        while (true) {
+            tries++;
+            if (tries > RX_TRIES || n > RX_STACK - 4) { return longest; }
+            RxOp o = try rx_op[pc];
+            if (o.op == RXO_MATCH) { if (x > longest) { longest = x; } break; }
+            pc++;
+            if (o.op == RXO_SET) {
+                if (x >= cols) { break; }
+                if (!try rx_has[o.a][try rx_kind(try glyphs[row].g[x].u)]) { break; }
+                x++;
+            } else if (o.op == RXO_FORK) {
+                try what[n] = o.b; try value[n] = x; n++;
+                pc = o.a;
+            } else if (o.op == RXO_JUMP) {
+                pc = o.a;
+            } else if (o.op == RXO_ANCHOR) {
+                if (!try rx_holds(o.a, try rx_context(row, cols, from, x))) { break; }
+            } else if (o.op == RXO_REF) {
+                int a = try reg[o.a * 2]; int b = try reg[o.a * 2 + 1];
+                if (a < 0 || b < a || x + b - a > cols) { break; }
+                int i = 0;
+                while (i < b - a && try rx_text(row, a + i) == try rx_text(row, x + i)) { i++; }
+                if (i < b - a) { break; }
+                x += b - a;
+            } else if (o.op == RXO_AGAIN) {
+                if (try reg[18 + o.b] != x) { pc = o.a; }
+            } else {
+                int r = o.op == RXO_LOOP ? 18 + o.a : o.a;
+                try what[n] = ~r; try value[n] = try reg[r]; n++;
+                try reg[r] = x;
+                // a group that begins again has no end yet
+                if (o.op == RXO_SAVE && (r & 1) == 0) {
+                    try what[n] = ~(r + 1); try value[n] = try reg[r + 1]; n++;
+                    try reg[r + 1] = -1;
+                }
+            }
+        }
+    }
+    return longest;
+}
+
+int rx_text(int row, int x) { int u = try glyphs[row].g[x].u; return u == 0 ? ' ' : u; }

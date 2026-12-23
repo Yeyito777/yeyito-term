@@ -1,15 +1,893 @@
-// NAV. Moving about in the terminal's text like vim: vimnav.c. STUB.
+// NAV. Moving about in the terminal's text like vim: vimnav.c.
 // In the C these return ints; here what is yes or no is a bool.
+//
+// vimnav.x and .y are the cursor on the screen; y counts from the top of what
+// is shown. While the prompt is in view the cursor there is zsh's: it says
+// where it is with OSC 777, and most keys go to it (false: pass the key on).
 
-void vimnav_enter() { }
-void vimnav_force_enter() { }
-void vimnav_exit() { }
+int vimnav_paste_strip;             // a paste begun with p: its last newlines go
+int vimnav_paste_after;             // and zsh is to be back in command mode after it
+byte vimnav_text[700000];           // the command of a yy at the prompt
+
+const int VIMNAV_XK_Shift_L = 0xffe1;
+const int VIMNAV_XK_Hyper_R = 0xffee;
+
+// The character at a place of the screen, 0 where there is none.
+int vimnav_u(int y, int x) {
+    int row = try tlineof(y);
+    if (row == NOLINE || x < 0 || x >= MAXCOL) { return 0; }
+    return try glyphs[row].g[x].u;
+}
+
+int vimnav_len(int y) {
+    if (try tlineof(y) == NOLINE) { return 0; }
+    return try tlinelen(y);
+}
+
+// What w and b stop at: config.h's worddelimiters.
+bool vimnav_delim(int u) { return u == ' '; }
+
+// iswspace() of a UTF-8 locale.
+bool vimnav_space(int u) {
+    if (u < 0x1680) { return u == ' ' || (u >= 9 && u <= 13); }
+    return u == 0x1680 || (u >= 0x2000 && u <= 0x200a && u != 0x2007) || u == 0x2028 || u == 0x2029
+        || u == 0x205f || u == 0x3000;
+}
+
+// big: a WORD, which only blanks end.
+bool vimnav_stop(int y, int x, bool big) {
+    int u = try vimnav_u(y, x);
+    if (big) { return try vimnav_space(u); }
+    return try vimnav_delim(u);
+}
+
 bool tisvimnav() { return vimnav.mode != VIMNAV_INACTIVE; }
-bool vimnav_terminal_owned() { return false; }
-bool tisvimnav_paste() { return false; }
-void vimnav_paste_done() { }
-bool vimnav_handle_key(int ksym, int state) { return false; }
-int vimnav_curline_y() { return -1; }
-Point vimnav_prompt_line_range() { Point p; p.x = -1; p.y = -1; return p; }     // x: the first row, y: the last
-void vimnav_set_zsh_cursor(int pos) { }
-void vimnav_set_zsh_visual(int active, int anchor, int line_mode) { }
+bool vimnav_is_visual() { return vimnav.mode >= VIMNAV_VISUAL; }
+
+// Ctrl+V's block selection borrows forced nav's rules while it is active: st,
+// not zsh, owns the cursor and what is selected.
+bool vimnav_terminal_owned() { return vimnav.forced != 0 || vimnav.mode == VIMNAV_VISUAL_BLOCK; }
+
+// --- The prompt ---
+
+// Where the prompt on this row ends: after the last "% ", "$ ", "> " or "# ".
+int vimnav_find_prompt_end(int y) {
+    int row = try tlineof(y);
+    if (row == NOLINE) { return 0; }
+    int n = try imin(try tlinelen(y), try imin(term.col, MAXCOL) - 1);
+    int end = 0;
+    for (int i = 0; i < n; i++) {
+        int c = try glyphs[row].g[i].u;
+        if ((c == '%' || c == '$' || c == '>' || c == '#') && try glyphs[row].g[i + 1].u == ' ') { end = i + 2; }
+    }
+    return end;
+}
+
+// Whether a line has a main prompt: "$ " or "# ", or "% " at its start or after
+// a ']' (not the "25% /" of df). Continuation prompts ("> ") are not one.
+bool vimnav_line_has_prompt(int row) {
+    if (row == NOLINE) { return false; }
+    int cols = try imin(term.col, MAXCOL);
+    for (int i = 0; i < cols - 1; i++) {
+        int c = try glyphs[row].g[i].u;
+        if (c > '%' || c < '#') { continue; }
+        if (try glyphs[row].g[i + 1].u != ' ') { continue; }
+        if (c != '%') { return true; }
+        if (i == 0) { return true; }
+        if (try glyphs[row].g[i - 1].u == ']') { return true; }
+    }
+    return false;
+}
+
+bool vimnav_has_main_prompt(int y) { return try vimnav_line_has_prompt(try tlineof(y)); }
+
+// The row the prompt starts on; its last one is the shell's cursor's.
+int vimnav_find_prompt_start_y() {
+    int prompt_y = term.c.y + term.scr;
+    for (int y = prompt_y; y >= term.scr; y--) {
+        if (try vimnav_has_main_prompt(y)) { return y; }
+    }
+    return prompt_y;
+}
+
+bool vimnav_is_prompt_space(int y) {
+    if (try vimnav_terminal_owned()) { return false; }
+    int end = term.c.y + term.scr;
+    if (end >= term.row || y > end) { return false; }
+    return y >= try vimnav_find_prompt_start_y();
+}
+
+// The prompt's rows, x the first and y the last; -1 when it is not in view.
+Point vimnav_prompt_line_range() {
+    Point p;
+    p.x = -1; p.y = -1;
+    int end = term.c.y + term.scr;
+    if ((term.mode & MODE_ALTSCREEN) != 0 || end >= term.row) { return p; }
+    p.x = try vimnav_find_prompt_start_y();
+    p.y = end;
+    return p;
+}
+
+// The row to highlight as the current one, or -1.
+int vimnav_curline_y() {
+    if (vimnav.mode != VIMNAV_NORMAL || vimnav.zsh_visual != 0) { return -1; }
+    if (vimnav.y > term.c.y + term.scr) { return -1; }
+    if (try vimnav_is_prompt_space(vimnav.y)) { return -1; }
+    return vimnav.y;
+}
+
+// --- zsh ---
+
+void vimnav_escape_to_shell() {
+    byte esc[] = { 27 };
+    try ttywrite(esc, 1, 1);
+}
+
+void vimnav_notify_zsh_visual_end() {
+    if (vimnav.zsh_visual != 0) {
+        try vimnav_escape_to_shell();
+        vimnav.zsh_visual = 0;
+    }
+}
+
+void vimnav_set_x(int x) { vimnav.x = x; vimnav.savedx = x; }
+
+void vimnav_sync_to_zsh_cursor() {
+    if (try vimnav_is_prompt_space(vimnav.y)) {
+        try vimnav_set_x(try vimnav_find_prompt_end(vimnav.y) + vimnav.zsh_cursor);
+        vimnav.last_shell_x = vimnav.x;
+    }
+}
+
+// Select a line, or from one place to another.
+void vimnav_select_line(int from, int to) {
+    try selstart(0, from, 0);
+    sel.snap = SNAP_LINE;
+    try selextend(term.col - 1, to, SEL_REGULAR, 0);
+}
+
+void vimnav_select(int x, int y, int x2, int y2) {
+    try selstart(x, y, 0);
+    try selextend(x2, y2, SEL_REGULAR, 0);
+}
+
+// What zsh has selected on the prompt line, drawn by st.
+void vimnav_show_zsh_visual() {
+    int end = try vimnav_find_prompt_end(term.c.y);
+    if (vimnav.zsh_visual_line != 0) { try vimnav_select_line(term.c.y, term.c.y); }
+    else { try vimnav_select(end + vimnav.zsh_visual_anchor, term.c.y, end + vimnav.zsh_cursor, term.c.y); }
+    try tfulldirt();
+}
+
+void vimnav_update_selection() {
+    int anchor_y = vimnav.anchor_abs_y + term.scr;
+    if (vimnav.mode == VIMNAV_VISUAL) {
+        try vimnav_select(vimnav.anchor_x, anchor_y, vimnav.x, vimnav.y);
+    } else if (vimnav.mode == VIMNAV_VISUAL_LINE) {
+        try vimnav_select_line(anchor_y, vimnav.y);
+    } else if (vimnav.mode == VIMNAV_VISUAL_BLOCK) {
+        try selstart(vimnav.anchor_x, anchor_y, 0);
+        // before selextend orders the corners: a block upward keeps its sides
+        sel.type = SEL_RECTANGULAR;
+        try selextend(vimnav.x, vimnav.y, SEL_RECTANGULAR, 0);
+    }
+    try tfulldirt();
+}
+
+void vimnav_set_zsh_cursor(int pos) {
+    vimnav.zsh_cursor = pos;
+    if (try vimnav_terminal_owned()) { return; }
+    if (vimnav.mode == VIMNAV_INACTIVE || term.scr != 0 || vimnav.y != term.c.y) { return; }
+    try vimnav_set_x(try vimnav_find_prompt_end(vimnav.y) + pos);
+    vimnav.last_shell_x = vimnav.x;
+    if (try vimnav_is_visual()) { try vimnav_update_selection(); }
+    try tfulldirt();
+    if (vimnav.zsh_visual != 0 && vimnav.mode == VIMNAV_NORMAL) { try vimnav_show_zsh_visual(); }
+}
+
+void vimnav_set_zsh_visual(int active, int anchor, int line_mode) {
+    vimnav.zsh_visual = active;
+    vimnav.zsh_visual_anchor = anchor;
+    vimnav.zsh_visual_line = line_mode;
+    // A late report must not move or end a selection that is st's own.
+    if (try vimnav_terminal_owned() || vimnav.mode == VIMNAV_INACTIVE) { return; }
+    if (active != 0) {
+        if (term.scr == 0) { try vimnav_show_zsh_visual(); }
+    } else {
+        if (try vimnav_is_visual()) { vimnav.mode = VIMNAV_NORMAL; }
+        try selclear();
+        try tfulldirt();
+    }
+}
+
+// Back to the prompt, before a key that edits goes to zsh.
+void vimnav_snap_to_prompt() {
+    if (try vimnav_is_visual()) {
+        vimnav.mode = VIMNAV_NORMAL;
+        try vimnav_notify_zsh_visual_end();
+        try selclear();
+    }
+    if (term.scr > 0) { try kscrolldown(term.scr); }
+    vimnav.y = term.c.y;
+    try vimnav_sync_to_zsh_cursor();
+    try tfulldirt();
+}
+
+// The cursor went up out of a prompt in which zsh was selecting: st goes on
+// with the selection from there.
+void vimnav_inherit_selection(bool was_in_prompt) {
+    if (!was_in_prompt || vimnav.zsh_visual == 0 || vimnav.mode != VIMNAV_NORMAL) { return; }
+    if (try vimnav_is_prompt_space(vimnav.y)) { return; }
+    vimnav.anchor_x = try vimnav_find_prompt_end(term.c.y + term.scr) + vimnav.zsh_visual_anchor;
+    vimnav.anchor_abs_y = term.c.y;
+    vimnav.mode = vimnav.zsh_visual_line != 0 ? VIMNAV_VISUAL_LINE : VIMNAV_VISUAL;
+}
+
+// --- Up, down and along the line ---
+
+// A block selection's cursor may stand past the end of a short line, or the
+// block would lose its width there. Otherwise it keeps to the text.
+int vimnav_max_x_for_line(int y) {
+    if (vimnav.mode == VIMNAV_VISUAL_BLOCK) { return try imax(term.col - 1, 0); }
+    return try imax(try vimnav_len(y) - 1, 0);
+}
+
+void vimnav_restore_saved_column() {
+    vimnav.x = try imax(try imin(vimnav.savedx, try vimnav_max_x_for_line(vimnav.y)), 0);
+}
+
+void vimnav_land() { try vimnav_restore_saved_column(); try vimnav_update_selection(); }
+void vimnav_go_x(int x) { try vimnav_set_x(x); try vimnav_update_selection(); }
+
+void vimnav_move_left() {
+    if (vimnav.x > 0) { try vimnav_set_x(vimnav.x - 1); }
+    try vimnav_update_selection();
+}
+
+void vimnav_move_right() {
+    if (vimnav.x < try vimnav_max_x_for_line(vimnav.y)) { try vimnav_set_x(vimnav.x + 1); }
+    try vimnav_update_selection();
+}
+
+// Scroll by n lines; the cursor moves by what could not be scrolled.
+void vimnav_scroll_up(int n) {
+    int old_scr = term.scr;
+    int scrolled = try imin(n, try imax(0, term.histn - term.scr));
+    if (scrolled > 0) { try kscrollup(scrolled); }
+    int rest = n - (term.scr - old_scr);
+    if (rest > 0 && vimnav.y > 0) { vimnav.y = try imax(vimnav.y - rest, 0); }
+    try vimnav_land();
+}
+
+// Never below the prompt.
+void vimnav_clamp_to_prompt() {
+    int max_y = term.scr + term.c.y;
+    if (vimnav.y > max_y) {
+        vimnav.y = max_y;
+        if (term.scr == 0) { vimnav.x = term.c.x; vimnav.last_shell_x = term.c.x; }
+    }
+}
+
+void vimnav_scroll_down(int n) {
+    int scrolled = try imin(n, term.scr);
+    if (scrolled > 0) { try kscrolldown(scrolled); }
+    int rest = n - scrolled;
+    int max_y = term.scr + term.c.y;
+    if (rest > 0 && vimnav.y < max_y) { vimnav.y = try imin(vimnav.y + rest, max_y); }
+    try vimnav_clamp_to_prompt();
+    try vimnav_land();
+}
+
+void vimnav_move_up() {
+    bool was_in_prompt = try vimnav_is_prompt_space(vimnav.y);
+    if (vimnav.y > 0) { vimnav.y--; }
+    else if ((term.mode & MODE_ALTSCREEN) == 0 && term.scr < term.histn) { try kscrollup(1); }
+    try vimnav_inherit_selection(was_in_prompt);
+    try vimnav_land();
+}
+
+bool vimnav_whole_screen() { return vimnav.forced != 0 && (term.mode & MODE_ALTSCREEN) != 0; }
+
+void vimnav_move_down() {
+    if (try vimnav_whole_screen()) {
+        if (vimnav.y < term.row - 1) { vimnav.y++; }
+    } else if (vimnav.y >= term.scr + term.c.y) {
+        if (term.scr > 0) {
+            try kscrolldown(1);
+            try vimnav_clamp_to_prompt();
+        }
+    } else if (vimnav.y >= term.row - 1) {
+        try kscrolldown(1);
+    } else {
+        vimnav.y++;
+    }
+    if (vimnav.mode == VIMNAV_NORMAL && try vimnav_is_prompt_space(vimnav.y)) { try vimnav_sync_to_zsh_cursor(); }
+    else { try vimnav_restore_saved_column(); }
+    try vimnav_update_selection();
+}
+
+void vimnav_move_eol() { try vimnav_go_x(try imax(try vimnav_len(vimnav.y) - 1, 0)); }
+
+void vimnav_word_forward(bool big) {
+    int y = vimnav.y; int x = vimnav.x;
+    int last = try vimnav_len(y) - 1;
+    if (last < 0) { return; }
+    while (x < last && !try vimnav_stop(y, x, big)) { x++; }
+    while (x < last && try vimnav_stop(y, x, big)) { x++; }
+    try vimnav_go_x(x);
+}
+
+void vimnav_word_backward(bool big) {
+    int y = vimnav.y; int x = vimnav.x;
+    if (x == 0) { return; }
+    x--;
+    while (x > 0 && try vimnav_stop(y, x, big)) { x--; }
+    while (x > 0 && !try vimnav_stop(y, x - 1, big)) { x--; }
+    try vimnav_go_x(x);
+}
+
+void vimnav_word_end(bool big) {
+    int y = vimnav.y; int x = vimnav.x;
+    int last = try vimnav_len(y) - 1;
+    if (x >= last) { return; }
+    x++;
+    while (x < last && try vimnav_stop(y, x, big)) { x++; }
+    while (x < last && !try vimnav_stop(y, x + 1, big)) { x++; }
+    try vimnav_go_x(x);
+}
+
+// f and F
+void vimnav_find_char(int c, bool forward) {
+    int y = vimnav.y;
+    int n = try vimnav_len(y);
+    if (n == 0) { return; }
+    int step = forward ? 1 : -1;
+    for (int i = vimnav.x + step; i >= 0 && (!forward || i < n); i += step) {
+        if (try vimnav_u(y, i) == c) { try vimnav_go_x(i); return; }
+    }
+}
+
+// --- Text objects ---
+
+// x: the first column, y: the last; x -1 when there is none.
+Point vimnav_span(int first, int last) { Point p; p.x = first; p.y = last; return p; }
+
+Point vimnav_find_word(int x, int y, bool big, bool inner) {
+    int n = try vimnav_len(y);
+    if (n == 0 || x >= n) { return try vimnav_span(-1, -1); }
+    bool on = try vimnav_stop(y, x, big);
+    int sx = x; int ex = x;
+    while (sx > 0 && try vimnav_stop(y, sx - 1, big) == on) { sx--; }
+    while (ex < n - 1 && try vimnav_stop(y, ex + 1, big) == on) { ex++; }
+    if (!on && !inner) {
+        // the blanks after it too, or those before the line's last word
+        if (ex < n - 1) { while (ex < n - 1 && try vimnav_stop(y, ex + 1, big)) { ex++; } }
+        else { while (sx > 0 && try vimnav_stop(y, sx - 1, big)) { sx--; } }
+    }
+    return try vimnav_span(sx, ex);
+}
+
+int vimnav_index(int y, int c, int from, int n) {
+    for (int i = from; i < n; i++) { if (try vimnav_u(y, i) == c) { return i; } }
+    return -1;
+}
+
+// The quotes around x, or the next pair on the line.
+Point vimnav_find_quotes(int x, int y, int q, int n) {
+    int left = 0; int before = -1;
+    for (int i = 0; i < x; i++) { if (try vimnav_u(y, i) == q) { left++; before = i; } }
+    if (left % 2 == 1) {
+        int end = try vimnav_index(y, q, x, n);
+        if (end >= 0) { return try vimnav_span(before, end); }
+    }
+    if (try vimnav_u(y, x) == q) {
+        int end = try vimnav_index(y, q, x + 1, n);
+        if (end >= 0) { return try vimnav_span(x, end); }
+    }
+    int first = try vimnav_index(y, q, x + 1, n);
+    if (first < 0) { return try vimnav_span(-1, -1); }
+    int second = try vimnav_index(y, q, first + 1, n);
+    if (second < 0) { return try vimnav_span(-1, -1); }
+    return try vimnav_span(first, second);
+}
+
+// Where the bracket opened at `from` is closed, or -1.
+int vimnav_find_close(int y, int open, int close, int from, int n) {
+    int nest = 0;
+    for (int i = from; i < n; i++) {
+        int u = try vimnav_u(y, i);
+        if (u == open) { nest++; }
+        else if (u == close) { nest--; if (nest == 0) { return i; } }
+    }
+    return -1;
+}
+
+Point vimnav_find_brackets(int x, int y, int open, int close, int n) {
+    int nest = 0;
+    for (int i = x; i >= 0; i--) {
+        int u = try vimnav_u(y, i);
+        if (u == close) { nest++; }
+        else if (u == open) {
+            if (nest == 0) {
+                int end = try vimnav_find_close(y, open, close, i, n);
+                if (end >= 0) { return try vimnav_span(i, end); }
+                break;
+            }
+            nest--;
+        }
+    }
+    for (int i = x + 1; i < n; i++) {
+        if (try vimnav_u(y, i) == open) {
+            int end = try vimnav_find_close(y, open, close, i, n);
+            if (end >= 0) { return try vimnav_span(i, end); }
+        }
+    }
+    return try vimnav_span(-1, -1);
+}
+
+Point vimnav_find_pair(int open, int close, bool inner) {
+    int y = vimnav.y;
+    int n = try vimnav_len(y);
+    Point p = try vimnav_span(-1, -1);
+    if (n == 0) { return p; }
+    if (open == close) { p = try vimnav_find_quotes(vimnav.x, y, open, n); }
+    else { p = try vimnav_find_brackets(vimnav.x, y, open, close, n); }
+    if (p.x >= 0 && inner) {
+        p.x++; p.y--;
+        if (p.x > p.y) { p.x = -1; }        // nothing inside
+    }
+    return p;
+}
+
+// The key after i or a. False: no such object here, and the key means itself.
+bool vimnav_handle_textobj(int ksym, bool inner) {
+    Point p = try vimnav_span(-1, -1);
+    switch (ksym) {
+        case 'w': p = try vimnav_find_word(vimnav.x, vimnav.y, false, inner);
+        case 'W': p = try vimnav_find_word(vimnav.x, vimnav.y, true, inner);
+        case '"', '\'', '`': p = try vimnav_find_pair(ksym, ksym, inner);
+        case '(', ')', 'b': p = try vimnav_find_pair('(', ')', inner);
+        case '[', ']': p = try vimnav_find_pair('[', ']', inner);
+        case '{', '}', 'B': p = try vimnav_find_pair('{', '}', inner);
+        case '<', '>': p = try vimnav_find_pair('<', '>', inner);
+        default:
+    }
+    if (p.x < 0) { return false; }
+    vimnav.mode = VIMNAV_VISUAL;
+    vimnav.anchor_x = p.x;
+    vimnav.anchor_abs_y = vimnav.y - term.scr;
+    try vimnav_set_x(p.y);
+    try vimnav_select(p.x, vimnav.y, p.y, vimnav.y);
+    try tfulldirt();
+    return true;
+}
+
+// --- Farther ---
+
+// gg
+void vimnav_move_top() {
+    bool was_in_prompt = try vimnav_is_prompt_space(vimnav.y);
+    try vimnav_scroll_up(term.histn - term.scr);
+    vimnav.y = 0;
+    try vimnav_inherit_selection(was_in_prompt);
+    try vimnav_land();
+}
+
+// G
+void vimnav_move_bottom() {
+    if (term.scr > 0) { try kscrolldown(term.scr); }
+    vimnav.y = term.c.y;
+    try vimnav_restore_saved_column();
+    try vimnav_sync_to_zsh_cursor();
+    try vimnav_update_selection();
+}
+
+// The nearest line of the history with a prompt, `back` lines before the
+// screen's first or farther: how far back it is, or 0. A few near ones are
+// looked at here; the rest on all cores, as there may be 32768 of them.
+const int VIMNAV_CHUNK = 256;
+int vimnav_chunk_found[128];
+int vimnav_prompt_back(int back) {
+    int far = try imin(back + 128, term.histn + 1);
+    for (int b = back; b < far; b++) {
+        if (try vimnav_line_has_prompt(term.hist[(term.histi - b + 1 + HISTSIZE) & (HISTSIZE - 1)])) { return b; }
+    }
+    for (int from = far; from <= term.histn; from += VIMNAV_CHUNK * 32) {
+        parallel for (int i = 0; i < 32; i++) {
+            try vimnav_chunk_found[i] = 0;
+            for (int k = 0; k < VIMNAV_CHUNK; k++) {
+                int b = from + i * VIMNAV_CHUNK + k;
+                if (b > term.histn) { break; }
+                if (try vimnav_line_has_prompt(term.hist[(term.histi - b + 1 + HISTSIZE) & (HISTSIZE - 1)])) {
+                    try vimnav_chunk_found[i] = b;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < 32; i++) { if (try vimnav_chunk_found[i] != 0) { return try vimnav_chunk_found[i]; } }
+    }
+    return 0;
+}
+
+// {
+void vimnav_move_prev_prompt() {
+    bool was_in_prompt = try vimnav_is_prompt_space(vimnav.y);
+    int y = vimnav.y - 1;
+    while (y >= 0 && !try vimnav_has_main_prompt(y)) { y--; }
+    if (y < 0) {
+        y = 0;
+        if ((term.mode & MODE_ALTSCREEN) == 0 && term.scr < term.histn) {
+            int back = try vimnav_prompt_back(term.scr + 1);
+            term.scr = back > 0 ? back : term.histn;
+        }
+    }
+    vimnav.y = y;
+    try vimnav_restore_saved_column();
+    try tfulldirt();
+    try vimnav_inherit_selection(was_in_prompt);
+    try vimnav_update_selection();
+}
+
+// }
+void vimnav_move_next_prompt() {
+    int max_y = term.scr + term.c.y;
+    int y = vimnav.y + 1;
+    while (y <= max_y && !try vimnav_has_main_prompt(y)) { y++; }
+    if (y > max_y) {
+        // none below: the prompt itself, as G
+        if (term.scr > 0) { try kscrolldown(term.scr); }
+        vimnav.y = term.c.y;
+        vimnav.savedx = 0;
+        try vimnav_sync_to_zsh_cursor();
+        try vimnav_update_selection();
+        return;
+    }
+    if (y >= term.row) {
+        int by = try imin(y - (term.row - 1), term.scr);
+        try kscrolldown(by);
+        y -= by;
+    }
+    vimnav.y = y;
+    try vimnav_restore_saved_column();
+    try vimnav_sync_to_zsh_cursor();
+    try tfulldirt();
+    try vimnav_update_selection();
+}
+
+// The last row the cursor can be on.
+int vimnav_bottom_row() {
+    if (try vimnav_whole_screen()) { return term.row - 1; }
+    return try imin(term.c.y + term.scr, term.row - 1);
+}
+
+void vimnav_go_row(int y, bool sync) {
+    vimnav.y = y;
+    try vimnav_restore_saved_column();
+    if (sync) { try vimnav_sync_to_zsh_cursor(); }
+    try vimnav_update_selection();
+}
+
+// Ctrl+1 to 9, 0 and -: so far down the screen.
+void vimnav_move_screen_percent(int percent) {
+    int y = ((term.row - 1) * percent + 50) / 100;
+    if (vimnav.forced == 0) { y = try imin(y, try imin(term.c.y + term.scr, term.row - 1)); }
+    try vimnav_go_row(y, true);
+}
+
+// --- Visual modes ---
+
+void vimnav_toggle_visual(int mode) {
+    int was = vimnav.mode;
+    if (was == mode) {
+        vimnav.mode = VIMNAV_NORMAL;
+        if (mode == VIMNAV_VISUAL_BLOCK) { try vimnav_restore_saved_column(); }
+        try vimnav_notify_zsh_visual_end();
+        try selclear();
+        try vimnav_sync_to_zsh_cursor();
+        try tfulldirt();
+        return;
+    }
+    if (was < VIMNAV_VISUAL) {              // from one visual mode to another the anchor stays
+        if (mode != VIMNAV_VISUAL_LINE) { vimnav.anchor_x = vimnav.x; }
+        vimnav.anchor_abs_y = vimnav.y - term.scr;
+    }
+    vimnav.mode = mode;
+    if (was == VIMNAV_VISUAL_BLOCK) { try vimnav_restore_saved_column(); }
+    try vimnav_update_selection();
+}
+
+// Out of a visual mode, after y or Escape.
+void vimnav_end_visual() {
+    bool was_block = vimnav.mode == VIMNAV_VISUAL_BLOCK;
+    vimnav.mode = VIMNAV_NORMAL;
+    if (was_block) { try vimnav_restore_saved_column(); }
+}
+
+// --- Copying ---
+
+bool tisvimnav_paste() { return vimnav_paste_strip != 0; }
+
+void vimnav_paste_done() {
+    vimnav_paste_strip = 0;
+    if (vimnav_paste_after != 0) {
+        try vimnav_escape_to_shell();
+        vimnav_paste_after = 0;
+    }
+}
+
+void vimnav_yank_selection() {
+    int n = try getsel();
+    int png = try getselimage();
+    if (n >= 0) { n = try imin(n, try slen(seltext)); }
+    // A piece of one line is copied without its newline.
+    if (n > 0 && try seltext[n - 1] == '\n') {
+        int i = 0;
+        while (i < n - 1 && try seltext[i] != '\n') { i++; }
+        if (i == n - 1) { n--; }
+    }
+    // An image alone is still one character to whoever wants text.
+    if (png > 0 && n <= 0) {
+        seltext[0] = 0xef; seltext[1] = 0xbf; seltext[2] = 0xbc;
+        n = 3;
+    }
+    if (n >= 0) { try xsetsel(seltext, n); }
+    if (png > 0) { try xsetimage(selpng, png); }
+    if (n >= 0 || png > 0) { try xclipcopy(); }
+}
+
+// The command at the prompt without its prompts. Rows it wrapped onto are
+// joined and taken as they are.
+int vimnav_build_prompt_text(int start_y, int end_y) {
+    int at = 0;
+    bool wrapped = false;
+    for (int y = start_y; y <= end_y; y++) {
+        int row = try tlineof(y);
+        if (row == NOLINE) { continue; }
+        int x = wrapped ? 0 : try vimnav_find_prompt_end(y);
+        int n = try tlinelen(y);
+        while (x < n) {
+            if ((try glyphs[row].g[x].mode & ATTR_WDUMMY) == 0) {
+                at += try utf8encode(try glyphs[row].g[x].u, vimnav_text, at);
+            }
+            x++;
+        }
+        wrapped = (try glyphs[row].g[term.col - 1].mode & ATTR_WRAP) != 0;
+        if (y < end_y && !wrapped) { try vimnav_text[at] = '\n'; at++; }
+    }
+    try vimnav_text[at] = 0;
+    return try slen(vimnav_text);
+}
+
+void vimnav_yank_line() {
+    if (term.scr == 0 && try vimnav_is_prompt_space(vimnav.y)) {
+        int n = try vimnav_build_prompt_text(try vimnav_find_prompt_start_y(), term.c.y);
+        if (n > 0) {
+            try xsetsel(vimnav_text, n);
+            try xclipcopy();
+        }
+    } else {
+        try selstart(0, vimnav.y, 0);
+        sel.snap = SNAP_LINE;
+        sel.mode = SEL_READY;               // or selextend would drop it
+        try selextend(term.col - 1, vimnav.y, SEL_REGULAR, 1);
+        try vimnav_yank_selection();
+        try selclear();
+    }
+    try tfulldirt();
+}
+
+// --- In and out ---
+
+void vimnav_forget_pending() {
+    vimnav.pending_textobj = 0;
+    vimnav.pending_find = 0;
+    vimnav.pending_g = 0;
+}
+
+void vimnav_enter() {
+    if (vimnav.mode != VIMNAV_INACTIVE || (term.mode & MODE_ALTSCREEN) != 0) { return; }
+    if (term.scr > 0) { try kscrolldown(term.scr); }
+    vimnav.y = term.c.y;
+    vimnav.prompt_y = term.c.y;
+    vimnav.scr_at_entry = term.scr;
+    try vimnav_forget_pending();
+    int end = try vimnav_find_prompt_end(vimnav.y);
+    try vimnav_set_x(end + vimnav.zsh_cursor);
+    vimnav.ox = vimnav.x;
+    vimnav.oy = vimnav.y;
+    vimnav.last_shell_x = vimnav.x;
+    if (vimnav.zsh_visual != 0) {
+        vimnav.mode = vimnav.zsh_visual_line != 0 ? VIMNAV_VISUAL_LINE : VIMNAV_VISUAL;
+        vimnav.anchor_x = end + vimnav.zsh_visual_anchor;
+        vimnav.anchor_abs_y = vimnav.y - term.scr;
+        try vimnav_update_selection();
+    } else {
+        vimnav.mode = VIMNAV_NORMAL;
+        try selclear();
+    }
+    try tfulldirt();
+}
+
+// Shift+Escape: without zsh, also over a full-screen program.
+void vimnav_force_enter() {
+    if (vimnav.mode != VIMNAV_INACTIVE) { return; }
+    vimnav.y = term.c.y;
+    try vimnav_set_x(term.c.x);
+    vimnav.ox = vimnav.x;
+    vimnav.oy = vimnav.y;
+    vimnav.prompt_y = term.c.y;
+    vimnav.scr_at_entry = term.scr;
+    try vimnav_forget_pending();
+    vimnav.last_shell_x = vimnav.x;
+    vimnav.forced = 1;
+    vimnav.mode = VIMNAV_NORMAL;
+    try selclear();
+    try tfulldirt();
+}
+
+void vimnav_exit() {
+    if (vimnav.mode == VIMNAV_INACTIVE) { return; }
+    vimnav.mode = VIMNAV_INACTIVE;
+    try vimnav_forget_pending();
+    vimnav.forced = 0;
+    try selclear();
+    try tfulldirt();
+}
+
+// --- Keys ---
+
+// Ctrl+E and Ctrl+Y scroll by a line and the cursor stays on its text.
+void vimnav_scroll_one(bool up) {
+    int old_scr = term.scr; int old_y = vimnav.y; int old_x = vimnav.x;
+    if (up) { try vimnav_scroll_up(1); } else { try vimnav_scroll_down(1); }
+    if (term.scr == old_scr) {
+        vimnav.y = old_y;
+        vimnav.x = old_x;
+    } else if (up) {
+        if (vimnav.y < term.scr + term.c.y && vimnav.y < term.row - 1) { vimnav.y++; try vimnav_land(); }
+    } else if (vimnav.y > 0) {
+        vimnav.y--;
+        try vimnav_land();
+    }
+}
+
+bool vimnav_handle_ctrl(int ksym) {
+    switch (ksym) {
+        case 'e': try vimnav_scroll_one(false);
+        case 'y': try vimnav_scroll_one(true);
+        case 'u': try vimnav_scroll_up(term.row / 2 - 1);
+        case 'd': try vimnav_scroll_down(term.row / 2 - 1);
+        case 'b':
+            try vimnav_scroll_up(term.row - 4);
+            vimnav.y = try imin(term.row - 1, term.scr + term.c.y);
+            try vimnav_land();
+        case 'f':
+            try vimnav_scroll_down(term.row - 4);
+            vimnav.y = 0;
+            try vimnav_land();
+        case 'v': try vimnav_toggle_visual(VIMNAV_VISUAL_BLOCK);
+        case '1', '2', '3', '4', '5', '6', '7', '8', '9': try vimnav_move_screen_percent((ksym - '1') * 10);
+        case '0': try vimnav_move_screen_percent(90);
+        case '-': try vimnav_move_screen_percent(100);
+        default: return false;
+    }
+    return true;
+}
+
+// Those zsh has a say in at its prompt.
+bool vimnav_is_shell_motion(int ksym) {
+    switch (ksym) {
+        case 'h', 'l', '0', '$', 'w', 'b', 'e', 'W', 'B', 'E', 'f', 'F', ';', ',', 'v': return true;
+        default: return false;
+    }
+}
+
+bool vimnav_handle_key(int ksym, int state) {
+    if (ksym >= VIMNAV_XK_Shift_L && ksym <= VIMNAV_XK_Hyper_R) { return true; }    // Shift and its like alone
+
+    if (vimnav.pending_textobj != 0) {
+        bool inner = vimnav.pending_textobj == 'i';
+        vimnav.pending_textobj = 0;
+        if (try vimnav_handle_textobj(ksym, inner)) { return true; }
+    }
+    if (vimnav.pending_find != 0) {
+        bool forward = vimnav.pending_find == 'f';
+        vimnav.pending_find = 0;
+        vimnav.last_find_char = ksym;
+        vimnav.last_find_forward = forward ? 1 : 0;
+        try vimnav_find_char(ksym, forward);
+        return true;
+    }
+    if (vimnav.pending_g != 0) {
+        vimnav.pending_g = 0;
+        if (ksym == 'g') { try vimnav_move_top(); return true; }
+    }
+
+    if ((state & ControlMask) != 0) { return try vimnav_handle_ctrl(ksym); }
+    if ((state & ~ShiftMask) != 0) { return false; }
+    if (try vimnav_is_shell_motion(ksym)) {
+        if (try vimnav_is_prompt_space(vimnav.y)) { return false; }
+    }
+
+    switch (ksym) {
+        case 'h': try vimnav_move_left();
+        case 'j': try vimnav_move_down();
+        case 'k': try vimnav_move_up();
+        case 'l': try vimnav_move_right();
+        case '0': try vimnav_go_x(0);
+        case '$': try vimnav_move_eol();
+        case 'w': try vimnav_word_forward(false);
+        case 'b': try vimnav_word_backward(false);
+        case 'e': try vimnav_word_end(false);
+        case 'W': try vimnav_word_forward(true);
+        case 'B': try vimnav_word_backward(true);
+        case 'E': try vimnav_word_end(true);
+        case 'g': vimnav.pending_g = 1;
+        case 'G': try vimnav_move_bottom();
+        case 'H': try vimnav_go_row(0, false);
+        case 'L': try vimnav_go_row(try vimnav_bottom_row(), true);
+        case 'M': try vimnav_go_row(try vimnav_bottom_row() / 2, false);
+        case '{': try vimnav_move_prev_prompt();
+        case '}': try vimnav_move_next_prompt();
+        case ':': try cmdline_open();
+        case '/': try cmdline_open_search(1);
+        case '?': try cmdline_open_search(0);
+        case 'n', 'N':
+            if (try search_has_pattern()) { try search_next(ksym == 'n' ? 1 : -1); }
+            else { return try vimnav_is_visual(); }
+        case 'f', 'F': vimnav.pending_find = ksym;
+        case ';':
+            if (vimnav.last_find_char != 0) { try vimnav_find_char(vimnav.last_find_char, vimnav.last_find_forward != 0); }
+        case ',':
+            if (vimnav.last_find_char != 0) { try vimnav_find_char(vimnav.last_find_char, vimnav.last_find_forward == 0); }
+        case 'v': try vimnav_toggle_visual(VIMNAV_VISUAL);
+        case 'V': try vimnav_toggle_visual(VIMNAV_VISUAL_LINE);
+        case 'i', 'a':
+            if (try vimnav_is_visual()) { vimnav.pending_textobj = ksym; }
+            else if (vimnav.forced != 0) { try vimnav_exit(); }
+            else { try vimnav_snap_to_prompt(); return false; }
+        case 'x', 'X', 'd', 'D', 'c', 'C', 's', 'S', 'r', 'R', 'A', 'I', 'o', 'O', 'u', '.', '~', 'J', 'K':
+            // editing: zsh's, unless st owns the cursor
+            if (!try vimnav_terminal_owned()) { try vimnav_snap_to_prompt(); return false; }
+        case 'y':
+            if (try vimnav_is_visual()) {
+                try vimnav_yank_selection();
+                try vimnav_end_visual();
+                try vimnav_notify_zsh_visual_end();
+                try selclear();
+                try vimnav_sync_to_zsh_cursor();
+                try tfulldirt();
+            } else if (vimnav.zsh_visual != 0) {
+                try vimnav_yank_selection();
+                try vimnav_notify_zsh_visual_end();
+                try selclear();
+                try tfulldirt();
+            } else {
+                try vimnav_yank_line();
+            }
+        case 'p':
+            if (!try vimnav_terminal_owned()) {
+                try vimnav_snap_to_prompt();
+                vimnav_paste_strip = 1;
+                vimnav_paste_after = 1;
+                try ttywrite("a", 1, 1);     // zsh into insert mode, after the cursor
+                try clippaste();
+            }
+        case XK_Escape:
+            if (try vimnav_is_visual()) {
+                try vimnav_end_visual();
+                if (vimnav.forced == 0) { try vimnav_notify_zsh_visual_end(); }
+                try selclear();
+                if (vimnav.forced == 0) { try vimnav_sync_to_zsh_cursor(); }
+                try tfulldirt();
+            } else if (vimnav.zsh_visual != 0) {
+                try vimnav_notify_zsh_visual_end();
+                try selclear();
+                try tfulldirt();
+            }
+        // A key with no meaning must not reach zsh from a visual mode and
+        // leave a selection behind.
+        default: return try vimnav_is_visual();
+    }
+    return true;
+}

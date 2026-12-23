@@ -1,11 +1,191 @@
-// NAV. Searching the history: search.c. STUB.
+// NAV. Searching the history: search.c. nav/regex.cbang does the matching.
+//
+// Lines are numbered from the oldest of the history (0) to the screen's last
+// (histn + row - 1). A search begins at the cursor and goes once around.
 
-void search_execute(const byte[] pattern, int n, int direction) { }
-void search_next(int direction) { }
-void search_clear() { }
-void search_noh() { }
-bool search_active() { return false; }
-bool search_has_pattern() { return false; }
-bool search_matched(int x, int y) { return false; }
-void search_invalidate_cache() { }
-int linelen(int line, int cols) { return 0; }
+bool search_on;                     // matches are highlighted
+int search_direction;               // 1 for /, -1 for ?
+int search_row = NOROW;             // the row search_hit is for
+bool search_hit[MAXCOL];
+
+int search_cols() { return try imin(term.col, MAXCOL); }
+
+// How long a line is without the blanks at its end.
+int linelen(int line, int cols) {
+    if (line == NOLINE || cols < 1) { return 0; }
+    if ((try glyphs[line].g[cols - 1].mode & ATTR_WRAP) != 0) { return cols; }
+    int i = cols;
+    while (i > 0) {
+        int u = try glyphs[line].g[i - 1].u;
+        if (u != ' ' && u != 0) { break; }
+        i--;
+    }
+    return i;
+}
+
+// --- Highlighting ---
+
+void search_invalidate_cache() { search_row = NOROW; }
+bool search_active() { return search_on; }
+bool search_has_pattern() { return rx_ok; }
+
+bool search_matched(int x, int y) {
+    if (!search_on || x < 0 || x >= MAXCOL) { return false; }
+    if (y != search_row) {
+        search_row = y;
+        fill(search_hit, false);
+        int row = try tviewline(y);
+        int cols = try search_cols();
+        if (rx_ok && row != NOLINE) {
+            if (!rx_table || try rx_line_may(row, cols)) {
+                int at = 0;
+                for (int n = 0; n < 64 && at < cols; n++) {
+                    RxHit h = try rx_find(row, cols, at);
+                    if (h.start < 0) { break; }
+                    for (int i = h.start; i < h.end; i++) { try search_hit[i] = true; }
+                    at = h.end;
+                }
+            }
+        }
+    }
+    return try search_hit[x];
+}
+
+void search_clear() {
+    rx_ok = false;
+    try search_noh();
+}
+
+void search_noh() {
+    search_on = false;
+    search_row = NOROW;
+    try tfulldirt();
+}
+
+// --- Finding ---
+
+int search_line(int number) {
+    if (number >= term.histn) { return try term.line[number - term.histn]; }
+    return try term.hist[(term.histi - term.histn + 1 + number + HISTSIZE) & (HISTSIZE - 1)];
+}
+
+// The first match on a line that begins at column `least` or later; -1 for none.
+int search_first_on(int row, int least) {
+    if (row == NOLINE) { return -1; }
+    int cols = try search_cols();
+    int at = least > 0 && least < cols ? least : 0;
+    while (at < cols) {
+        RxHit h = try rx_find(row, cols, at);
+        if (h.start < 0) { return -1; }
+        if (h.start >= least) { return h.start; }
+        at = h.end;
+    }
+    return -1;
+}
+
+// The last match on a line that begins before `end`; -1 for none.
+int search_last_on(int row, int end) {
+    int found = -1;
+    if (row == NOLINE) { return -1; }
+    int cols = try search_cols();
+    int at = 0;
+    while (at < cols) {
+        RxHit h = try rx_find(row, cols, at);
+        if (h.start < 0 || h.start >= end) { break; }
+        found = h.start;
+        at = h.end;
+    }
+    return found;
+}
+
+bool search_line_has(int row, int cols) {
+    if (row == NOLINE) { return false; }
+    if (rx_table) {
+        if (!try rx_line_may(row, cols)) { return false; }
+        if (rx_exact) { return true; }
+    }
+    RxHit h = try rx_find(row, cols, 0);
+    return h.start >= 0;
+}
+
+// The first of the lines from+dir, from+2*dir and so on, around the end, that
+// has a match; -1 if there is none. The near ones are looked at here, the rest
+// on all cores: there may be 32768.
+const int SEARCH_NEAR = 256;
+const int SEARCH_JOBS = 64;
+const int SEARCH_CHUNK = 128;
+int search_found[SEARCH_JOBS];
+int search_scan(int from, int dir) {
+    int total = term.histn + term.row;
+    int cols = try search_cols();
+    int near = try imin(SEARCH_NEAR, total);
+    for (int i = 1; i < near; i++) {
+        int number = try (from + dir * i + total) % total;
+        if (try search_line_has(try search_line(number), cols)) { return number; }
+    }
+    for (int begin = near; begin < total; begin += SEARCH_JOBS * SEARCH_CHUNK) {
+        // An odd pattern on a wide screen: rather give up than lose the tick.
+        if (budget_left() < 2000000) { return -1; }
+        parallel for (int j = 0; j < SEARCH_JOBS; j++) {
+            try search_found[j] = -1;
+            for (int k = 0; k < SEARCH_CHUNK; k++) {
+                int i = begin + j * SEARCH_CHUNK + k;
+                if (i >= total || budget_left() < 1000000) { break; }
+                int number = try (from + dir * i + total) % total;
+                if (try search_line_has(try search_line(number), cols)) { try search_found[j] = number; break; }
+            }
+        }
+        for (int j = 0; j < SEARCH_JOBS; j++) { if (try search_found[j] >= 0) { return try search_found[j]; } }
+    }
+    return -1;
+}
+
+// The cursor goes to a match, and its line to the middle of the screen.
+void search_goto(int number, int col) {
+    term.scr = try iclamp(term.row / 2 - number + term.histn, 0, term.histn);
+    vimnav.ox = vimnav.x;
+    vimnav.oy = vimnav.y;
+    vimnav.x = col;
+    vimnav.y = try iclamp(number - term.histn + term.scr, 0, term.row - 1);
+    vimnav.savedx = col;
+}
+
+void search_go(int dir) {
+    int total = term.histn + term.row;
+    int number = term.histn - term.scr + vimnav.y;
+    if (number >= 0 && number < total) {
+        int row = try search_line(number);
+        int col = dir > 0 ? try search_first_on(row, vimnav.x + 1) : try search_last_on(row, vimnav.x);
+        if (col < 0) {
+            number = try search_scan(number, dir);
+            if (number >= 0) {
+                row = try search_line(number);
+                col = dir > 0 ? try search_first_on(row, 0) : try search_last_on(row, MAXCOL);
+            }
+        }
+        if (col >= 0) { try search_goto(number, col); }
+    }
+    try tfulldirt();
+}
+
+void search_execute(const byte[] pattern, int n, int direction) {
+    rx_ok = false;
+    if (n <= 0) { return; }
+    if (!try rx_compile(pattern, n)) {
+        // Not a regular expression yet, as "[" while typing: nothing is found.
+        search_row = NOROW;
+        try tfulldirt();
+        return;
+    }
+    search_direction = direction;
+    search_on = true;
+    search_row = NOROW;
+    try search_go(direction);
+}
+
+void search_next(int direction) {
+    if (!rx_ok) { return; }
+    search_on = true;
+    search_row = NOROW;
+    try search_go(search_direction * direction);
+}
