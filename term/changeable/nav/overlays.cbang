@@ -127,7 +127,10 @@ void notif_option(const byte[] s, int at, int end) {
     else if (try sis(s, at, key, "fg")) { toasts[0].fg = try notif_colour(s, value, n, toasts[0].fg); }
     else if (try sis(s, at, key, "bg")) { toasts[0].bg = try notif_colour(s, value, n, toasts[0].bg); }
     else if (try sis(s, at, key, "b")) { toasts[0].border = try notif_colour(s, value, n, toasts[0].border); }
-    else if (try sis(s, at, key, "ts")) { toasts[0].textsize = try notif_number(s, value, n); }
+    else if (try sis(s, at, key, "ts")) {
+        double size = try notif_number(s, value, n);
+        if (size > 0.0d) { toasts[0].textsize = size; }
+    }
 }
 
 // The message, or key=value\x1f...\x1e and the message.

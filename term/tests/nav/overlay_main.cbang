@@ -1,0 +1,146 @@
+// What nav/overlays.cbang and nav/cmdline.cbang draw, for the script of
+// overlay_cases.py, written as overlay_c.c writes it.
+byte t_in[8000000]; int t_n; int t_at;
+byte t_out[16777216]; int t_o;
+
+void init() { t_n = try file_read("script", t_in); clock_set = true; }
+
+void t(const byte[] s) { t_o = try sputs(t_out, t_o, s); }
+void si(int v) { try t(" "); t_o = try sputi(t_out, t_o, v); }
+byte t_digit(int v) { return (byte)(v < 10 ? '0' + v : 'a' + v - 10); }
+void t_hex(int v, int digits) {
+    for (int i = digits - 1; i >= 0; i--) { try t_out[t_o] = try t_digit((v >> (4 * i)) & 15); t_o++; }
+}
+
+// The other parts
+struct FontMetrics { double ascent; double descent; }
+double t_sizes[9]; int t_font;
+int ov_font(double scale) {
+    t_font = t_font % 8 + 1;
+    try t_sizes[t_font] = (double)(int)(usedfontsize * scale * 1000.0d + 0.5d) / 1000.0d;
+    return t_font;
+}
+FontMetrics ov_metrics(int font) {
+    FontMetrics m;
+    m.ascent = (double)((int)(try t_sizes[font] * 0.8d) + 1);
+    m.descent = (double)((int)(try t_sizes[font] * 0.25d) + 1);
+    return m;
+}
+int t_advance(int font) { return (int)(try t_sizes[font] * 0.6d) + 1; }
+int ov_textwidth(int font, const byte[] s, int at, int n) {
+    int k = 0;
+    for (int i = at; i < at + n; i++) { if ((try s[i] & 0xc0) != 0x80) { k++; } }
+    return k * try t_advance(font);
+}
+void ov_rect(int x, int y, int w, int h, int color) {
+    try t("rect"); try si(x); try si(y); try si(w); try si(h); try t(" "); try t_hex(color, 6); try t("\n");
+}
+void ov_text(int font, int x, int baseline, const byte[] s, int at, int n, int color) {
+    if (n <= 0) { return; }
+    try t("text"); try si(try t_advance(font)); try si(x); try si(baseline); try t(" "); try t_hex(color, 6); try t(" ");
+    for (int i = at; i < at + n; i++) { try t_hex(try s[i], 2); }
+    try t("\n");
+}
+int xparsecolor(const byte[] s, int at, int n) {
+    if (n != 7 || try s[at] != '#') { return -1; }
+    int v = 0;
+    for (int i = at + 1; i < at + 7; i++) { v = v * 16 + try t_undigit(try s[i]); }
+    return v;
+}
+double usedfontsize;
+bool on_mac() { return false; }
+int xdrawrowtop(int y) { return 2 + y * win.ch; }
+int xdrawrowbottom(int y) { return 2 + (y + 1) * win.ch; }
+int tisaltscreen() { return 0; }
+void tfulldirt() { }
+void xsetsel(const byte[] s, int n) { }
+void xclipcopy() { }
+bool search_active() { return false; }
+void search_clear() { }
+void search_noh() { }
+void search_execute(const byte[] p, int n, int d) { }
+void vimnav_update_selection() { }
+
+// The script
+int t_undigit(int c) { return c >= 'a' ? c - 'a' + 10 : c - '0'; }
+void t_blank() { while (try t_in[t_at] == ' ') { t_at++; } }
+int t_int() {
+    try t_blank();
+    int from = t_at;
+    while (try t_in[t_at] > ' ') { t_at++; }
+    return try satoi(t_in, from, t_at - from);
+}
+int t_hexint() {
+    try t_blank();
+    int v = 0;
+    while (try t_in[t_at] > ' ') { v = v * 16 + try t_undigit(try t_in[t_at]); t_at++; }
+    return v;
+}
+byte t_bytes[2048];
+int t_text() {
+    try t_blank();
+    int n = 0;
+    while (try t_in[t_at] > ' ') {
+        try t_bytes[n] = (byte)(try t_undigit(try t_in[t_at]) * 16 + try t_undigit(try t_in[t_at + 1]));
+        n++; t_at += 2;
+    }
+    return n;
+}
+
+void t_step() {
+    int op = try t_in[t_at];
+    t_at++;
+    int version = overlay_version;
+    int before = t_o;
+    switch (op) {
+        case 'z':
+            try t_blank();
+            int from = t_at;
+            while (try t_in[t_at] > ' ') { t_at++; }
+            usedfontsize = try notif_number(t_in, from, t_at - from);
+            win.w = try t_int(); win.h = try t_int(); win.cw = try t_int(); win.ch = try t_int(); term.row = try t_int();
+            try sshind_hide(); try notif_hide(); try cmdline_close(); try cmdline_init();
+        case 'g':
+            win.w = try t_int(); win.h = try t_int(); term.row = try t_int();
+            try sshind_resize(); try notif_resize(); try cmdline_resize();
+        case 'h': int n = try t_text(); try sshind_show(t_bytes, n);
+        case 'H': try sshind_hide();
+        case 'o': int m = try t_text(); try notif_show(t_bytes, m);
+        case 'O': try notif_hide();
+        case 't': clock_test += try t_int(); int next = try notif_check_timeout(); try t("next"); try si(next); try t("\n");
+        case ':': try cmdline_open();
+        case 'k':
+            int key = try t_hexint(); int state = try t_int(); int k = try t_text();
+            if (try cmdline_active()) { try cmdline_handle_key(key, state, t_bytes, k); }
+        default:
+    }
+    while (try t_in[t_at] != '\n') { t_at++; }
+    t_at++;
+    int drawn = t_o;
+    try sshind_draw(); try notif_draw(); try cmdline_draw();
+    if (overlay_version == version) { try t_same(drawn); }
+    t_lastn = try sput(t_last, 0, t_out, drawn, t_o - drawn);
+    try t("end"); try si(try sshind_height()); try si(try notif_active() ? 1 : 0); try si(try cmdline_active() ? 1 : 0); try t("\n");
+}
+
+// overlay_version stood still: then the picture has to be the last one.
+byte t_last[65536]; int t_lastn;
+void t_same(int from) {
+    bool same = t_o - from == t_lastn;
+    for (int i = 0; same && i < t_lastn; i++) { same = try t_last[i] == try t_out[from + i]; }
+    if (!same) { try t("changed, but not overlay_version\n"); }
+}
+
+int t_files;
+void t_write() {
+    byte name[16];
+    int n = try sputi(name, try sputs(name, 0, "drawn"), t_files);
+    try name[n] = 0;
+    try file_write(name, t_out, t_o);
+    t_files++;
+    t_o = 0;
+}
+void tick() {
+    while (t_at < t_n && budget_left() > 12000000) { try t_step(); if (t_o > 15000000) { try t_write(); return; } }
+    if (t_at >= t_n) { try t_write(); quit(); }
+}

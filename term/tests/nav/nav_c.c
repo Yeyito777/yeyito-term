@@ -29,9 +29,13 @@ static int ncalls, image, dump;
 static void
 call(const char *name, const char *s, size_t n)
 {
+	static int writing;
 	size_t i;
 
-	ncalls += sprintf(calls + ncalls, " %s:", name);
+	/* bytes written one after the other are one write */
+	if (!ncalls || !writing || strcmp(name, "write"))
+		ncalls += sprintf(calls + ncalls, " %s:", name);
+	writing = !strcmp(name, "write");
 	if (n > 100000) n = 100000;
 	for (i = 0; i < n; i++)
 		ncalls += sprintf(calls + ncalls, "%02x", (unsigned char)s[i]);
@@ -181,7 +185,10 @@ main(int argc, char **argv)
 			memset(&vimnav, 0, sizeof vimnav);
 			break;
 		case 'w': n = unhex(line + 2, bytes); ttyparse(bytes, n); break;
-		case 'r': sscanf(line + 1, "%d %d", &a, &b); tresize(a, b);
+		case 'r': sscanf(line + 1, "%d %d", &a, &b);
+			/* core's: a selection the smaller other screen has no rows for goes */
+			if ((term.mode & MODE_ALTSCREEN) && sel.ob.x != -1 && (sel.ne.y >= b || sel.ob.y >= b || sel.oe.y >= b)) selclear();
+			tresize(a, b);
 			break;
 		case 'i': sscanf(line + 1, "%d", &image); break;
 		case 's':

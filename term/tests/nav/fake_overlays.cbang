@@ -1,0 +1,16 @@
+// TEST. The corner overlays and what the command line draws with, for nav_main.cbang.
+void notif_show(const byte[] s, int n) { try t_call("notify", s, n); }
+void sshind_show(const byte[] s, int n) { try t_call("ssh", s, n); }
+void sshind_hide() { try t_call("sshhide", t_in, 0); }
+int xdrawrowtop(int y) { return y * 10; }
+int xdrawrowbottom(int y) { return y * 10 + 10; }
+
+int overlay_version;
+int overlay_unit() { return 1; }
+int overlay_ceil(double v) { return (int)ceil(v); }
+struct FontMetrics { double ascent; double descent; }
+FontMetrics ov_metrics(int font) { FontMetrics m; m.ascent = 8.0d; m.descent = 2.0d; return m; }
+int ov_font(double scale) { return 1; }
+int ov_textwidth(int font, const byte[] s, int at, int n) { return n * 10; }
+void ov_rect(int x, int y, int w, int h, int color) { }
+void ov_text(int font, int x, int baseline, const byte[] s, int at, int n, int color) { }

@@ -617,7 +617,7 @@ void vimnav_paste_done() {
 
 void vimnav_yank_selection() {
     int n = try getsel();
-    int png = try getselimage();
+    int png = try getselimage();        // -1: its PNG is still being made, xsetimage waits for it
     if (n >= 0) { n = try imin(n, try slen(seltext)); }
     // A piece of one line is copied without its newline.
     if (n > 0 && try seltext[n - 1] == '\n') {
@@ -626,13 +626,13 @@ void vimnav_yank_selection() {
         if (i == n - 1) { n--; }
     }
     // An image alone is still one character to whoever wants text.
-    if (png > 0 && n <= 0) {
+    if (png != 0 && n <= 0) {
         seltext[0] = 0xef; seltext[1] = 0xbf; seltext[2] = 0xbc;
         n = 3;
     }
     if (n >= 0) { try xsetsel(seltext, n); }
-    if (png > 0) { try xsetimage(selpng, png); }
-    if (n >= 0 || png > 0) { try xclipcopy(); }
+    if (png != 0) { try xsetimage(selpng, png); }
+    if (n >= 0 || png != 0) { try xclipcopy(); }
 }
 
 // The command at the prompt without its prompts. Rows it wrapped onto are

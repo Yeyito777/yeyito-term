@@ -2,6 +2,11 @@
 byte t_in[16000000]; int t_n; int t_at;
 byte t_out[16000000]; int t_o;
 
+// What search.cbang asks of the rest
+int tlineof(int y) { return NOLINE; }
+void tfulldirt() { }
+void vimnav_update_selection() { }
+
 void init() { t_n = try file_read("cases", t_in); }
 
 void t_num(int v) { t_o = try sputi(t_out, t_o, v); }
