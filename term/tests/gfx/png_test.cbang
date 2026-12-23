@@ -41,3 +41,5 @@ void tick() {
         if (tp_timed) { print("  us", t); }
     }
 }
+
+void xoccludecell(Glyph g, int x, int y) { }

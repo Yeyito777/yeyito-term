@@ -176,3 +176,5 @@ void tick() {
         tg_n++;
     }
 }
+
+void xoccludecell(Glyph g, int x, int y) { }

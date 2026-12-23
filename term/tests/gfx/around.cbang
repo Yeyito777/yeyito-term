@@ -31,3 +31,4 @@ bool selectedregion(int x, int y, int w, int h) {
 }
 
 void xdrawimage(GraphicsPlacementView v) { }
+int tlineviewline(int row) { return row < 0 || row >= term.row ? NOLINE : try term.line[row]; }

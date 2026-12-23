@@ -1,0 +1,46 @@
+// The frames of occ_cases.py; prints what occ_ref.c does.
+byte tg_file[16777216];
+int tg_at; int tg_n; int tg_extra;
+int tg_num() { int v = try get_int(tg_file, tg_at); tg_at += 4; return v; }
+
+void init() {
+    int n = file_read("cases", tg_file) catch (e) { print("cases:", e); quit(); return; }
+    term.row = 12; term.col = 40;
+}
+
+void xoccludecell(Glyph g, int x, int y) { print("", x, y, g.u, g.mode, g.fg, g.bg); }
+
+void tick() {
+    while (budget_left() > 8000000) {
+        int kind = try tg_file[tg_at];
+        tg_at++;
+        switch (kind) {
+            case 'G': {
+                int a = try tg_num(); int b = try tg_num();
+                Glyph g;
+                g.u = try tg_num(); g.mode = try tg_num(); g.fg = try tg_num(); g.bg = try tg_num();
+                try glyphs[a].g[b] = g;
+            }
+            case 'V': for (int i = 0; i < 12; i++) { try term.line[i] = try tg_num(); }
+            case 'N': { occ_cells -= tg_extra; tg_extra = try tg_num(); occ_cells += tg_extra; }
+            case 'Z': try image_occlusion_clear();
+            case 'F': {
+                ImageOcclusionClip c;
+                c.on = try tg_num() != 0; c.top = try tg_num(); c.end = try tg_num(); c.left = try tg_num(); c.right = try tg_num();
+                int cols = try tg_num(); int k = try tg_num();
+                try image_occlusion_begin();
+                for (int i = 0; i < k; i++) {
+                    GraphicsPlacementView p;
+                    p.serial = (long)try tg_num(); p.image_id = try tg_num(); p.placement_id = try tg_num(); p.column = try tg_num(); p.row = try tg_num();
+                    p.columns = try tg_num(); p.rows = try tg_num(); p.z = try tg_num(); p.natural_size = try tg_num(); p.pixel_x = try tg_num();
+                    bool draw = try tg_num() != 0;
+                    try image_occlusion_draw_clipped(p, cols, 12, draw, c);
+                }
+                try image_occlusion_end();
+                print(tg_n, "cells", occ_cells);
+                tg_n++;
+            }
+            default: { quit(); return; }
+        }
+    }
+}

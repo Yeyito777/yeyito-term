@@ -1,8 +1,209 @@
-// GFX. Cells drawn again over images above the text: render/image_occlusion.c. STUB.
+// GFX. Cells drawn again over images above the text (render/image_occlusion.c).
+// An image with z >= 0 remembers the cell that was under each part of it when
+// it was first shown there. One that has changed since is drawn over the image;
+// changed back, the image shows there again. What is remembered hangs on
+// lines, so it scrolls with them.
+
+const int OCC_CELLS_MAX = 1048576;          // remembered in all
+const int OCC_RUN = 8;                      // cells of a line kept together
+const int OCC_HEADS = 16384;
 
 struct ImageOcclusionClip { bool on; int top; int end; int left; int right; }
-void image_occlusion_begin() { }
-void image_occlusion_end() { }
-void image_occlusion_clear() { }
-// draw: whether cells may be drawn (xoccludecell) or only remembered, as for a selected image.
-void image_occlusion_draw_clipped(GraphicsPlacementView p, int columns, int rows, bool draw, ImageOcclusionClip clip) { }
+
+// What one placement under one clip remembers.
+struct OccBase {
+    int next;
+    bool seen;                              // in this frame
+    long serial; int image_id; int placement_id; int anchor; int alt; int column; int columns; int rows;
+    int source_x; int source_y; int source_width; int source_height; int pixel_x; int pixel_y; int natural_size;
+    ImageOcclusionClip clip;
+    int runs; int cells;                    // its runs, and how many cells they hold
+}
+struct OccRun {
+    int next;                               // of the same base
+    int hnext;                              // with the same hash
+    int base; int line; int at;             // columns at * OCC_RUN and on
+    int known;                              // a bit for each cell remembered
+    Glyph g[OCC_RUN];
+}
+// 0 is none of them; what is let go of waits in a list to be used again.
+OccBase occ_bases[*]; int occ_first; int occ_bases_free;
+OccRun occ_runs[*]; int occ_runs_free;
+int occ_heads[OCC_HEADS];
+int occ_cells;
+
+int occ_hash(int base, int line, int at) {
+    int h = (line * 0x9E3779B1) ^ (at * 0x85EBCA6B) ^ (base * 0xC2B2AE35);
+    return ((h >> 16) ^ h) & (OCC_HEADS - 1);
+}
+
+int occ_find(int base, int line, int at) {
+    int r = try occ_heads[try occ_hash(base, line, at)];
+    while (r != 0) {
+        if (try occ_runs[r].line == line && try occ_runs[r].at == at && try occ_runs[r].base == base) { return r; }
+        r = try occ_runs[r].hnext;
+    }
+    return 0;
+}
+
+int occ_run_new(int base, int line, int at) {
+    int r = occ_runs_free;
+    if (r != 0) { occ_runs_free = try occ_runs[r].next; }
+    else {
+        r = try imax(1, len(occ_runs));
+        try resize(occ_runs, r + 1);
+    }
+    int h = try occ_hash(base, line, at);
+    try occ_runs[r].base = base; try occ_runs[r].line = line; try occ_runs[r].at = at; try occ_runs[r].known = 0;
+    try occ_runs[r].hnext = try occ_heads[h];
+    try occ_heads[h] = r;
+    try occ_runs[r].next = try occ_bases[base].runs;
+    try occ_bases[base].runs = r;
+    return r;
+}
+
+void occ_base_drop(int base) {
+    int r = try occ_bases[base].runs;
+    while (r != 0) {
+        int next = try occ_runs[r].next;
+        int h = try occ_hash(base, try occ_runs[r].line, try occ_runs[r].at);
+        int after = try occ_runs[r].hnext;
+        int o = try occ_heads[h];
+        if (o == r) { try occ_heads[h] = after; }
+        else {
+            while (try occ_runs[o].hnext != r) { o = try occ_runs[o].hnext; }
+            try occ_runs[o].hnext = after;
+        }
+        try occ_runs[r].next = occ_runs_free;
+        occ_runs_free = r;
+        r = next;
+    }
+    occ_cells -= try occ_bases[base].cells;
+    try occ_bases[base].runs = 0; try occ_bases[base].cells = 0;
+    try occ_bases[base].next = occ_bases_free;
+    occ_bases_free = base;
+}
+
+void image_occlusion_begin() {
+    int b = occ_first;
+    while (b != 0) { try occ_bases[b].seen = false; b = try occ_bases[b].next; }
+}
+
+// What this frame did not show is forgotten.
+void image_occlusion_end() {
+    int before = 0; int b = occ_first;
+    while (b != 0) {
+        int next = try occ_bases[b].next;
+        if (try occ_bases[b].seen) { before = b; }
+        else {
+            if (before == 0) { occ_first = next; } else { try occ_bases[before].next = next; }
+            try occ_base_drop(b);
+        }
+        b = next;
+    }
+}
+
+void image_occlusion_clear() {
+    try image_occlusion_begin();
+    try image_occlusion_end();
+}
+
+bool occ_same_clip(ImageOcclusionClip a, ImageOcclusionClip b) {
+    return a.on == b.on && (!a.on || (a.top == b.top && a.end == b.end && a.left == b.left && a.right == b.right));
+}
+
+bool occ_same_placement(int b, GraphicsPlacementView p) {
+    OccBase o = try occ_bases[b];
+    return o.image_id == p.image_id && (p.image_id != 0 || o.serial == p.serial) && o.placement_id == p.placement_id &&
+        o.anchor == p.anchor && o.alt == p.alt && o.column == p.column && o.columns == p.columns && o.rows == p.rows &&
+        o.source_x == p.source_x && o.source_y == p.source_y && o.source_width == p.source_width && o.source_height == p.source_height &&
+        o.pixel_x == p.pixel_x && o.pixel_y == p.pixel_y && o.natural_size == p.natural_size;
+}
+
+int occ_previous;                           // what occ_base() found under another clip
+
+// What the placement remembers under this clip. A new one leaves in
+// occ_previous what it remembered under another, if any: the clip changed.
+int occ_base(GraphicsPlacementView p, ImageOcclusionClip clip) {
+    occ_previous = 0;
+    int b = occ_first;
+    while (b != 0) {
+        if (try occ_same_placement(b, p)) {
+            if (try occ_same_clip(try occ_bases[b].clip, clip)) { try occ_bases[b].seen = true; return b; }
+            occ_previous = b;
+        }
+        b = try occ_bases[b].next;
+    }
+    b = occ_bases_free;
+    if (b != 0) { occ_bases_free = try occ_bases[b].next; }
+    else {
+        b = try imax(1, len(occ_bases));
+        try resize(occ_bases, b + 1);
+    }
+    OccBase o;
+    o.next = occ_first; o.seen = true;
+    o.serial = p.serial; o.image_id = p.image_id; o.placement_id = p.placement_id; o.anchor = p.anchor; o.alt = p.alt;
+    o.column = p.column; o.columns = p.columns; o.rows = p.rows;
+    o.source_x = p.source_x; o.source_y = p.source_y; o.source_width = p.source_width; o.source_height = p.source_height;
+    o.pixel_x = p.pixel_x; o.pixel_y = p.pixel_y; o.natural_size = p.natural_size;
+    o.clip = clip;
+    try occ_bases[b] = o;
+    occ_first = b;
+    return b;
+}
+
+// Give the image's changed cells to xoccludecell().
+// draw false: the image is selected and drawn whole. What it remembers is kept
+// but nothing is added, since a program may mark the cells under a selected
+// image, and those marks would count as what belongs there.
+void image_occlusion_draw_clipped(GraphicsPlacementView p, int columns, int rows, bool draw, ImageOcclusionClip clip) {
+    if (p.z < 0) { return; }
+    int base = try occ_base(p, clip);
+    int previous = occ_previous;
+    if (!draw) { return; }
+    int firstx = try imax(0, p.column); int lastx = try imin(columns, p.column + p.columns);
+    int firsty = try imax(0, p.row); int lasty = try imin(rows, p.row + p.rows);
+    if (clip.on) {
+        firstx = try imax(firstx, clip.left); lastx = try imin(lastx, clip.right);
+        firsty = try imax(firsty, clip.top); lasty = try imin(lasty, clip.end);
+    }
+    for (int y = firsty; y < lasty; y++) {
+        int line = try tlineviewline(y);
+        if (line == NOLINE) { continue; }
+        int x = firstx;
+        while (x < lastx) {
+            int at = try x / OCC_RUN;
+            int end = try imin(lastx, (at + 1) * OCC_RUN);
+            int r = try occ_find(base, line, at);
+            if (r == 0) {
+                if (occ_cells >= OCC_CELLS_MAX) { x = end; continue; }
+                r = try occ_run_new(base, line, at);
+            }
+            int known = try occ_runs[r].known;
+            while (x < end) {
+                Glyph now = try glyphs[line].g[x];
+                int i = x & (OCC_RUN - 1);
+                if ((known & (1 << i)) == 0) {
+                    if (occ_cells >= OCC_CELLS_MAX) { x++; continue; }
+                    // a cell the other clip reached too stays as it was remembered there; a new one is taken as it is
+                    Glyph g = now;
+                    if (previous != 0) {
+                        int o = try occ_find(previous, line, at);
+                        if (o != 0 && (try occ_runs[o].known & (1 << i)) != 0) { g = try occ_runs[o].g[i]; }
+                    }
+                    try occ_runs[r].g[i] = g;
+                    known |= 1 << i;
+                    try occ_runs[r].known = known;
+                    try occ_bases[base].cells += 1;
+                    occ_cells++;
+                }
+                Glyph was = try occ_runs[r].g[i];
+                if (was.u != now.u || was.mode != now.mode || was.fg != now.fg || was.bg != now.bg) {
+                    if ((now.mode & ATTR_WDUMMY) != 0 && x > 0) { try xoccludecell(try glyphs[line].g[x - 1], x - 1, y); }
+                    else { try xoccludecell(now, x, y); }
+                }
+                x++;
+            }
+        }
+    }
+}
