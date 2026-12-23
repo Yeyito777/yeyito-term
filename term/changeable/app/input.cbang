@@ -377,27 +377,12 @@ void in_typed(int u, int mods) {
 
 // ---- the mouse ----
 
-// The cell under a point of the window. Cells are stretched to fill the window
-// and rows sit where a smooth scroll draws them right now.
-int evcol(int px) {
-    double scale = !app_mac && win.tw > 0 ? (double)(win.w - 2 * borderpx) / win.tw : 1.0d;
-    int x = (int)((double)(px - borderpx) / scale);
-    return try (try iclamp(x, 0, win.tw - 1) / try imax(1, win.cw));
-}
-
-int evrow(int py) {
-    double scale = !app_mac && win.th > 0 ? (double)(win.h - 2 * borderpx) / win.th : 1.0d;
-    double shift = try smoothscroll_view_shift() * win.ch * scale;
-    int y = py - borderpx - (int)floor(shift + 0.5d);
-    return try (try iclamp((int)((double)y / scale), 0, win.th - 1) / try imax(1, win.ch));
-}
-
 bool appgetsmouse(int state) { return (win.mode & MODE_MOUSE) != 0 && (state & try nativemousemod()) == 0; }
 
 // Tell the program about the mouse. kind: 0 a button pressed, 1 let go, 2 motion.
 void mousereport(int kind, int button, int state, int px, int py) {
-    int x = try evcol(px);
-    int y = try evrow(py);
+    int x = try xcolat(px);
+    int y = try xrowat(py);
     int code = 0;
     if (kind == 2) {
         if (x == in_ox && y == in_oy) { return; }
@@ -456,9 +441,9 @@ void modifierchange(int state, bool tell) {
     int n = try sputs(s, 1, "[?7778;");
     n = try sputi(s, n, mods);
     n = try sputs(s, n, ";");
-    n = try sputi(s, n, try evcol(in_x) + 1);
+    n = try sputi(s, n, try xcolat(in_x) + 1);
     n = try sputs(s, n, ";");
-    n = try sputi(s, n, try evrow(in_y) + 1);
+    n = try sputi(s, n, try xrowat(in_y) + 1);
     n = try sputs(s, n, "~");
     try ttywrite(s, n, 0);
 }
@@ -466,7 +451,7 @@ void modifierchange(int state, bool tell) {
 // Select from where the button went down to the pointer; done: it was let go.
 void mousesel(int state, int px, int py, int done) {
     int type = try key_match(Mod1Mask, state & ~try nativemousemod()) ? SEL_RECTANGULAR : SEL_REGULAR;
-    try selextend(try evcol(px), try evrow(py), type, done);
+    try selextend(try xcolat(px), try xrowat(py), type, done);
     if (done != 0) { try takeselection(); }
 }
 
@@ -519,7 +504,7 @@ void bpress(int button, int state, int px, int py) {
     else if (now - in_click1 <= DOUBLECLICK_MS) { snap = SNAP_WORD; }
     in_click2 = in_click1;
     in_click1 = now;
-    try selstart(try evcol(px), try evrow(py), snap);
+    try selstart(try xcolat(px), try xrowat(py), snap);
 }
 
 void brelease(int button, int state, int px, int py) {

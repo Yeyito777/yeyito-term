@@ -4,7 +4,7 @@ const int TICK_NOTHING = -1;
 
 bool app_mac;                       // what macos/backend.m does, not x.c
 bool app_noalt;                     // -a: no other screen
-int app_w; int app_h;               // the window's size cresize() last had
+int app_w; int app_h; float app_scale;      // the window's size as cresize() last had it
 bool app_drawing;                   // something may have changed and is not drawn yet,
 double app_trigger;                 // since then,
 double app_due;                     // and may wait for more until then
@@ -186,7 +186,6 @@ void app_init() {
     try args_parse();
     win.cursor = CURSOR_SHAPE;
     win.mode = MODE_NUMLOCK | MODE_VISIBLE | MODE_ONSCREEN;
-    borderpx = (int)(BORDER_POINTS * fmax(1.0d, window_scale()));
     if (opt_cmd >= 0) {
         if (!app_mac) { try persist_set_ephemeral(1); }
         try save_command();
@@ -213,6 +212,7 @@ void app_init() {
     try smoothscroll_configure(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
     app_w = window_width();
     app_h = window_height();
+    app_scale = window_scale();
     try cresize(app_w, app_h);
     try resettitle();
     mouse_shape(SHAPE_TEXT);
@@ -252,14 +252,12 @@ void app_tick() {
     int w = window_width();
     int h = window_height();
     bool news = false;
-    if (w != app_w || h != app_h) {
+    if (w != app_w || h != app_h || window_scale() != app_scale) {
         app_w = w;
         app_h = h;
+        app_scale = window_scale();
         if (w > 0 && h > 0) {
             try cresize(w, h);
-            try sshind_resize();
-            try notif_resize();
-            try cmdline_resize();
             news = true;
         }
     }
@@ -312,7 +310,7 @@ void app_tick() {
         try xsetmode(0, MODE_SYNC);
     }
 
-    bool show = app_drawing || video || gliding;
+    bool show = app_drawing || video || gliding || try xneedframe();
     app_sleep = TICK_NOTHING;
     if (try tattrset(ATTR_BLINK) != 0) {
         double left = BLINK_TIMEOUT - (now - app_lastblink);
@@ -333,9 +331,7 @@ void app_tick() {
     if (videowait >= 0.0d) { try sleep_atmost(videowait); }
 
     if (show) {
-        if (gpu_busy()) { app_drawing = true; return; }     // the next tick is at the display's next refresh
         try draw();
-        gpu_show();
         app_drawing = false;
         app_trigger = now;
     }
@@ -357,6 +353,7 @@ void app_tick() {
         try sleep_atmost(glide);
     }
     if (videowait >= 0.0d && videowait < 1.0d) { return; }
+    if (try xneedframe()) { try sleep_atmost(1.0d); }
     if (more) { app_sleep = 0; }
     tick_wait(app_sleep);
 }
