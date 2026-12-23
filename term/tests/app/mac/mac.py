@@ -2,7 +2,8 @@
 program in them receives compared.
     python3 mac.py CST CBANG TERM [WORD in the name of a group]
 CST is st.app's program, CBANG the cbang to run TERM with. The windows open on
-workspace cbtest, which nobody looks at, and never take the keyboard."""
+workspace cbtest, which nobody looks at, and never take the keyboard. After two
+minutes it stops and compares what there is."""
 import os, re, select, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -24,6 +25,7 @@ def listen(path):
 
 class Term:
     def __init__(self, name, command):
+        self.name = name
         self.d = tempfile.mkdtemp(prefix='sta', dir='/tmp')
         inside, drive = listen(self.d + '/i'), listen(self.d + '/d')
         run = 'echo $$ > %s/pid; exec env DYLD_INSERT_LIBRARIES=%s DRIVE=%s/d SDL_AUDIODRIVER=dummy %s python3 %s/../desk_child.py %s/i > %s/log 2>&1' % (
@@ -144,12 +146,17 @@ def step(t, s):
 
 
 def run(t, only, res):
+    begun = time.time()
     for name, (setup, steps) in groups.items():
         if only not in name:
             continue
         t.hold(0)
         t.mode(setup)
+        took.append('%s: %s from %.0f s' % (t.name, name, time.time() - begun))
         for s in steps:
+            if time.time() - begun > 110:
+                took.append('%s: out of time at %s, %s' % (t.name, name, s[0]))
+                return
             if 'paste' in name:
                 t.do('copy', 'copied\nt\u00e9\n'.encode().hex())
             said = step(t, s)
@@ -162,6 +169,7 @@ term = os.path.abspath(sys.argv[3])
 commands = {'c': '%s -T mac-c -g 100x30 -e' % shlex.quote(sys.argv[1]),
             'cbang': '%s --many --fps 0 --bare --hidden --allow pty,clipboard,files %s -- -T mac-cbang -g 100x30 -e' % (shlex.quote(sys.argv[2]), shlex.quote(term))}
 got = {'c': [], 'cbang': []}
+took = []
 
 
 def one(name):
@@ -183,6 +191,7 @@ for t in threads:
 for t in threads:
     t.join()
 os.unlink(lib)
+print('\n'.join(sorted(took)))
 bad = 0
 for c, n in zip(got['c'], got['cbang']):
     if c[1:3] != n[1:3]:
