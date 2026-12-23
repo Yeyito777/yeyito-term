@@ -45,13 +45,16 @@ void smoothscroll_frame() { }
 void smoothscroll_drawextra() { }
 int smoothscroll_copy_row(int line) { return NOROW; }
 
-struct GraphicsCommandResult { int handled; int redraw; int move_cursor; int columns; int rows; int response_len; }
+struct GraphicsCommandResult { int handled; int redraw; int move_cursor; int columns; int rows; int response_len; int busy; }
 byte graphics_response[512];
 struct GraphicsTextObject { int column; int row; int columns; int rows; long serial; int text_len; }
 GraphicsTextObject graphics_objects[1024];
 void graphics_apc_abort() { }
 void graphics_apc_begin() { }
 void graphics_apc_data(const byte[] buf, int at, int n) { }
+GraphicsCommandResult graphics_apc_continue(int anchor, int column, int alt, int cell_width, int cell_height, int viewport_rows, bool available) {
+    GraphicsCommandResult r; return r;
+}
 GraphicsCommandResult graphics_apc_end(int anchor, int column, int alt, int cell_width, int cell_height, int viewport_rows, bool available) {
     GraphicsCommandResult r; return r;
 }
