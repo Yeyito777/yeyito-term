@@ -20,6 +20,7 @@ struct FontFace {
     int max_advance;
     int underline; int underline_thick;
     bool fixed;                     // every glyph is as wide, says the font
+    bool slanted;
     int strike; int strike_thick;
     int typo_ascent; int typo_descent;
     int xheight; int capheight;
@@ -123,8 +124,10 @@ FontFace font_face_read(int file, int index) {
     a.typo_ascent = a.hhea_ascent; a.typo_descent = a.hhea_descent;
     a.hmtx = try font_table(file, dir, "hmtx");
 
+    a.slanted = (try font_u16(file, head.at + 44) & 2) != 0;
     FontTable os2 = try font_table(file, dir, "OS/2");
     if (os2.size >= 78) {
+        a.slanted = (try font_u16(file, os2.at + 62) & 513) != 0;
         a.strike_thick = try font_s16(file, os2.at + 26);
         a.strike = try font_s16(file, os2.at + 28);
         a.typo_ascent = try font_s16(file, os2.at + 68);
@@ -234,6 +237,24 @@ int font_glyph_of(int face, int rune) {
         default:
     }
     return g < try font_faces[face].glyphs ? g : 0;
+}
+
+// The first character from rune on that the font's map speaks of; past the end
+// of Unicode if there is none.
+int font_rune_from(int face, int rune) {
+    int f = try font_faces[face].file; int at = try font_faces[face].cmap;
+    int format = try font_faces[face].cmap_format;
+    if (format != 4 && format != 12 && format != 13) { return rune; }
+    if (format == 4 && rune >= 0x10000) { return 0x110000; }
+    int all = format == 4 ? try font_u16(f, at + 6) >> 1 : try font_u32(f, at + 12);
+    int lo = 0; int hi = all;
+    while (lo < hi) {
+        int mid = (lo + hi) >> 1;
+        int end = format == 4 ? try font_u16(f, at + 14 + mid * 2) : try font_u32(f, at + 16 + mid * 12 + 4);
+        if (end < rune) { lo = mid + 1; } else { hi = mid; }
+    }
+    if (lo >= all) { return 0x110000; }
+    return try imax(rune, format == 4 ? try font_u16(f, at + 16 + (all + lo) * 2) : try font_u32(f, at + 16 + lo * 12));
 }
 
 // How far the pen goes on after a glyph, in font units, and where it begins.

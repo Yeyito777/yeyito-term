@@ -1,0 +1,1525 @@
+// TEXT. FreeType's automatic hinter: finds a glyph's stems and the lines its
+// letters stand on by itself, and puts them on whole pixels. Xft's look uses
+// it for every font (light: only up and down), the cells' look for fonts that
+// have no programs of their own. Follows afhints.c, aflatin.c and afcjk.c,
+// number for number; autoscripts.cbang has what it knows of each script.
+
+const int AUTO_NO_WAY = 4;          // which way a piece of outline goes: 1 right, -1 left, 2 up, -2 down
+const int AUTO_CONTROL = 1;         // what is known of a point: it is off the curve
+const int AUTO_TOUCH_X = 2;
+const int AUTO_TOUCH_Y = 4;
+const int AUTO_WEAK = 8;            // follows its neighbours
+const int AUTO_IGNORE = 16;         // part of a mark that is left as it is
+int auto_u[16384]; int auto_v[16384];           // places along and across, or the points before and after that count
+int auto_next[16384]; int auto_prev[16384];
+byte auto_flag[16384];
+int auto_in[16384]; int auto_out[16384];        // which way the outline comes and goes
+int auto_low[4096]; int auto_high[4096];        // of each contour
+
+// ---- what is known of the scripts ----
+
+const int AUTO_TOP = 1;             // a line that letters reach up to; else one they stand on
+const int AUTO_SUB_TOP = 2;
+const int AUTO_NEUTRAL = 4;
+const int AUTO_X_HEIGHT = 8;        // the one the size is adjusted to
+const int AUTO_CAPITAL_BOTTOM = 32;
+const int AUTO_SMALL_BOTTOM = 64;
+const int AUTO_ACTIVE = 256;        // thin enough at this size to be used
+
+const int AUTO_UP = 1;              // marks: keep the topmost contour apart from what is below it
+const int AUTO_DOWN = 2;
+const int AUTO_UP2 = 4;             // the second from the top
+const int AUTO_DOWN2 = 8;
+const int AUTO_TILDE_TOP = 16;
+const int AUTO_TILDE_BOTTOM = 32;
+const int AUTO_TILDE_TOP2 = 64;
+const int AUTO_TILDE_BOTTOM2 = 128;
+const int AUTO_NO_CAPITAL_TOP = 256;            // do not pull what is above that line onto it
+const int AUTO_NO_CAPITAL_BOTTOM = 512;
+const int AUTO_NO_SMALL_TOP = 1024;
+const int AUTO_NO_SMALL_BOTTOM = 2048;
+const int AUTO_ANY_HEIGHT = 4096;
+
+const int AUTO_TABLES = 1;
+int auto_read;
+struct AutoScript { bool down; bool cjk; int letters; int letters_n; int lines; int lines_n; }
+struct AutoRange { int script; int first; int last; bool mark; }
+struct AutoLine { int kind; int letters; int letters_n; }
+struct AutoMark { int rune; int todo; }
+AutoScript auto_scripts[*]; AutoRange auto_ranges[*]; AutoLine auto_lines[*]; AutoMark auto_marks[*];
+int auto_letters[*];
+
+int auto_letters_add(const byte[] s, int at, int end) {
+    int n = 0;
+    while (at < end) {
+        Utf8 u = try utf8decode(s, at, end - at);
+        try push(auto_letters, u.u);
+        at += u.len; n++;
+    }
+    return n;
+}
+struct AutoHex { int v; int at; }
+AutoHex auto_hex(const byte[] s, int at) {
+    AutoHex h;
+    while (at < len(s)) {
+        int c = try s[at];
+        if (c >= '0' && c <= '9') { h.v = h.v * 16 + c - '0'; }
+        else if (c >= 'a' && c <= 'f') { h.v = h.v * 16 + c - 'a' + 10; }
+        else { break; }
+        at++;
+    }
+    h.at = at;
+    return h;
+}
+void auto_script_add(const byte[] s) {
+    AutoScript a;
+    a.lines = len(auto_lines);
+    int part = 0; int at = 0;
+    while (at < len(s)) {
+        int end = at;
+        while (end < len(s) && try s[end] != '|') { end++; }
+        if (part == 0) { a.cjk = try sis(s, at, end - at, "hani"); }
+        else if (part == 1) { a.down = try s[at] == '1'; }
+        else if (part == 2) { a.letters = len(auto_letters); a.letters_n = try auto_letters_add(s, at, end); }
+        else if (part < 5) {
+            while (at < end) {
+                AutoRange r;
+                r.script = len(auto_scripts); r.mark = part == 4;
+                AutoHex h = try auto_hex(s, at);
+                r.first = h.v; r.last = h.v;
+                if (h.at < end && try s[h.at] == '-') { h = try auto_hex(s, h.at + 1); r.last = h.v; }
+                try push(auto_ranges, r);
+                at = h.at + 1;
+            }
+        } else {
+            AutoLine l;
+            AutoHex h = try auto_hex(s, at);
+            l.kind = h.v;
+            l.letters = len(auto_letters); l.letters_n = try auto_letters_add(s, h.at + 1, end);
+            try push(auto_lines, l);
+        }
+        at = end + 1; part++;
+    }
+    a.lines_n = len(auto_lines) - a.lines;
+    try push(auto_scripts, a);
+}
+void auto_mark_add(const byte[] s) {
+    int at = 0;
+    while (at < len(s)) {
+        AutoMark m;
+        AutoHex h = try auto_hex(s, at);
+        m.rune = h.v;
+        h = try auto_hex(s, h.at + 1);
+        m.todo = h.v;
+        try push(auto_marks, m);
+        at = h.at + 1;
+    }
+}
+void auto_tables() {
+    if (auto_read == AUTO_TABLES) { return; }
+    auto_read = AUTO_TABLES;
+    try resize(auto_scripts, 0); try resize(auto_ranges, 0); try resize(auto_lines, 0); try resize(auto_marks, 0);
+    try resize(auto_letters, 0); try resize(auto_faces, 0); try resize(auto_glyphs, 0); try resize(auto_todo, 0); try resize(auto_metrics, 0);
+    auto_m.script = -1;
+    try auto_table_scripts();
+    try auto_table_marks();
+}
+
+// ---- what is known of a font ----
+
+// Which script each glyph of a font belongs to: the first that has it. Those
+// of none are treated as Chinese characters, says FreeType.
+struct AutoFace { int face; int version; int glyphs; int todo; int todo_n; }
+struct AutoTodo { int glyph; int todo; }
+AutoFace auto_faces[*];
+byte auto_glyphs[*];                // 1 + the script, 128 more for a mark
+AutoTodo auto_todo[*];
+int auto_face(int face) {
+    int version = try font_faces[face].version;
+    for (int i = 0; i < len(auto_faces); i++) { if (try auto_faces[i].face == face && try auto_faces[i].version == version) { return i; } }
+    AutoFace a;
+    a.face = face; a.version = version;
+    a.glyphs = len(auto_glyphs);
+    try resize(auto_glyphs, a.glyphs + try font_faces[face].glyphs);
+    for (int i = a.glyphs; i < len(auto_glyphs); i++) { try auto_glyphs[i] = 0; }
+    for (int i = 0; i < len(auto_ranges); i++) {
+        AutoRange r = try auto_ranges[i];
+        for (int c = r.first; c <= r.last; c++) {
+            int glyph = try font_glyph_of(face, c);
+            if (glyph == 0) { c = try font_rune_from(face, c + 1) - 1; continue; }
+            int is = try auto_glyphs[a.glyphs + glyph];
+            if (r.mark) { if ((is & 127) == r.script + 1) { try auto_glyphs[a.glyphs + glyph] = (byte)(is | 128); } }
+            else if (is == 0) { try auto_glyphs[a.glyphs + glyph] = (byte)(r.script + 1); }
+        }
+    }
+    a.todo = len(auto_todo);
+    for (int i = 0; i < len(auto_marks); i++) {
+        AutoTodo t;
+        t.glyph = try font_glyph_of(face, try auto_marks[i].rune); t.todo = try auto_marks[i].todo;
+        if (t.glyph != 0) { try push(auto_todo, t); }
+    }
+    a.todo_n = len(auto_todo) - a.todo;
+    try push(auto_faces, a);
+    return len(auto_faces) - 1;
+}
+int auto_todo_of(AutoFace a, int glyph) {
+    for (int i = a.todo + a.todo_n - 1; i >= a.todo; i--) { if (try auto_todo[i].glyph == glyph) { return try auto_todo[i].todo; } }
+    return 0;
+}
+
+// A line letters stand on or reach: where flat ones end and where round ones,
+// in font units, then in 26.6 pixels, then where they are put.
+struct AutoZone { int kind; int flat; int round; int flat_at; int flat_to; int round_at; int round_to; int highest; int lowest; }
+// How a font's letters of one script are built, and that at one size.
+struct AutoMetrics {
+    int face; int version; int script; int size;
+    bool none;                      // nothing was found to go by: not hinted
+    int widths_n[2];                // usual stems, sideways and upwards
+    int widths[32]; int widths_at[32];
+    int standard[2]; int near[2];   // how near two pieces have to be to be one edge
+    int scale[2]; bool thin[2];
+    AutoZone zones[8]; int zones_n;
+}
+AutoMetrics auto_metrics[*];
+AutoMetrics auto_m;                 // the one in use
+bool auto_cjk; bool auto_down;
+bool auto_light;
+
+// A glyph's outline in font units, into ft_x and ft_y.
+void auto_load(int face, int glyph) {
+    ft_np = 0; ft_nc = 0; ft_overlap = false; ft_evenodd = false;
+    if (try font_faces[face].kind == FACE_CFF) { try cff_glyph(face, glyph, 65536, false); return; }
+    if (try font_faces[face].kind != FACE_TRUETYPE) { fail FontError; }
+    glyf_face = face; glyf_scale = 65536; glyf_hint = false;
+    try glyf_add(glyph);
+    if (glyf_pen.x1 != 0) { for (int i = 0; i < ft_np; i++) { try ft_x[i] -= glyf_pen.x1; } }
+}
+
+// Make the metrics of a face's script ready for a size.
+void auto_ready(int face, int script, int size) {
+    int version = try font_faces[face].version;
+    if (auto_m.face != face || auto_m.version != version || auto_m.script != script) {
+        int i = 0;
+        while (i < len(auto_metrics) && !(try auto_metrics[i].face == face && try auto_metrics[i].version == version && try auto_metrics[i].script == script)) { i++; }
+        if (i < len(auto_metrics)) { auto_m = try auto_metrics[i]; }
+        else {
+            AutoMetrics fresh;
+            auto_m = fresh;
+            auto_m.face = face; auto_m.version = version; auto_m.script = -1;
+            auto_cjk = try auto_scripts[script].cjk;
+            auto_down = try auto_scripts[script].down;
+            try auto_widths(face, script);
+            try auto_zones(face, script);
+            auto_m.script = script;
+            try push(auto_metrics, auto_m);
+        }
+    }
+    auto_cjk = try auto_scripts[script].cjk;
+    auto_down = try auto_scripts[script].down;
+    if (auto_m.size != size) { try auto_size(face, size); }
+}
+
+// The usual stems, from a letter like o.
+void auto_widths(int face, int script) {
+    AutoScript s = try auto_scripts[script];
+    int upem = try font_faces[face].upem;
+    int glyph = 0;
+    for (int i = 0; i < s.letters_n && glyph == 0; i++) { glyph = try font_glyph_of(face, try auto_letters[s.letters + i]); }
+    if (glyph != 0) {
+        bool loaded = true;
+        auto_load(face, glyph) catch { loaded = false; }
+        if (loaded && ft_np > 0) {
+            try auto_begin(65536, 65536, upem);
+            for (int dim = 0; dim < 2; dim++) {
+                try auto_segments(dim, upem);
+                try auto_link(dim, 0, upem);
+                int n = 0;
+                for (int i = 0; i < auto_segs_n; i++) {
+                    int other = try auto_segs[i].link;
+                    if (other > i && try auto_segs[other].link == i && n < 16) { try auto_m.widths[dim * 16 + n] = abs(try auto_segs[i].pos - try auto_segs[other].pos); n++; }
+                }
+                try auto_m.widths_n[dim] = auto_average(dim * 16, n, upem / 100);
+            }
+        }
+    }
+    for (int dim = 0; dim < 2; dim++) {
+        int standard = try auto_m.widths_n[dim] > 0 ? try auto_m.widths[dim * 16] : 50 * upem / 2048;
+        try auto_m.standard[dim] = standard;
+        try auto_m.near[dim] = standard / 5;
+    }
+}
+// Sort the widths at and make those that are nearly the same one. What it
+// divides by is FreeType's slip.
+int auto_average(int at, int n, int nearly) {
+    if (n == 1) { return n; }
+    for (int i = 1; i < n; i++) {
+        for (int j = i; j > 0 && try auto_m.widths[at + j] < try auto_m.widths[at + j - 1]; j--) {
+            int t = try auto_m.widths[at + j]; try auto_m.widths[at + j] = try auto_m.widths[at + j - 1]; try auto_m.widths[at + j - 1] = t;
+        }
+    }
+    int from = 0; int v = try auto_m.widths[at];
+    for (int i = 1; i < n; i++) {
+        if (try auto_m.widths[at + i] - v > nearly || i == n - 1) {
+            if (try auto_m.widths[at + i] - v <= nearly && i == n - 1) { i++; }
+            int sum = 0;
+            for (int j = from; j < i; j++) { sum += try auto_m.widths[at + j]; try auto_m.widths[at + j] = 0; }
+            try auto_m.widths[at + from] = try (sum / i);
+            if (i < n - 1) { from = i + 1; v = try auto_m.widths[at + from]; }
+        }
+    }
+    int k = 1;
+    for (int i = 1; i < n; i++) { if (try auto_m.widths[at + i] != 0) { try auto_m.widths[at + k] = try auto_m.widths[at + i]; k++; } }
+    return k;
+}
+
+int auto_flats[64]; int auto_rounds[64];
+void auto_sort(int[] a, int n) {
+    for (int i = 1; i < n; i++) { for (int j = i; j > 0 && try a[j] < try a[j - 1]; j--) { int t = try a[j]; try a[j] = try a[j - 1]; try a[j - 1] = t; } }
+}
+
+// The lines that letters stand on and reach.
+struct AutoEnd { bool any; int y; bool round; }
+void auto_zones(int face, int script) {
+    AutoScript s = try auto_scripts[script];
+    int upem = try font_faces[face].upem;
+    for (int l = 0; l < s.lines_n; l++) {
+        AutoLine line = try auto_lines[s.lines + l];
+        AutoZone z;
+        z.kind = line.kind;
+        bool up = (z.kind & (AUTO_TOP | AUTO_SUB_TOP)) != 0;
+        int flats = 0; int rounds = 0;
+        bool second = false;                    // past the / of Chinese ones: the outer characters, then the inner
+        int i = line.letters; int end = i + line.letters_n;
+        while (i < end) {
+            // Letters that belong together stand together; their furthest counts.
+            AutoEnd best;
+            while (i < end && try auto_letters[i] != ' ') {
+                int rune = try auto_letters[i];
+                i++;
+                if (rune == '/') { second = true; continue; }
+                int glyph = try font_glyph_of(face, rune);
+                if (glyph == 0) { continue; }
+                bool loaded = true;
+                auto_load(face, glyph) catch { loaded = false; }
+                if (!loaded || ft_np <= 2) { continue; }
+                AutoEnd e = try auto_extreme(up, upem / 14);
+                if (!e.any) { continue; }
+                z.highest = try imax(z.highest, auto_highest); z.lowest = try imin(z.lowest, auto_lowest);
+                if (auto_cjk) { e.round = second; }
+                else if (e.round && (z.kind & AUTO_NEUTRAL) != 0) { continue; }
+                if (!best.any || ((z.kind & AUTO_TOP) != 0 ? e.y > best.y : e.y < best.y)) { best = e; }
+            }
+            i++;
+            if (!best.any) { continue; }
+            if (best.round) { try auto_rounds[rounds] = best.y; rounds++; } else { try auto_flats[flats] = best.y; flats++; }
+        }
+        if (flats == 0 && rounds == 0) { continue; }
+        try auto_sort(auto_flats, flats); try auto_sort(auto_rounds, rounds);
+        z.flat = flats > 0 ? try auto_flats[flats / 2] : try auto_rounds[rounds / 2];
+        z.round = rounds > 0 ? try auto_rounds[rounds / 2] : z.flat;
+        // Round ones go past the line. With Chinese it is the inner ones that fall short of it.
+        if (z.round != z.flat) {
+            bool past = auto_cjk ? z.round < z.flat : z.round > z.flat;
+            if (up != past) { z.flat = (z.round + z.flat) / 2; z.round = z.flat; }
+        }
+        try auto_m.zones[auto_m.zones_n] = z; auto_m.zones_n++;
+    }
+    if (auto_cjk) { return; }
+    if (auto_m.zones_n == 0) { auto_m.none = true; return; }
+    // Two of them must not overlap.
+    int order[8];
+    for (int i = 0; i < auto_m.zones_n; i++) { try order[i] = i; }
+    for (int i = 1; i < auto_m.zones_n; i++) {
+        for (int j = i; j > 0; j--) {
+            AutoZone a = try auto_m.zones[try order[j - 1]]; AutoZone b = try auto_m.zones[try order[j]];
+            if (try auto_inner(b) >= try auto_inner(a)) { break; }
+            int t = try order[j]; try order[j] = try order[j - 1]; try order[j - 1] = t;
+        }
+    }
+    for (int i = 0; i < auto_m.zones_n - 1; i++) {
+        int k = try order[i];
+        AutoZone a = try auto_m.zones[k]; AutoZone b = try auto_m.zones[try order[i + 1]];
+        bool a_up = (a.kind & (AUTO_TOP | AUTO_SUB_TOP)) != 0; bool b_up = (b.kind & (AUTO_TOP | AUTO_SUB_TOP)) != 0;
+        int top = b_up ? b.round : b.flat;
+        if ((a_up ? a.round : a.flat) > top) { if (a_up) { try auto_m.zones[k].round = top; } else { try auto_m.zones[k].flat = top; } }
+    }
+}
+int auto_inner(AutoZone z) { return (z.kind & (AUTO_TOP | AUTO_SUB_TOP)) != 0 ? z.flat : z.round; }
+
+// The highest or lowest place of the loaded outline, and whether it is round there.
+int auto_highest; int auto_lowest;
+AutoEnd auto_extreme(bool up, int flat) {
+    AutoEnd e;
+    int best = -1; int best_first = -1; int best_last = -1;
+    auto_highest = 0; auto_lowest = 0;
+    int last = -1;
+    for (int c = 0; c < ft_nc; c++) {
+        int first = last + 1;
+        last = try ft_contour[c];
+        if (last <= first) { continue; }
+        for (int p = first; p <= last; p++) {
+            int y = try ft_y[p];
+            if (best < 0 || (up ? y > e.y : y < e.y)) {
+                best = p; e.y = y;
+                if (up) { auto_highest = try imax(auto_highest, y); } else { auto_lowest = try imin(auto_lowest, y); }
+            } else if (up) { auto_lowest = try imin(auto_lowest, y); } else { auto_highest = try imax(auto_highest, y); }
+        }
+        if (best > best_last) { best_first = first; best_last = last; }
+    }
+    if (best < 0) { return e; }
+    e.any = true;
+    if (auto_cjk) { return e; }
+    // The points about it that are as high.
+    int from = best; int to = best;
+    int on_from = try ft_tag[best] == FT_ON ? best : -1; int on_to = on_from;
+    int x = try ft_x[best];
+    int at = best;
+    while (true) {
+        at = at > best_first ? at - 1 : best_last;
+        int d = abs(try ft_y[at] - e.y);
+        if (d > 5 && abs(try ft_x[at] - x) <= 20 * d) { break; }
+        from = at;
+        if (try ft_tag[at] == FT_ON) { on_from = at; if (on_to < 0) { on_to = at; } }
+        if (at == best) { break; }
+    }
+    at = best;
+    while (true) {
+        at = at < best_last ? at + 1 : best_first;
+        int d = abs(try ft_y[at] - e.y);
+        if (d > 5 && abs(try ft_x[at] - x) <= 20 * d) { break; }
+        to = at;
+        if (try ft_tag[at] == FT_ON) { on_to = at; if (on_from < 0) { on_from = at; } }
+        if (at == best) { break; }
+    }
+    if (on_from >= 0 && on_to >= 0 && abs(try ft_x[on_to] - try ft_x[on_from]) > flat) { return e; }
+    e.round = try ft_tag[from] != FT_ON || try ft_tag[to] != FT_ON;
+    return e;
+}
+
+// All that at a size.
+void auto_size(int face, int size) {
+    int upem = try font_faces[face].upem;
+    auto_m.size = size;
+    int scale = try ft_divfix(size, upem);
+    auto_m.scale[0] = scale;
+    if (!auto_cjk) {
+        // Small letters are made a whole number of pixels high.
+        for (int i = 0; i < auto_m.zones_n; i++) {
+            if ((try auto_m.zones[i].kind & AUTO_X_HEIGHT) == 0) { continue; }
+            int is = try ft_mulfix(try auto_m.zones[i].round, scale);
+            int to = (is + 40) & -64;
+            if (is != to) {
+                int other = try ft_muldiv(scale, to, is);
+                int tall = upem;
+                for (int j = 0; j < auto_m.zones_n; j++) { tall = try imax(tall, try imax(try auto_m.zones[j].highest, -try auto_m.zones[j].lowest)); }
+                if (abs(try ft_mulfix(tall, other - scale)) < 128) { scale = other; }
+            }
+            break;
+        }
+    }
+    auto_m.scale[1] = scale;
+    for (int dim = 0; dim < 2; dim++) {
+        // With Chinese characters the widths stay 0, a slip of FreeType's.
+        for (int i = 0; i < 16; i++) { try auto_m.widths_at[dim * 16 + i] = auto_cjk || i >= try auto_m.widths_n[dim] ? 0 : try ft_mulfix(try auto_m.widths[dim * 16 + i], try auto_m.scale[dim]); }
+        try auto_m.thin[dim] = try ft_mulfix(try auto_m.standard[dim], try auto_m.scale[dim]) < 40;
+    }
+    for (int i = 0; i < auto_m.zones_n; i++) {
+        AutoZone z = try auto_m.zones[i];
+        z.kind &= ~AUTO_ACTIVE;
+        z.flat_at = try ft_mulfix(z.flat, scale); z.round_at = try ft_mulfix(z.round, scale);
+        z.flat_to = z.flat_at; z.round_to = z.round_at;
+        int d = try ft_mulfix(z.flat - z.round, scale);
+        if (d <= 48 && d >= -48) {
+            z.kind |= AUTO_ACTIVE;
+            z.flat_to = try ft_round(z.flat_at);
+            int gap = 0;
+            if (auto_cjk) {
+                d = try ft_divfix(z.flat_to, scale) - z.round;
+                gap = try ft_mulfix(abs(d), scale);
+                gap = gap < 32 ? 0 : try ft_round(gap);
+            } else { gap = abs(d) < 32 ? 0 : abs(d) < 48 ? 32 : 64; }
+            z.round_to = z.flat_to - (d < 0 ? -gap : gap);
+        }
+        try auto_m.zones[i] = z;
+    }
+    if (auto_cjk) { return; }
+    for (int i = 0; i < auto_m.zones_n; i++) {
+        AutoZone z = try auto_m.zones[i];
+        if ((z.kind & AUTO_SUB_TOP) == 0 || (z.kind & AUTO_ACTIVE) == 0) { continue; }
+        for (int j = 0; j < auto_m.zones_n; j++) {
+            AutoZone b = try auto_m.zones[j];
+            if ((b.kind & AUTO_SUB_TOP) != 0 || (b.kind & AUTO_ACTIVE) == 0) { continue; }
+            if (b.flat_to <= z.round_to && b.round_to >= z.flat_to) { try auto_m.zones[i].kind &= ~AUTO_ACTIVE; break; }
+        }
+    }
+}
+
+// ---- the outline ----
+
+int auto_way(int dx, int dy) {
+    int way = 0; int along = 0; int across = 0;
+    if (dy >= dx) {
+        if (dy >= -dx) { way = 2; along = dy; across = dx; } else { way = -1; along = -dx; across = dy; }
+    } else if (dy >= -dx) { way = 1; along = dx; across = dy; }
+    else { way = -2; along = -dy; across = dx; }
+    return along <= 14 * abs(across) ? AUTO_NO_WAY : way;
+}
+int auto_length(int x, int y) { x = abs(x); y = abs(y); return x > y ? x + (3 * y >> 3) : y + (3 * x >> 3); }
+
+int auto_major[2];                  // which way the edges go that have ink to the right of or above them
+
+// Take the outline in font units from ft_x and ft_y: into ft_ux, with ft_ox and
+// ft_x its places in pixels; and find which way each piece goes.
+void auto_begin(int xscale, int yscale, int upem) {
+    long area = 0L;
+    int x0 = 32767; int x1 = -32768; int y0 = 32767; int y1 = -32768;
+    int from = 0;
+    for (int c = 0; c < ft_nc; c++) {
+        int last = try ft_contour[c];
+        int before = last;
+        for (int p = from; p <= last; p++) {
+            int x = try ft_x[p]; int y = try ft_y[p];
+            try ft_ux[p] = x; try ft_uy[p] = y;
+            area += (long)(y - (p == from ? try ft_y[last] : try ft_uy[before])) * (long)(x + (p == from ? try ft_x[last] : try ft_ux[before]));
+            x0 = try imin(x0, x); x1 = try imax(x1, x); y0 = try imin(y0, y); y1 = try imax(y1, y);
+            try auto_prev[p] = before; try auto_next[before] = p;
+            before = p;
+        }
+        from = last + 1;
+    }
+    bool turned = area > 0L && x0 != x1 && y0 != y1;
+    auto_major[0] = turned ? -2 : 2;
+    auto_major[1] = turned ? 1 : -1;
+    for (int p = 0; p < ft_np; p++) {
+        try ft_x[p] = try ft_mulfix(try ft_ux[p], xscale); try ft_y[p] = try ft_mulfix(try ft_uy[p], yscale);
+        try ft_ox[p] = try ft_x[p]; try ft_oy[p] = try ft_y[p];
+        try auto_flag[p] = try ft_tag[p] == FT_ON ? (byte)0 : (byte)AUTO_CONTROL;
+        try auto_in[p] = AUTO_NO_WAY; try auto_out[p] = AUTO_NO_WAY;
+        try auto_u[p] = p; try auto_v[p] = p;
+    }
+    int near = 20 * upem / 2048;
+    from = 0;
+    for (int c = 0; c < ft_nc; c++) {
+        int start = from;
+        from = try ft_contour[c] + 1;
+        // Begin at a point that is not right behind another.
+        int first = start; int p = first; int q = try auto_prev[first];
+        while (q != first) {
+            if (abs(try ft_ux[p] - try ft_ux[q]) + abs(try ft_uy[p] - try ft_uy[q]) >= 2 * near - 1) { break; }
+            p = q; q = try auto_prev[q];
+        }
+        first = p;
+        // auto_u and auto_v: the next and the last point that counts.
+        int at = first; int next = first;
+        int dx = 0; int dy = 0;
+        try auto_u[at] = first; try auto_v[first] = at;
+        while (true) {
+            p = next;
+            next = try auto_next[p];
+            dx += try ft_ux[next] - try ft_ux[p]; dy += try ft_uy[next] - try ft_uy[p];
+            if (abs(dx) + abs(dy) < near) { try auto_flag[next] |= AUTO_WEAK; if (next == first) { break; } continue; }
+            try auto_u[at] = next; try auto_v[next] = at;
+            int way = try auto_way(dx, dy);
+            try auto_out[at] = way;
+            at = try auto_next[at];
+            while (at != next) { try auto_in[at] = way; try auto_out[at] = way; at = try auto_next[at]; }
+            try auto_in[next] = way;
+            try auto_u[at] = first; try auto_v[first] = at;
+            dx = 0; dy = 0;
+            if (next == first) { break; }
+        }
+    }
+    // Points between two pieces that go into the same quarter do not count.
+    for (int p = 0; p < ft_np; p++) {
+        if ((try auto_flag[p] & AUTO_WEAK) != 0 || try auto_in[p] != AUTO_NO_WAY || try auto_out[p] != AUTO_NO_WAY) { continue; }
+        int next = try auto_u[p]; int prev = try auto_v[p];
+        if (((try ft_ux[p] - try ft_ux[prev]) ^ (try ft_ux[next] - try ft_ux[p])) >= 0 && ((try ft_uy[p] - try ft_uy[prev]) ^ (try ft_uy[next] - try ft_uy[p])) >= 0) {
+            try auto_flag[p] |= AUTO_WEAK;
+            try auto_u[prev] = next; try auto_v[next] = prev;
+        }
+    }
+    for (int p = 0; p < ft_np; p++) {
+        int flag = try auto_flag[p];
+        if ((flag & AUTO_WEAK) != 0) { continue; }
+        int in_way = try auto_in[p]; int out_way = try auto_out[p];
+        bool weak = false;
+        if ((flag & AUTO_CONTROL) != 0) { weak = true; }
+        else if (in_way == out_way) {
+            weak = out_way != AUTO_NO_WAY;
+            if (!weak) {
+                int next = try auto_u[p]; int prev = try auto_v[p];
+                int ix = try ft_ux[p] - try ft_ux[prev]; int iy = try ft_uy[p] - try ft_uy[prev];
+                int ox = try ft_ux[next] - try ft_ux[p]; int oy = try ft_uy[next] - try ft_uy[p];
+                int straight = try auto_length(ix + ox, iy + oy);
+                if (try auto_length(ix, iy) + try auto_length(ox, oy) - straight < straight >> 4) {
+                    weak = true;
+                    try auto_u[prev] = next; try auto_v[next] = prev;
+                }
+            }
+        } else if (in_way == -out_way) { weak = true; }
+        if (weak) { try auto_flag[p] |= AUTO_WEAK; }
+    }
+}
+
+// ---- segments: pieces of outline that go straight along ----
+
+const int AUTO_ROUND = 1;           // of a segment or an edge
+const int AUTO_SERIF = 2;
+const int AUTO_DONE = 4;
+const int AUTO_ON_NEUTRAL = 8;
+const int AUTO_NO_ZONE = 16;
+struct AutoSegment {
+    int flags; int way;
+    int pos; int half;              // across: the middle, and how far the points stray from it
+    int from; int to;               // along
+    int height;                     // how long it is taken to be
+    int edge; int same;             // the edge it is part of, and the next segment of that
+    int link; int serif;            // the one it makes a stem with; the one it is a serif of
+    int score; int overlap;
+    int first; int last;            // points
+}
+AutoSegment auto_segs[1024]; int auto_segs_n;
+
+// How far the points of a segment go.
+struct AutoSpan { int low; int high; int from; int to; int from_flag; int to_flag; int on_from; int on_to; }
+AutoSpan auto_span_none() {
+    AutoSpan s;
+    s.low = 32000; s.high = -32000; s.from = 32000; s.to = -32000; s.on_from = 32000; s.on_to = -32000;
+    return s;
+}
+AutoSpan auto_span_join(AutoSpan a, AutoSpan b) {
+    if (b.low < a.low) { a.low = b.low; }
+    if (b.high > a.high) { a.high = b.high; }
+    if (b.from < a.from) { a.from = b.from; a.from_flag = b.from_flag; }
+    if (b.to > a.to) { a.to = b.to; a.to_flag = b.to_flag; }
+    if (b.on_from < a.on_from) { a.on_from = b.on_from; }
+    if (b.on_to > a.on_to) { a.on_to = b.on_to; }
+    return a;
+}
+// Set segment i from s.
+void auto_span_set(int i, AutoSpan s, int last, int flat, bool unround) {
+    try auto_segs[i].last = last;
+    try auto_segs[i].pos = (s.low + s.high) >> 1; try auto_segs[i].half = (s.high - s.low) >> 1;
+    if (((s.from_flag | s.to_flag) & AUTO_CONTROL) != 0 && s.on_to - s.on_from < flat) { try auto_segs[i].flags |= AUTO_ROUND; }
+    else if (unround) { try auto_segs[i].flags &= ~AUTO_ROUND; }
+    try auto_segs[i].from = s.from; try auto_segs[i].to = s.to; try auto_segs[i].height = s.to - s.from;
+}
+
+void auto_segments(int dim, int upem) {
+    int flat = upem / 14;
+    int major = abs(try auto_major[dim]);
+    int way = major;
+    auto_segs_n = 0;
+    for (int p = 0; p < ft_np; p++) {
+        try auto_u[p] = dim == 0 ? try ft_ux[p] : try ft_uy[p];
+        try auto_v[p] = dim == 0 ? try ft_uy[p] : try ft_ux[p];
+    }
+    int start = 0;
+    for (int c = 0; c < ft_nc; c++) {
+        int p = start;
+        start = try ft_contour[c] + 1;
+        int last = try auto_prev[p];
+        if ((try auto_flag[p] & AUTO_IGNORE) == 0 && abs(try auto_out[last]) == major && abs(try auto_out[p]) == major) {
+            // In the middle of a segment: go back to where it begins.
+            last = p;
+            while (true) {
+                p = try auto_prev[p];
+                if (abs(try auto_out[p]) != major) { p = try auto_next[p]; break; }
+                if (p == last) { break; }
+            }
+        }
+        last = p;
+        bool passed = false; bool on = false;
+        int seg = -1; int before = -1;
+        AutoSpan s = try auto_span_none(); AutoSpan was = s;
+        while (true) {
+            int flag = try auto_flag[p];
+            if (on) {
+                AutoSpan here = try auto_span_none();
+                here.low = try auto_u[p]; here.high = here.low;
+                here.from = try auto_v[p]; here.to = here.from; here.from_flag = flag; here.to_flag = flag;
+                if ((flag & AUTO_CONTROL) == 0) { here.on_from = here.from; here.on_to = here.from; }
+                s = try auto_span_join(s, here);
+                if ((flag & AUTO_IGNORE) != 0 || try auto_out[p] != way || p == last) {
+                    if ((flag & AUTO_IGNORE) != 0 || before < 0 || try auto_segs[seg].first != try auto_segs[before].last) {
+                        try auto_span_set(seg, s, p, flat, false);
+                        before = seg; was = s;
+                    } else {
+                        // It goes on from the last one without a gap: one of them.
+                        if (try auto_in[try auto_segs[before].last] == try auto_in[p]) {
+                            s = try auto_span_join(s, was);
+                            try auto_span_set(before, s, p, flat, true);
+                        } else if (abs(was.to - was.from) > abs(s.to - s.from)) {
+                            was.low = try imin(was.low, s.low); was.high = try imax(was.high, s.high);
+                            try auto_segs[before].last = p;
+                            try auto_segs[before].pos = (was.low + was.high) >> 1; try auto_segs[before].half = (was.high - was.low) >> 1;
+                        } else {
+                            s.low = try imin(s.low, was.low); s.high = try imax(s.high, was.high);
+                            try auto_span_set(seg, s, p, flat, false);
+                            try auto_segs[before] = try auto_segs[seg];
+                            was = s;
+                        }
+                        auto_segs_n--;
+                    }
+                    on = false; seg = -1;
+                }
+            }
+            if (p == last) { if (passed) { break; } passed = true; }
+            if ((flag & AUTO_IGNORE) == 0 && !on && (abs(try auto_out[p]) == major || p == try auto_prev[p])) {
+                if (auto_segs_n > 1000) { auto_segs_n = 0; return; }
+                way = try auto_out[p];
+                AutoSegment fresh;
+                fresh.way = way; fresh.score = 32000; fresh.first = p; fresh.last = p;
+                fresh.edge = -1; fresh.same = -1; fresh.link = -1; fresh.serif = -1;
+                seg = auto_segs_n; auto_segs_n++;
+                try auto_segs[seg] = fresh;
+                if (before >= 0) { before = seg - 1; }
+                s = try auto_span_none();
+                s.low = try auto_u[p]; s.high = s.low; s.from = try auto_v[p]; s.to = s.from; s.from_flag = flag; s.to_flag = flag;
+                if ((flag & AUTO_CONTROL) == 0) { s.on_from = s.from; s.on_to = s.from; }
+                on = true;
+                if (p == try auto_prev[p]) {
+                    try auto_segs[seg].pos = s.low;
+                    if ((flag & AUTO_CONTROL) != 0) { try auto_segs[seg].flags |= AUTO_ROUND; }
+                    try auto_segs[seg].from = s.from; try auto_segs[seg].to = s.from;
+                    on = false; seg = -1;
+                }
+            }
+            p = try auto_next[p];
+        }
+    }
+    // Longer if the outline goes on outwards there, which tells stems from serifs.
+    for (int i = 0; i < auto_segs_n; i++) {
+        int a = try auto_segs[i].first; int b = try auto_segs[i].last;
+        int va = try auto_v[a]; int vb = try auto_v[b];
+        int pa = try auto_v[try auto_prev[a]]; int nb = try auto_v[try auto_next[b]];
+        int more = 0;
+        if (va < vb) {
+            if (pa < va) { more += (va - pa) >> 1; }
+            if (nb > vb) { more += (nb - vb) >> 1; }
+        } else {
+            if (pa > va) { more += (pa - va) >> 1; }
+            if (nb < vb) { more += (vb - nb) >> 1; }
+        }
+        try auto_segs[i].height += more;
+    }
+}
+
+// Find for each segment the one it makes a stem with.
+void auto_link(int dim, int widest, int upem) {
+    int least = try imax(1, 8 * upem / 2048);
+    int per_length = 6000 * upem / 2048;
+    int major = try auto_major[dim];
+    for (int i = 0; i < auto_segs_n; i++) {
+        if (try auto_segs[i].way != major) { continue; }
+        for (int j = 0; j < auto_segs_n; j++) {
+            int apart = try auto_segs[j].pos - try auto_segs[i].pos;
+            if (apart <= 0 || try auto_segs[i].way + try auto_segs[j].way != 0) { continue; }
+            int length = try imin(try auto_segs[i].to, try auto_segs[j].to) - try imax(try auto_segs[i].from, try auto_segs[j].from);
+            if (length < least) { continue; }
+            int score = apart;
+            if (widest != 0) {
+                int d = try ((apart << 10) / widest) - 1024;
+                score = d > 10000 ? 32000 : d > 0 ? d * d / 3000 : 0;
+            }
+            score += try (per_length / length);
+            if (score < try auto_segs[i].score) { try auto_segs[i].score = score; try auto_segs[i].link = j; }
+            if (score < try auto_segs[j].score) { try auto_segs[j].score = score; try auto_segs[j].link = i; }
+        }
+    }
+    for (int i = 0; i < auto_segs_n; i++) {
+        int j = try auto_segs[i].link;
+        if (j >= 0 && try auto_segs[j].link != i) { try auto_segs[i].link = -1; try auto_segs[i].serif = try auto_segs[j].link; }
+    }
+}
+
+// The same for Chinese characters.
+void auto_link_cjk(int dim, int upem) {
+    int least = 8 * upem / 2048;
+    int major = try auto_major[dim];
+    int far = try ft_divfix(64 * 3, try auto_m.scale[dim]);
+    for (int i = 0; i < auto_segs_n; i++) {
+        if (try auto_segs[i].way != major) { continue; }
+        for (int j = 0; j < auto_segs_n; j++) {
+            int d = try auto_segs[j].pos - try auto_segs[i].pos;
+            if (i == j || d < 0 || try auto_segs[i].way + try auto_segs[j].way != 0) { continue; }
+            int length = try imin(try auto_segs[i].to, try auto_segs[j].to) - try imax(try auto_segs[i].from, try auto_segs[j].from);
+            if (length < least) { continue; }
+            if (d * 8 < try auto_segs[i].score * 9 && (d * 8 < try auto_segs[i].score * 7 || try auto_segs[i].overlap < length)) {
+                try auto_segs[i].score = d; try auto_segs[i].overlap = length; try auto_segs[i].link = j;
+            }
+            if (d * 8 < try auto_segs[j].score * 9 && (d * 8 < try auto_segs[j].score * 7 || try auto_segs[j].overlap < length)) {
+                try auto_segs[j].score = d; try auto_segs[j].overlap = length; try auto_segs[j].link = i;
+            }
+        }
+    }
+    // A stroke may be wider at its ends: those are serifs of it, or none.
+    for (int i = 0; i < auto_segs_n; i++) {
+        AutoSegment a = try auto_segs[i];
+        if (a.link < 0 || try auto_segs[a.link].link != i || try auto_segs[a.link].pos <= a.pos || a.score >= far) { continue; }
+        int a_to = try auto_segs[a.link].pos;
+        for (int j = 0; j < auto_segs_n; j++) {
+            AutoSegment b = try auto_segs[j];
+            if (b.pos > a.pos || i == j) { continue; }
+            if (b.link < 0 || try auto_segs[b.link].link != j || try auto_segs[b.link].pos < a_to) { continue; }
+            if (a.pos == b.pos && a_to == try auto_segs[b.link].pos) { continue; }
+            if (b.score <= a.score || a.score * 4 <= b.score) { continue; }
+            if (a.overlap >= b.overlap * 3) {
+                for (int k = 0; k < auto_segs_n; k++) {
+                    int link = try auto_segs[k].link;
+                    if (link == j) { try auto_segs[k].link = -1; try auto_segs[k].serif = a.link; }
+                    else if (link == b.link) { try auto_segs[k].link = -1; try auto_segs[k].serif = i; }
+                }
+            } else { try auto_segs[i].link = -1; try auto_segs[a.link].link = -1; break; }
+        }
+    }
+    for (int i = 0; i < auto_segs_n; i++) {
+        int j = try auto_segs[i].link;
+        if (j < 0 || try auto_segs[j].link == i) { continue; }
+        try auto_segs[i].link = -1;
+        if (try auto_segs[j].score < far || try auto_segs[i].score < try auto_segs[j].score * 4) { try auto_segs[i].serif = try auto_segs[j].link; }
+    }
+}
+
+// ---- edges: segments at the same place, which move together ----
+
+struct AutoEdge {
+    int unit;                       // where it is, in font units
+    int was; int pos;               // in 26.6 pixels, before and after
+    int flags; int way; int scale;
+    bool zone; int zone_to;         // on a line that letters stand on, and where that is put
+    int link; int serif;
+    int first; int last;            // segments
+}
+AutoEdge auto_edges[1024]; int auto_edges_n;
+
+int auto_edge_add(int unit, int way, bool down, int major) {
+    int i = auto_edges_n;
+    if (i >= len(auto_edges)) { fail FontError; }
+    while (i > 0) {
+        int other = try auto_edges[i - 1].unit;
+        if (down ? other > unit : other < unit) { break; }
+        if (other == unit && way == major) { break; }
+        try auto_edges[i] = try auto_edges[i - 1];
+        i--;
+    }
+    auto_edges_n++;
+    return i;
+}
+void auto_edge_join(int e, int seg) {
+    try auto_segs[seg].same = try auto_edges[e].first;
+    try auto_segs[try auto_edges[e].last].same = seg;
+    try auto_edges[e].last = seg;
+}
+void auto_edge_new(int seg, int scale, bool down, int major) {
+    AutoEdge e;
+    e.first = seg; e.last = seg; e.link = -1; e.serif = -1;
+    e.way = try auto_segs[seg].way; e.unit = try auto_segs[seg].pos;
+    e.was = try ft_mulfix(e.unit, scale); e.pos = e.was;
+    try auto_edges[try auto_edge_add(e.unit, e.way, down, major)] = e;
+    try auto_segs[seg].same = seg;
+}
+
+void auto_find_edges(int dim) {
+    int scale = try auto_m.scale[dim];
+    int major = try auto_major[dim];
+    bool down = dim == 1 && auto_down;
+    auto_edges_n = 0;
+    int near = try ft_mulfix(try auto_m.near[dim], scale);
+    if (auto_cjk) { near = near > 16 ? try ft_divfix(16, scale) : try auto_m.near[dim]; }
+    else { near = try ft_divfix(try imin(near, 16), scale); }
+    int least = !auto_cjk && dim == 0 ? try ft_divfix(64, auto_m.scale[1]) : 0;
+    int most = try ft_divfix(32, scale);
+    for (int i = 0; i < auto_segs_n; i++) {
+        AutoSegment s = try auto_segs[i];
+        int found = -1;
+        if (auto_cjk) {
+            int best = 65535;
+            for (int e = 0; e < auto_edges_n; e++) {
+                int d = abs(s.pos - try auto_edges[e].unit);
+                if (try auto_edges[e].way != s.way || d >= near || d >= best) { continue; }
+                if (s.link >= 0) {
+                    // What the edge's segments are linked to has to be one edge too.
+                    int to = try auto_segs[s.link].pos; int first = try auto_edges[e].first;
+                    int k = first; int d2 = 0;
+                    while (true) {
+                        int link = try auto_segs[k].link;
+                        if (link >= 0) { d2 = abs(to - try auto_segs[link].pos); if (d2 >= near) { break; } }
+                        k = try auto_segs[k].same;
+                        if (k == first) { break; }
+                    }
+                    if (d2 >= near) { continue; }
+                }
+                best = d; found = e;
+            }
+        } else {
+            if (s.height < least || s.half > most || s.way == AUTO_NO_WAY) { continue; }
+            if (s.serif >= 0 && 2 * s.height < 3 * least) { continue; }
+            for (int e = 0; e < auto_edges_n && found < 0; e++) { if (abs(s.pos - try auto_edges[e].unit) < near && try auto_edges[e].way == s.way) { found = e; } }
+        }
+        if (found < 0) { try auto_edge_new(i, scale, down, major); } else { try auto_edge_join(found, i); }
+    }
+    if (!auto_cjk) {
+        for (int i = 0; i < auto_segs_n; i++) {
+            if (try auto_segs[i].way != AUTO_NO_WAY) { continue; }
+            for (int e = 0; e < auto_edges_n; e++) { if (abs(try auto_segs[i].pos - try auto_edges[e].unit) < near) { try auto_edge_join(e, i); break; } }
+        }
+    }
+    for (int e = 0; e < auto_edges_n; e++) {
+        int first = try auto_edges[e].first; int k = first;
+        while (true) { try auto_segs[k].edge = e; k = try auto_segs[k].same; if (k == first) { break; } }
+    }
+    // Stems and serifs among the edges.
+    for (int e = 0; e < auto_edges_n; e++) {
+        int rounds = 0; int straights = 0;
+        int first = try auto_edges[e].first; int k = first;
+        while (true) {
+            AutoSegment s = try auto_segs[k];
+            if ((s.flags & AUTO_ROUND) != 0) { rounds++; } else { straights++; }
+            bool serif = s.serif >= 0;
+            if (serif) { int of = try auto_segs[s.serif].edge; serif = of >= 0 && of != e; }
+            if (serif || (s.link >= 0 && try auto_segs[s.link].edge >= 0)) {
+                int other = serif ? s.serif : s.link;
+                int to = serif ? try auto_edges[e].serif : try auto_edges[e].link;
+                if (to < 0 || abs(s.pos - try auto_segs[other].pos) < abs(try auto_edges[e].unit - try auto_edges[to].unit)) { to = try auto_segs[other].edge; }
+                if (serif) { try auto_edges[e].serif = to; try auto_edges[to].flags |= AUTO_SERIF; } else { try auto_edges[e].link = to; }
+            }
+            k = s.same;
+            if (k == first) { break; }
+        }
+        // This also forgets that it has serifs, if it was found to before.
+        try auto_edges[e].flags = rounds > 0 && rounds >= straights ? AUTO_ROUND : 0;
+        if (try auto_edges[e].link >= 0) { try auto_edges[e].serif = -1; }
+    }
+}
+
+// Which edges lie on a line that letters stand on.
+void auto_edge_zones(int upem) {
+    int scale = auto_m.scale[1]; int major = auto_major[1];
+    int start = try imin(32, try ft_mulfix(upem / 40, scale));
+    for (int e = 0; e < auto_edges_n; e++) {
+        AutoEdge a = try auto_edges[e];
+        if ((a.flags & AUTO_NO_ZONE) != 0) { continue; }
+        int best = start; bool neutral = false;
+        for (int i = 0; i < auto_m.zones_n; i++) {
+            AutoZone z = try auto_m.zones[i];
+            if ((z.kind & AUTO_ACTIVE) == 0) { continue; }
+            bool top = (z.kind & (AUTO_TOP | AUTO_SUB_TOP)) != 0; bool is_neutral = !auto_cjk && (z.kind & AUTO_NEUTRAL) != 0;
+            if (top == (a.way == major) && !is_neutral) { continue; }
+            if (auto_cjk) {
+                bool round = abs(a.unit - z.flat) > abs(a.unit - z.round);
+                int d = try ft_mulfix(abs(a.unit - (round ? z.round : z.flat)), scale);
+                if (d < best) { best = d; a.zone = true; a.zone_to = round ? z.round_to : z.flat_to; }
+                continue;
+            }
+            int d = try ft_mulfix(abs(a.unit - z.flat), scale);
+            if (d < best) { best = d; a.zone = true; a.zone_to = z.flat_to; neutral = is_neutral; }
+            if ((a.flags & AUTO_ROUND) != 0 && d != 0 && !is_neutral && top != (a.unit < z.flat)) {
+                d = try ft_mulfix(abs(a.unit - z.round), scale);
+                if (d < best) { best = d; a.zone = true; a.zone_to = z.round_to; neutral = is_neutral; }
+            }
+        }
+        if (a.zone && neutral) { a.flags |= AUTO_ON_NEUTRAL; }
+        try auto_edges[e] = a;
+    }
+}
+
+// ---- where the edges go ----
+
+// How wide a stem is made.
+int auto_stem(int dim, int width, int moved, int base_flags, int stem_flags) {
+    if (auto_light) { return width; }
+    int usual = try auto_m.widths_at[dim * 16]; bool has = try auto_m.widths_n[dim] > 0;
+    int d = abs(width);
+    if (auto_cjk) {
+        if (has && abs(d - usual) < 40) { d = try imax(48, usual); }
+        else if (d < 54) { d += (54 - d) / 2; }
+        else if (d < 3 * 64) {
+            int part = d & 63;
+            d &= -64;
+            d += part < 10 ? part : part < 22 ? 10 : part < 42 ? part : part < 54 ? 54 : part;
+        }
+        return width < 0 ? -d : d;
+    }
+    if (try auto_m.thin[dim]) { return width; }
+    if ((stem_flags & AUTO_SERIF) != 0 && dim == 1 && d < 3 * 64) { return width; }
+    if ((base_flags & AUTO_ROUND) != 0) { if (d < 80) { d = 64; } }
+    else if (d < 56) { d = 56; }
+    if (has) {
+        if (abs(d - usual) < 40) { d = try imax(48, usual); }
+        else if (d < 3 * 64) {
+            int part = d & 63;
+            d &= -64;
+            d += part < 10 ? part : part < 32 ? 10 : part < 54 ? 54 : part;
+        } else {
+            int less = 0;
+            if ((width > 0 && moved > 0) || (width < 0 && moved < 0)) {
+                int ppem = (auto_m.size + 32) >> 6;
+                if (ppem < 10) { less = moved; } else if (ppem < 30) { less = moved * (30 - ppem) / 20; }
+                less = abs(less);
+            }
+            d = (d - less + 32) & -64;
+        }
+    }
+    return width < 0 ? -d : d;
+}
+void auto_align_stem(int dim, int base, int stem) {
+    AutoEdge b = try auto_edges[base]; AutoEdge s = try auto_edges[stem];
+    try auto_edges[stem].pos = b.pos + try auto_stem(dim, s.was - b.was, b.pos - b.was, b.flags, s.flags);
+}
+void auto_align_serif(int base, int serif) { try auto_edges[serif].pos = try auto_edges[base].pos + try auto_edges[serif].was - try auto_edges[base].was; }
+
+// Put the edges on the lines letters stand on; returns the first of them, -1 if none.
+int auto_edges_to_zones(int dim) {
+    int anchor = -1;
+    for (int e = 0; e < auto_edges_n; e++) {
+        if ((try auto_edges[e].flags & AUTO_DONE) != 0) { continue; }
+        int one = -1; int two = try auto_edges[e].link;
+        if (!auto_cjk && try auto_edges[e].zone && two >= 0 && try auto_edges[two].zone) {
+            if ((try auto_edges[two].flags & AUTO_ON_NEUTRAL) != 0) { try auto_edges[two].zone = false; try auto_edges[two].flags &= ~AUTO_ON_NEUTRAL; }
+            else if ((try auto_edges[e].flags & AUTO_ON_NEUTRAL) != 0) { try auto_edges[e].zone = false; try auto_edges[e].flags &= ~AUTO_ON_NEUTRAL; }
+        }
+        if (try auto_edges[e].zone) { one = e; }
+        else if (two >= 0 && try auto_edges[two].zone) { one = two; two = e; }
+        if (one < 0) { continue; }
+        try auto_edges[one].pos = try auto_edges[one].zone_to;
+        try auto_edges[one].flags |= AUTO_DONE;
+        if (two >= 0 && !try auto_edges[two].zone) { try auto_align_stem(dim, one, two); try auto_edges[two].flags |= AUTO_DONE; }
+        if (anchor < 0) { anchor = e; }
+    }
+    return anchor;
+}
+
+// An edge must not pass the one before it, unless its stem would vanish.
+void auto_keep_order(int dim, int e) {
+    if (e == 0) { return; }
+    bool down = dim == 1 && auto_down;
+    int a = try auto_edges[e].pos; int b = try auto_edges[e - 1].pos;
+    if (!(down ? a > b : a < b)) { return; }
+    int link = try auto_edges[e].link;
+    if (link >= 0 && abs(try auto_edges[link].pos - b) > 16) { try auto_edges[e].pos = b; }
+}
+
+void auto_place(int dim) {
+    int anchor = dim == 1 ? try auto_edges_to_zones(dim) : -1;
+    bool others = false;
+    for (int e = 0; e < auto_edges_n; e++) {
+        AutoEdge a = try auto_edges[e];
+        if ((a.flags & AUTO_DONE) != 0) { continue; }
+        int two = a.link;
+        if (two < 0) { others = true; continue; }
+        AutoEdge b = try auto_edges[two];
+        if (b.zone) { try auto_align_stem(dim, two, e); try auto_edges[e].flags |= AUTO_DONE; continue; }
+        int length = b.was - a.was;
+        int width = try auto_stem(dim, length, 0, a.flags, b.flags);
+        int left = width <= 64 ? 32 : 38; int right = width <= 64 ? 32 : 26;
+        if (anchor < 0) {
+            if (width < 96) {
+                int middle = a.was + (length >> 1);
+                int at = try ft_round(middle);
+                at += abs(middle - (at - left)) < abs(middle - (at + right)) ? -left : right;
+                try auto_edges[e].pos = at - width / 2;
+            } else { try auto_edges[e].pos = try ft_round(a.was); }
+            anchor = e;
+            try auto_edges[e].flags |= AUTO_DONE;
+            try auto_align_stem(dim, e, two);
+            continue;                       // the other end is done when its turn comes
+        }
+        int from = try auto_edges[anchor].pos + a.was - try auto_edges[anchor].was;
+        int middle = from + (length >> 1);
+        if ((b.flags & AUTO_DONE) != 0) { try auto_edges[e].pos = b.pos - width; }
+        else if (width < 96) {
+            int at = try ft_round(middle);
+            at += abs(middle - (at - left)) < abs(middle - (at + right)) ? -left : right;
+            try auto_edges[e].pos = at - width / 2; try auto_edges[two].pos = at + width / 2;
+        } else {
+            int one = try ft_round(from); int other = try ft_round(from + length) - width;
+            int at = abs(one + (width >> 1) - middle) < abs(other + (width >> 1) - middle) ? one : other;
+            try auto_edges[e].pos = at; try auto_edges[two].pos = at + width;
+        }
+        try auto_edges[e].flags |= AUTO_DONE; try auto_edges[two].flags |= AUTO_DONE;
+        try auto_keep_order(dim, e);
+    }
+    if (dim == 0) { try auto_place_m(); }
+    if (!others && anchor >= 0) { return; }
+    // Serifs and edges alone.
+    for (int e = 0; e < auto_edges_n; e++) {
+        AutoEdge a = try auto_edges[e];
+        if ((a.flags & AUTO_DONE) != 0) { continue; }
+        int d = 1000;
+        if (a.serif >= 0) {
+            d = abs(try auto_edges[a.serif].was - a.was);
+            if (d < 96 && !try auto_is_serif(e, a.serif)) { continue; }
+        }
+        if (d < 80) { try auto_align_serif(a.serif, e); }
+        else if (anchor < 0) { try auto_edges[e].pos = try ft_round(a.was); anchor = e; }
+        else {
+            int before = e - 1; int after = e + 1;
+            while (before >= 0 && (try auto_edges[before].flags & AUTO_DONE) == 0) { before--; }
+            while (after < auto_edges_n && (try auto_edges[after].flags & AUTO_DONE) == 0) { after++; }
+            if (before >= 0 && after < auto_edges_n) {
+                AutoEdge b = try auto_edges[before]; AutoEdge c = try auto_edges[after];
+                try auto_edges[e].pos = c.was == b.was ? b.pos : b.pos + try ft_muldiv(a.was - b.was, c.pos - b.pos, c.was - b.was);
+            } else { try auto_edges[e].pos = try auto_edges[anchor].pos + ((a.was - try auto_edges[anchor].was + 16) & -32); }
+        }
+        try auto_edges[e].flags |= AUTO_DONE;
+        try auto_keep_order(dim, e);
+        if (e + 1 < auto_edges_n && (try auto_edges[e + 1].flags & AUTO_DONE) != 0) {
+            bool down = dim == 1 && auto_down;
+            int at = try auto_edges[e].pos; int next = try auto_edges[e + 1].pos;
+            if (e > 0 && a.link >= 0 && (down ? at < next : at > next) && abs(try auto_edges[a.link].pos - try auto_edges[e - 1].pos) > 16) { try auto_edges[e].pos = next; }
+        }
+    }
+}
+// A letter like m keeps its middle stem in the middle.
+void auto_place_m() {
+    int n = auto_edges_n;
+    if (n != 6 && n != 12) { return; }
+    int one = n == 6 ? 0 : 1; int two = n == 6 ? 2 : 5; int three = n == 6 ? 4 : 9;
+    if (abs(try auto_edges[two].was - try auto_edges[one].was - (try auto_edges[three].was - try auto_edges[two].was)) >= 8) { return; }
+    int link = try auto_edges[three].link;
+    if (auto_cjk && (try auto_edges[one].link != one + 1 || try auto_edges[two].link != two + 1 || link != three + 1)) { return; }
+    int d = try auto_edges[three].pos - (2 * try auto_edges[two].pos - try auto_edges[one].pos);
+    try auto_edges[three].pos -= d;
+    if (link >= 0) { try auto_edges[link].pos -= d; }
+    if (n == 12) { auto_edges[8].pos -= d; auto_edges[11].pos -= d; }
+    try auto_edges[three].flags |= AUTO_DONE;
+    if (link >= 0) { try auto_edges[link].flags |= AUTO_DONE; }
+}
+// Whether nothing else lies between an edge and the one it seems to be a serif of.
+struct AutoReach { int from; int to; }
+AutoReach auto_reach(int e) {
+    AutoReach r;
+    AutoSegment a = try auto_segs[try auto_edges[e].first]; AutoSegment b = try auto_segs[try auto_edges[e].last];
+    int p = try auto_v[a.first]; int q = try auto_v[a.last]; int s = try auto_v[b.first]; int t = try auto_v[b.last];
+    r.from = try imin(try imin(p, q), try imin(s, t)); r.to = try imax(try imax(p, q), try imax(s, t));
+    return r;
+}
+bool auto_is_serif(int e, int base) {
+    int top = e; int bottom = base;
+    if (try auto_edges[base].was - try auto_edges[e].was >= 0) { top = base; bottom = e; }
+    AutoReach a = try auto_reach(top); AutoReach b = try auto_reach(bottom);
+    int from = try imin(a.from, b.from); int to = try imax(a.to, b.to);
+    for (int k = bottom + 1; k < top; k++) {
+        AutoReach r = try auto_reach(k);
+        if (!((r.from < from && r.to < from) || (r.from > to && r.to > to))) { return false; }
+    }
+    return true;
+}
+
+// The same for Chinese characters: a stem moves as little as it can.
+int auto_stem_cjk(int dim, int e, int two, int moved) {
+    AutoEdge a = try auto_edges[e]; AutoEdge b = try auto_edges[two];
+    int most = 64;
+    if (auto_light) {
+        int gap = dim == 1 ? 9 : 15;
+        most = (a.flags & AUTO_ROUND) != 0 && (b.flags & AUTO_ROUND) != 0 ? 64 - gap : 64 - gap / 3;
+    }
+    int width = try auto_stem(dim, b.was - a.was, 0, a.flags, b.flags);
+    int one = (a.was + b.was) / 2 + moved - width / 2; int end = one + width;
+    int d1 = one & 63; int d2 = end & 63;
+    int u1 = 64 - d1; int u2 = 64 - d2;
+    int d = 0;
+    if (d1 != 0 && d2 != 0) {
+        if (width <= most) { if (d2 < width) { d = u1 <= d2 ? u1 : -d2; } }
+        else if (most == 64 || (d1 < most && u1 < most && d2 < most && u2 < most)) {
+            int part = width & 63;
+            bool stay = false;
+            if (part < 32) { stay = u1 <= part || d2 <= part; } else { part = 64 - most; }
+            if (!stay) {
+                d1 = most - u1; u1 -= part;
+                u2 = most - d2; d2 -= part;
+                if (d1 <= u1) { u1 = -d1; }
+                if (d2 <= u2) { u2 = -d2; }
+                d = abs(u1) <= abs(u2) ? u1 : u2;
+            }
+        }
+    }
+    if (auto_light) { d = try iclamp(d, -14, 14); }
+    one += d;
+    bool first = a.was < b.was;
+    try auto_edges[e].pos = first ? one : one + width; try auto_edges[two].pos = first ? one + width : one;
+    return d;
+}
+void auto_place_cjk(int dim) {
+    int anchor = try auto_edges_to_zones(dim);
+    int moved = 0; int left = 0;
+    bool any = false; int last = 0;
+    for (int e = 0; e < auto_edges_n; e++) {
+        AutoEdge a = try auto_edges[e];
+        if ((a.flags & AUTO_DONE) != 0) { continue; }
+        int two = a.link;
+        if (two < 0) { left++; continue; }
+        AutoEdge b = try auto_edges[two];
+        if (any && (a.pos < last + 64 || b.pos < last + 64)) { left++; continue; }
+        if (b.zone) { try auto_align_stem(dim, two, e); try auto_edges[e].flags |= AUTO_DONE; continue; }
+        if (two < e) {
+            try auto_align_stem(dim, two, e); try auto_edges[e].flags |= AUTO_DONE;
+            any = true; last = try auto_edges[e].pos;
+            continue;
+        }
+        if (dim != 1 && anchor < 0) { moved = try auto_stem_cjk(0, e, two, 0); } else { try auto_stem_cjk(dim, e, two, moved); }
+        anchor = e;
+        try auto_edges[e].flags |= AUTO_DONE; try auto_edges[two].flags |= AUTO_DONE;
+        any = true; last = try auto_edges[two].pos;
+    }
+    if (dim == 0) { try auto_place_m(); }
+    if (left == 0) { return; }
+    for (int e = 0; e < auto_edges_n; e++) {
+        int serif = try auto_edges[e].serif;
+        if ((try auto_edges[e].flags & AUTO_DONE) == 0 && serif >= 0) { try auto_align_serif(serif, e); try auto_edges[e].flags |= AUTO_DONE; left--; }
+    }
+    if (left == 0) { return; }
+    for (int e = 0; e < auto_edges_n; e++) {
+        if ((try auto_edges[e].flags & AUTO_DONE) != 0) { continue; }
+        int before = e - 1; int after = e + 1;
+        while (before >= 0 && (try auto_edges[before].flags & AUTO_DONE) == 0) { before--; }
+        while (after < auto_edges_n && (try auto_edges[after].flags & AUTO_DONE) == 0) { after++; }
+        if (before < 0 && after >= auto_edges_n) { continue; }
+        if (before < 0) { try auto_align_serif(after, e); }
+        else if (after >= auto_edges_n) { try auto_align_serif(before, e); }
+        else {
+            AutoEdge b = try auto_edges[before]; AutoEdge c = try auto_edges[after];
+            try auto_edges[e].pos = c.unit == b.unit ? b.pos : b.pos + try ft_muldiv(try auto_edges[e].unit - b.unit, c.pos - b.pos, c.unit - b.unit);
+        }
+    }
+}
+
+// ---- the points follow ----
+
+// now: ft_x or ft_y; was: ft_ox or ft_oy; unit: ft_ux or ft_uy.
+void auto_move_points(int[] now, const int[] was, const int[] unit, int touch) {
+    for (int i = 0; i < auto_segs_n; i++) {
+        int e = try auto_segs[i].edge;
+        if (e < 0) { continue; }
+        int to = try auto_edges[e].pos; int by = to - try auto_edges[e].was;
+        int p = try auto_segs[i].first; int last = try auto_segs[i].last;
+        while (true) {
+            if (auto_cjk) { try now[p] += by; } else { try now[p] = to; }
+            try auto_flag[p] |= (byte)touch;
+            if (p == last) { break; }
+            p = try auto_next[p];
+        }
+    }
+    if (auto_edges_n > 0) {
+        AutoEdge first = auto_edges[0]; AutoEdge last = try auto_edges[auto_edges_n - 1];
+        for (int p = 0; p < ft_np; p++) {
+            if ((try auto_flag[p] & (touch | AUTO_WEAK)) != 0) { continue; }
+            int u = try unit[p];
+            if (first.unit >= u) { u = first.pos - (first.was - try was[p]); }
+            else if (u >= last.unit) { u = last.pos + try was[p] - last.was; }
+            else {
+                int lo = 0; int hi = auto_edges_n; bool on = false;
+                if (hi <= 8) {
+                    while (try auto_edges[lo].unit < u) { lo++; }
+                    if (try auto_edges[lo].unit == u) { u = try auto_edges[lo].pos; on = true; }
+                } else {
+                    while (lo < hi) {
+                        int mid = (lo + hi) >> 1; int at = try auto_edges[mid].unit;
+                        if (u < at) { hi = mid; } else if (u > at) { lo = mid + 1; }
+                        else { u = try auto_edges[mid].pos; on = true; break; }
+                    }
+                }
+                if (!on) {
+                    AutoEdge b = try auto_edges[lo - 1];
+                    if (b.scale == 0) {
+                        AutoEdge c = try auto_edges[lo];
+                        b.scale = try ft_divfix(c.pos - b.pos, c.unit - b.unit);
+                        try auto_edges[lo - 1].scale = b.scale;
+                    }
+                    u = b.pos + try ft_mulfix(u - b.unit, b.scale);
+                }
+            }
+            try now[p] = u;
+            try auto_flag[p] |= (byte)touch;
+        }
+    }
+    // The others keep their places between those that were moved.
+    int start = 0;
+    for (int c = 0; c < ft_nc; c++) {
+        int from = start; int end = try ft_contour[c];
+        start = end + 1;
+        int p = from;
+        while (p <= end && (try auto_flag[p] & touch) == 0) { p++; }
+        if (p > end) { continue; }
+        int first = p; int last = p;
+        while (true) {
+            while (p < end && (try auto_flag[p + 1] & touch) != 0) { p++; }
+            last = p;
+            p++;
+            while (p <= end && (try auto_flag[p] & touch) == 0) { p++; }
+            if (p > end) { break; }
+            try auto_between(now, was, last + 1, p - 1, last, p);
+        }
+        if (last == first) {
+            int by = try now[first] - try was[first];
+            if (by != 0) { for (int i = from; i <= end; i++) { if (i != first) { try now[i] = try was[i] + by; } } }
+        } else {
+            if (last < end) { try auto_between(now, was, last + 1, end, last, first); }
+            if (first > 0) { try auto_between(now, was, from, first - 1, last, first); }
+        }
+    }
+}
+void auto_between(int[] now, const int[] was, int p1, int p2, int one, int two) {
+    if (p1 > p2) { return; }
+    if (try was[one] > try was[two]) { int t = one; one = two; two = t; }
+    int v1 = try was[one]; int v2 = try was[two]; int u1 = try now[one]; int u2 = try now[two];
+    bool flat = u1 == u2 || v1 == v2;
+    int scale = flat ? 0 : try ft_divfix(u2 - u1, v2 - v1);
+    for (int p = p1; p <= p2; p++) {
+        int u = try was[p];
+        try now[p] = u <= v1 ? u + u1 - v1 : u >= v2 ? u + u2 - v2 : flat ? u1 : u1 + try ft_mulfix(u - v1, scale);
+    }
+}
+
+// ---- marks: accents and tildes ----
+
+void auto_heights() {
+    int start = 0;
+    for (int c = 0; c < ft_nc; c++) {
+        int end = try ft_contour[c];
+        int low = 2147483647; int high = -2147483647;
+        if (end - start >= 2) { for (int p = start; p <= end; p++) { low = try imin(low, try ft_y[p]); high = try imax(high, try ft_y[p]); } }
+        try auto_low[c] = low; try auto_high[c] = high;
+        start = end + 1;
+    }
+}
+void auto_shift(int c, int by) {
+    int start = c == 0 ? 0 : try ft_contour[c - 1] + 1;
+    for (int p = start; p <= try ft_contour[c]; p++) { try ft_y[p] += by; }
+}
+// Move the contours above (up) or below y.
+void auto_shift_past(bool up, int y, int by) {
+    for (int c = 0; c < ft_nc; c++) {
+        if (try auto_low[c] < try auto_high[c] && (up ? try auto_low[c] > y : try auto_high[c] < y)) { try auto_shift(c, up ? by : -by); }
+    }
+}
+int auto_topmost() {
+    int best = 0; int low = 2147483647; int high = -2147483648;
+    for (int c = 0; c < ft_nc; c++) {
+        int l = try auto_low[c]; int h = try auto_high[c];
+        if (h > high || (h == high && l > low)) { low = l; high = h; best = c; }
+    }
+    return best;
+}
+int auto_topmost2() {
+    if (ft_nc < 3) { return 0; }
+    int top = try auto_topmost(); int best = 0; int high = -2147483648;
+    for (int c = 0; c < ft_nc; c++) { if (c != top && try auto_high[c] > high && try auto_low[c] < try auto_low[top]) { high = try auto_high[c]; best = c; } }
+    return best;
+}
+int auto_lowest_one() {
+    int best = 0; int low = 2147483647; int high = -2147483648;
+    for (int c = 0; c < ft_nc; c++) {
+        int l = try auto_low[c]; int h = try auto_high[c];
+        if (l < low || (l == low && h < high)) { low = l; high = h; best = c; }
+    }
+    return best;
+}
+int auto_lowest2() {
+    if (ft_nc < 3) { return 0; }
+    int bottom = try auto_lowest_one(); int best = 0; int low = 2147483647;
+    for (int c = 0; c < ft_nc; c++) { if (c != bottom && try auto_low[c] < low && try auto_high[c] > try auto_high[bottom]) { low = try auto_low[c]; best = c; } }
+    return best;
+}
+
+// A tilde is made high enough for its waves to show, put on whole pixels, and
+// kept from the hinter. Returns how far it grew and moved.
+int auto_tilde(int c, bool top) {
+    int low = try auto_low[c]; int high = try auto_high[c];
+    int start = c == 0 ? 0 : try ft_contour[c - 1] + 1; int end = try ft_contour[c];
+    int grew = 0;
+    if (low != high) {
+        int tall = high - low;
+        bool any = false; int wave = 0;
+        for (int p = start; p <= end; p++) {
+            int y = try ft_y[p]; int a = try auto_prev[p]; int b = try auto_next[p];
+            if ((try auto_flag[p] & AUTO_CONTROL) != 0 || try ft_y[a] != y || try ft_y[b] != y || y == low || y == high) { continue; }
+            if ((try auto_flag[a] & AUTO_CONTROL) == 0 || (try auto_flag[b] & AUTO_CONTROL) == 0) { continue; }
+            while ((try auto_flag[a] & AUTO_CONTROL) != 0) { a = try auto_prev[a]; }
+            while ((try auto_flag[b] & AUTO_CONTROL) != 0) { b = try auto_next[b]; }
+            int d = 0;
+            if (try ft_y[a] > y && try ft_y[b] > y) { d = y - low; }
+            else if (try ft_y[a] < y && try ft_y[b] < y) { d = high - y; }
+            else { continue; }
+            if (d < tall / 8) { continue; }
+            if (!any || d < wave) { any = true; wave = d; }
+        }
+        // It and what is beyond it are left as they are from here on.
+        int from = 0;
+        for (int k = 0; k < ft_nc; k++) {
+            int to = try ft_contour[k];
+            if (try auto_low[k] < try auto_high[k] && (top ? try auto_low[k] >= low : try auto_high[k] <= low)) {
+                for (int p = from; p <= to; p++) { try auto_flag[p] |= (try auto_flag[p] & AUTO_CONTROL) == 0 ? (byte)(AUTO_IGNORE | AUTO_TOUCH_Y) : (byte)AUTO_IGNORE; }
+            }
+            from = to + 1;
+        }
+        int want = wave + 64;
+        if (tall < want) {
+            int still = top ? low : high;
+            for (int p = start; p <= end; p++) { try ft_y[p] = try ((try ft_y[p] - still) * want / tall) + still; }
+            grew = want - tall;
+        }
+    }
+    low = try ft_y[start]; high = low;
+    for (int p = start; p <= end; p++) { low = try imin(low, try ft_y[p]); high = try imax(high, try ft_y[p]); }
+    int tall = high - low;
+    int by = top ? try ft_round(low) - low : try ft_round(high) - high;
+    if (tall < 64 * 3) { int half = (try ft_round(tall) - tall) / 2; by += top ? half : -half; }
+    try auto_shift(c, by);
+    return top ? grew + by : grew - by;
+}
+
+// Keep a mark one pixel away from its letter. False: it is no mark after all.
+bool auto_apart(int todo, int limit, bool top) {
+    bool first = (todo & (top ? AUTO_UP : AUTO_DOWN)) != 0; bool second = (todo & (top ? AUTO_UP2 : AUTO_DOWN2)) != 0;
+    if (!((first && ft_nc >= 2) || (second && ft_nc >= 3))) { return true; }
+    bool tilde = (todo & (top ? AUTO_TILDE_TOP : AUTO_TILDE_BOTTOM)) != 0; bool tilde2 = (todo & (top ? AUTO_TILDE_TOP2 : AUTO_TILDE_BOTTOM2)) != 0;
+    int c = top ? (second ? try auto_topmost2() : try auto_topmost()) : (second ? try auto_lowest2() : try auto_lowest_one());
+    if (!try auto_overlaps(c)) { return false; }
+    int low = try auto_low[c]; int high = try auto_high[c]; int tall = high - low;
+    if (tall > limit) { return false; }
+    int least = 64;
+    for (int k = 0; k < ft_nc; k++) {
+        if (k == c || try auto_low[k] > try auto_high[k]) { continue; }
+        int d = top ? low - try auto_high[k] : try auto_low[k] - high;
+        if (d < least && (top ? try auto_low[k] < low : try auto_high[k] > high)) { least = d; }
+    }
+    int by = 64 - least; int centre = 0;
+    if (tilde || tilde2) {
+        int t = first || tilde2 ? c : top ? try auto_topmost() : try auto_lowest_one();
+        int t_tall = try auto_high[t] - try auto_low[t];
+        int at = top ? low + by : high - by;
+        if (second && tilde) { at += top ? tall : -tall; }
+        if ((at & 63) == 0 && t_tall < 3 * 64) { centre = (try ft_round(t_tall) - t_tall) / 2; }
+    }
+    int all = (first && tilde) || (second && tilde2) ? by + centre : by;
+    if (all == 0 || all < -2 || (all > 66 && by > 66)) { return true; }
+    int past = top ? low - tall / 8 : high + tall / 8;
+    try auto_shift_past(top, past, by);
+    if (second && tilde) { try auto_shift_past(top, top ? past + tall : past - tall, centre); }
+    return true;
+}
+// Whether a contour lies above or below some of the others, sideways.
+bool auto_overlaps(int c) {
+    int x0 = 2147483647; int x1 = -2147483647; int o0 = x0; int o1 = x1;
+    int start = 0;
+    for (int k = 0; k < ft_nc; k++) {
+        int end = try ft_contour[k];
+        if (end - start >= 2) {
+            for (int p = start; p <= end; p++) {
+                int x = try ft_x[p];
+                if (k == c) { x0 = try imin(x0, x); x1 = try imax(x1, x); } else { o0 = try imin(o0, x); o1 = try imax(o1, x); }
+            }
+        }
+        start = end + 1;
+    }
+    return (o0 <= x1 && x1 <= o1) || (o0 <= x0 && x0 <= o1) || (x1 >= o1 && x0 <= o0);
+}
+
+// The first active line of a kind, -1 if there is none.
+int auto_zone_of(int kind) {
+    for (int i = 0; i < auto_m.zones_n; i++) { if ((try auto_m.zones[i].kind & (kind | AUTO_ACTIVE)) == (kind | AUTO_ACTIVE)) { return i; } }
+    return -1;
+}
+// Marks on letters are not to be pulled onto the lines the letters reach.
+void auto_no_zones(int todo, int top, int bottom, int no_top, int no_bottom) {
+    if (top < 0 || bottom < 0) { return; }
+    int high = try auto_m.zones[top].round_at; int low = try auto_m.zones[bottom].round_at;
+    int more = (high - low) / 7 + 16;
+    for (int e = 0; e < auto_edges_n; e++) {
+        int y = try auto_edges[e].pos;
+        if (((todo & no_top) != 0 && y > high + more) || ((todo & no_bottom) != 0 && y < low - more)) { try auto_edges[e].flags |= AUTO_NO_ZONE; }
+    }
+}
+
+// ---- a glyph ----
+
+// Its outline in 26.6 pixels, hinted, and the pen, as font_outline gives them.
+void auto_outline(int face, int glyph, int size, bool light) {
+    try auto_tables();
+    AutoFace a = try auto_faces[try auto_face(face)];
+    int is = try auto_glyphs[a.glyphs + glyph];
+    int script = (is & 127) - 1;
+    if (script < 0) { script = 0; while (!try auto_scripts[script].cjk) { script++; } }
+    try auto_ready(face, script, size);
+    auto_light = light;
+    int upem = try font_faces[face].upem;
+    int advance = (try font_width(face, glyph)).advance;
+    try auto_load(face, glyph);
+    glyf_pen.x1 = 0;
+    glyf_pen.x2 = try ft_mulfix(advance, auto_m.scale[0]);
+    if (ft_np == 0) { return; }
+    try auto_begin(auto_m.scale[0], auto_m.none ? auto_m.scale[0] : auto_m.scale[1], upem);
+    if (auto_m.none) { return; }
+    // Letters: light leaves them alone sideways, and slanted ones always.
+    bool sideways = false; bool ends = false; int from = 0; int from_was = 0; int to = 0; int to_was = 0;
+    if (auto_cjk || (!light && !try font_faces[face].slanted)) {
+        try auto_find(0, upem);
+        // By here FreeType has the places of the other direction in it.
+        for (int p = 0; p < ft_np; p++) { try auto_v[p] = try ft_ux[p]; }
+        sideways = true;
+        if (auto_cjk) { try auto_place_cjk(0); } else { try auto_place(0); }
+        try auto_move_points(ft_x, ft_ox, ft_ux, AUTO_TOUCH_X);
+        ends = !auto_cjk && auto_edges_n > 1;
+        if (ends) { from = auto_edges[0].pos; from_was = auto_edges[0].was; to = try auto_edges[auto_edges_n - 1].pos; to_was = try auto_edges[auto_edges_n - 1].was; }
+    }
+    int todo = auto_cjk ? 0 : try auto_todo_of(a, glyph);
+    if ((todo & (AUTO_TILDE_TOP | AUTO_TILDE_BOTTOM | AUTO_TILDE_TOP2 | AUTO_TILDE_BOTTOM2)) != 0) {
+        try auto_heights();
+        if ((todo & AUTO_TILDE_TOP2) != 0) { int c = try auto_topmost2(); int by = try auto_tilde(c, true); try auto_shift_past(true, try auto_low[c], by); }
+        if ((todo & AUTO_TILDE_BOTTOM2) != 0) { int c = try auto_lowest2(); int by = try auto_tilde(c, false); try auto_shift_past(false, try auto_high[c], by); }
+        if ((todo & AUTO_TILDE_TOP) != 0) { try auto_tilde(try auto_topmost(), true); }
+        if ((todo & AUTO_TILDE_BOTTOM) != 0) { try auto_tilde(try auto_lowest_one(), false); }
+    }
+    try auto_find(1, upem);
+    int limit = 0;
+    if (todo != 0) {
+        int high = try auto_zone_of(AUTO_TOP); int low = try auto_zone_of(AUTO_CAPITAL_BOTTOM);
+        int small = try auto_zone_of(AUTO_X_HEIGHT); int small_low = try auto_zone_of(AUTO_SMALL_BOTTOM);
+        if ((todo & AUTO_ANY_HEIGHT) == 0) {
+            limit = small >= 0 && small_low >= 0 ? 2 * (try auto_m.zones[small].round_at - try auto_m.zones[small_low].round_at) / 3
+                : high >= 0 && low >= 0 ? (try auto_m.zones[high].round_at - try auto_m.zones[low].round_at) / 2
+                : try ft_mulfix(upem * 4 / 10, auto_m.scale[1]);
+        }
+        try auto_no_zones(todo, high, low, AUTO_NO_CAPITAL_TOP, AUTO_NO_CAPITAL_BOTTOM);
+        try auto_no_zones(todo, small, small_low, AUTO_NO_SMALL_TOP, AUTO_NO_SMALL_BOTTOM);
+    }
+    if (is < 128 || auto_cjk) { try auto_edge_zones(upem); }
+    if (sideways) { for (int p = 0; p < ft_np; p++) { try auto_v[p] = try ft_ox[p]; } }
+    if (auto_cjk) { try auto_place_cjk(1); } else { try auto_place(1); }
+    try auto_move_points(ft_y, ft_oy, ft_uy, AUTO_TOUCH_Y);
+    if ((todo & (AUTO_UP | AUTO_DOWN | AUTO_UP2 | AUTO_DOWN2)) != 0) {
+        try auto_heights();
+        if (try auto_apart(todo, limit, true)) { try auto_apart(todo, limit, false); }
+    }
+    // The pen: whole pixels, with a little room at both ends.
+    int end = glyf_pen.x2; int begin = 0;
+    if (!light && ends) {
+        int before = from_was; int after = end - to_was;
+        begin = try ft_round(from - before - (before < 24 ? 8 : 0));
+        end = try ft_round(to + after + (after < 24 ? 8 : 0));
+        if (begin >= from && before > 0) { begin -= 64; }
+        if (end <= to && after > 0) { end += 64; }
+        if (begin != 0) { for (int p = 0; p < ft_np; p++) { try ft_x[p] -= begin; } }
+    }
+    if (light || !try auto_same_wide(face, glyph)) { glyf_pen.x2 = advance == 0 ? 0 : try ft_round(end) - begin; }
+}
+// Segments and edges in one direction.
+void auto_find(int dim, int upem) {
+    try auto_segments(dim, upem);
+    if (auto_cjk) { try auto_link_cjk(dim, upem); }
+    else { int n = try auto_m.widths_n[dim]; try auto_link(dim, n > 0 ? try auto_m.widths[dim * 16 + n - 1] : 0, upem); }
+    try auto_find_edges(dim);
+}
+// Fonts whose glyphs are all as wide keep that width, and digits theirs.
+bool auto_same_wide(int face, int glyph) {
+    if (try font_faces[face].fixed) { return true; }
+    int zero = try font_glyph_of(face, '0'); bool digit = false; bool same = true;
+    for (int c = '0'; c <= '9'; c++) {
+        int g = try font_glyph_of(face, c);
+        if (g == glyph) { digit = true; }
+        if (g != 0 && (try font_width(face, g)).advance != (try font_width(face, zero)).advance) { same = false; }
+    }
+    return digit && same;
+}

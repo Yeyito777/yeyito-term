@@ -1,6 +1,6 @@
 // TEXT. Fonts: from a font's name and size to pixels. Knows nothing of the
 // rest of st. The other files of this directory do the work: file.cbang reads,
-// sfnt.cbang finds glyphs, glyf.cbang and hint.cbang make outlines,
+// sfnt.cbang finds glyphs, glyf.cbang, hint.cbang and auto.cbang make outlines,
 // raster.cbang fills them.
 
 // A font at one size, in its four styles, with the fonts that stand in for
@@ -216,7 +216,8 @@ GlyphBitmap font_draw(int face, int glyph, int size, bool light) {
     GlyphBitmap b;
     if (try font_faces[face].kind == FACE_PICTURES) { return try pic_glyph(face, glyph); }
     int ppem = (size + 32) >> 6;
-    try font_outline(face, glyph, size);
+    if (light || try font_faces[face].kind == FACE_TRUETYPE && !try font_faces[face].hinted) { try auto_outline(face, glyph, size, light); }
+    else { try font_outline(face, glyph, size); }
     RasBox r = try ras_draw(10 * ppem);
     b.w = r.w; b.h = r.h; b.left = r.left; b.top = r.top;
     b.advance = (double)(try ft_round(glyf_pen.x2 - glyf_pen.x1) >> 6);

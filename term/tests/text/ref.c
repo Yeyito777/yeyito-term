@@ -3,7 +3,8 @@
  *   ref JOBS > OUT          one line per glyph: glyph width height left top advance hash
  *   ref JOBS JOB GLYPH      that one glyph as numbers
  * A line of JOBS: PATH INDEX SIZE(26.6) LOOK FROM TO, LOOK n (cells),
- * c (cells, colour) or l (Xft). */
+ * c (cells, colour) or l (Xft); FROM and TO are characters for l, glyphs for
+ * the others. */
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <stdio.h>
@@ -20,9 +21,12 @@ int main(int argc, char **argv) {
         if (look == 'n') FT_Set_Pixel_Sizes(f, 0, size >> 6);
         int flags = look == 'c' ? FT_LOAD_COLOR : look == 'n' ? FT_LOAD_TARGET_NORMAL : FT_LOAD_TARGET_LIGHT | FT_LOAD_FORCE_AUTOHINT;
         if (only < 0) printf("job %d\n", job);
-        if (to > f->num_glyphs) to = f->num_glyphs;
+        if (look != 'l' && to > f->num_glyphs) to = f->num_glyphs;
         if (argc > 3) { from = atoi(argv[3]); to = from + 1; }
-        for (int g = from; g < to; g++) {
+        for (int at = from; at < to; at++) {
+            int g = look == 'l' ? (int)FT_Get_Char_Index(f, at) : at;
+            if (look == 'l' && !g) continue;
+            if (look == 'l') printf("%x ", at);
             if (FT_Load_Glyph(f, g, flags)) { printf("%d fails\n", g); continue; }
             if (argc > 3 && f->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
                 FT_Outline *o = &f->glyph->outline;
