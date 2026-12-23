@@ -67,3 +67,4 @@ bool graphics_row_has_text_object(int alt, int row) { return false; }
 int graphics_text_objects(int alt) { return 0; }
 bool app_noalt;
 void osc52(const byte[] s, int at, int n) { }
+bool ps_touched[4096];

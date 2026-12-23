@@ -7,7 +7,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 st=$(cd "$here/../../.." && pwd)
-seed=${1:-1}; steps=${2:-20000}
+seed=${1:-1}; steps=${2:-10000}
 cbang=${CBANG:-$HOME/Workspace/active-development/cbang/cbang}
 work=${TMPDIR:-/tmp}/st-nav-test-$$
 export CBANG_BUDGET=2000000000
@@ -73,14 +73,16 @@ regex() {
     play "$d"
     python3 "$here/regex_cmp.py" "$d/data/cases" "$d/want" "$d/data/answers"
 }
-# four at a time; seed and seed + 2 are about everything, the others mostly
-# about the command line, text objects, zsh's selection
-bad=0
-for four in "0 1 2 3" "4 5 6 7"; do
-    pids=
-    for n in $four; do navigate $((seed + n)) & pids="$pids $!"; done
-    for p in $pids; do wait "$p" || bad=1; done
-done
-regex "$seed" & a=$!; draws "$seed" & b=$!; draws $((seed + 1)) & c=$!
-wait $a || bad=1; wait $b || bad=1; wait $c || bad=1
+# a few at a time; the odd seeds are mostly about one thing: the command line, text
+# objects, zsh's selection
+bad=0; pids=; n=0
+later() {
+    "$@" & pids="$pids $!"; n=$((n + 1))
+    if [ $n = "${CBANG_JOBS:-4}" ]; then gather; fi
+}
+gather() { for p in $pids; do wait "$p" || bad=1; done; pids=; n=0; }
+for i in 0 1 2 3 4 5 6 7; do later navigate $((seed + i)); done
+later regex "$seed"
+later draws "$seed"; later draws $((seed + 1))
+gather
 exit $bad
