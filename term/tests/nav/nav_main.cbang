@@ -1,0 +1,193 @@
+// The other half of nav_c.c: the same script given to the C!, its state written
+// the same way after every line.
+byte t_in[16000000]; int t_n; int t_at; int t_line;
+byte t_out[16000000]; int t_o; int t_files;
+bool t_first; int t_dump;
+
+void init() {
+    byte line[16];
+    int n = file_read("dump", line) catch { };
+    t_dump = try satoi(line, 0, n);
+    t_n = try file_read("script", t_in); core_tapped = true; t_first = true; }
+
+void t(const byte[] s) { t_o = try sputs(t_out, t_o, s); }
+void i(int v) { t_o = try sputi(t_out, t_o, v); }
+void si(int v) { try t(" "); try i(v); }
+void p(int a, int b) { try si(a); try t(","); try i(b); }
+byte t_hexdigit(int v) { return (byte)(v < 10 ? '0' + v : 'a' + v - 10); }
+void t_hexs(const byte[] s, int n) {
+    for (int k = 0; k < n; k++) {
+        try t_out[t_o] = try t_hexdigit(try s[k] >> 4);
+        try t_out[t_o + 1] = try t_hexdigit(try s[k] & 15);
+        t_o += 2;
+    }
+}
+int t_h;
+void mix(int v) { t_h = (t_h ^ v) * 16777619; }
+void hash(const byte[] name) {
+    try t(" "); try t(name); try t(" ");
+    for (int s = 28; s >= 0; s -= 4) { try t_out[t_o] = try t_hexdigit((t_h >> s) & 15); t_o++; }
+    t_h = -2128831035;
+}
+
+// What the fakes heard, in the order of the calls; core_tap has what was written.
+byte t_calls[1000000]; int t_ncalls; int t_tapped;
+void t_flushtap() {
+    if (core_ntap == t_tapped) { return; }
+    t_ncalls = try sputs(t_calls, t_ncalls, " write:");
+    for (int k = t_tapped; k < core_ntap; k++) { try t_callbyte(try core_tap[k]); }
+    t_tapped = core_ntap;
+}
+void t_callbyte(int b) {
+    if (t_ncalls + 2 > len(t_calls)) { return; }
+    try t_calls[t_ncalls] = try t_hexdigit(b >> 4);
+    try t_calls[t_ncalls + 1] = try t_hexdigit(b & 15);
+    t_ncalls += 2;
+}
+void t_call(const byte[] name, const byte[] s, int n) {
+    try t_flushtap();
+    t_ncalls = try sputs(t_calls, t_ncalls, " ");
+    t_ncalls = try sputs(t_calls, t_ncalls, name);
+    t_ncalls = try sputs(t_calls, t_ncalls, ":");
+    for (int k = 0; k < n && k < 100000; k++) { try t_callbyte(try s[k]); }
+}
+
+void t_state() {
+    VimNav v = vimnav;
+    try i(t_line); try t(" | nav"); try si(v.mode); try p(v.x, v.y); try t(" old"); try p(v.ox, v.oy);
+    try t(" saved"); try si(v.savedx); try t(" entry"); try si(v.scr_at_entry); try t(" anchor"); try p(v.anchor_x, v.anchor_abs_y);
+    try t(" y"); try si(v.pending_y); try t(" forced"); try si(v.forced);
+    try t(" zsh"); try si(v.zsh_cursor); try si(v.zsh_visual); try si(v.zsh_visual_anchor); try si(v.zsh_visual_line);
+    try t(" pend"); try si(v.pending_textobj); try si(v.pending_find); try si(v.last_find_char); try si(v.last_find_forward); try si(v.pending_g);
+    try t(" | term"); try si(term.col); try t("x"); try i(term.row); try t(" scr"); try si(term.scr); try t(" histn"); try si(term.histn);
+    try t(" c"); try p(term.c.x, term.c.y); try t(" mode"); try si(term.mode);
+    if (sel.ob.x == -1) { try t(" | sel none"); }
+    else {
+        try t(" | sel"); try si(sel.mode); try si(sel.type); try si(sel.snap);
+        try t(" nb"); try p(sel.nb.x, sel.nb.y); try t(" ne"); try p(sel.ne.x, sel.ne.y);
+        try t(" ob"); try p(sel.ob.x, sel.ob.y); try t(" oe"); try p(sel.oe.x, sel.oe.y); try t(" alt"); try si(sel.alt);
+    }
+    Point pr = try vimnav_prompt_line_range();
+    try t(" | cur"); try si(try vimnav_curline_y()); try t(" prompt"); try p(pr.x, pr.y);
+    try t(" search"); try si(try search_active() ? 1 : 0); try si(try search_has_pattern() ? 1 : 0);
+    try t(" | line"); try si(cmdline.state); try si(cmdline.mode); try t(" ");
+    try t_out[t_o] = (byte)(cmdline.prefix != 0 ? cmdline.prefix : '-'); t_o++;
+    try t(" input "); try t_hexs(cmdline.input, cmdline.length);
+    try t(" at"); try si(cmdline.cursor); try t(" anchor"); try si(cmdline.anchor);
+    try t(" pend"); try si(cmdline.pending_op); try si(cmdline.pending_textobj); try si(cmdline.pending_f);
+    try t(" f "); try t_hexs(cmdline.last_f, cmdline.last_f_len); try si(cmdline.last_f_dir);
+    try t(" hist"); try si(cmdline.count); try si(cmdline.at);
+    if (cmdline.state == CMDLINE_ERROR) { try t(" error "); try t_hexs(cmdline.err, cmdline.err_len); }
+    try t(" |");
+    t_h = -2128831035;
+    try search_invalidate_cache();
+    for (int y = 0; y < term.row; y++) {
+        int l = try tlineof(y);
+        for (int x = 0; x < term.col; x++) { try mix(l == NOLINE ? 0 : try glyphs[l].g[x].u); }
+    }
+    try hash("text");
+    for (int y = 0; y < term.row; y++) { try mix(try term.dirty[y] ? 1 : 0); try term.dirty[y] = false; }
+    try hash("dirty");
+    for (int y = 0; y < term.row; y++) { for (int x = 0; x < term.col; x++) { try mix(try selected(x, y) ? 1 : 0); } }
+    try hash("selected");
+    if (try search_active()) {
+        for (int y = 0; y < term.row; y++) { for (int x = 0; x < term.col; x++) { try mix(try search_matched(x, y) ? 1 : 0); } }
+    }
+    try hash("matched");
+    if (t_line == t_dump) {                 // data/dump: show the screen after this line
+        for (int y = 0; y < term.row; y++) {
+            for (int x = 0; x < term.col; x++) {
+                if (try search_matched(x, y)) { try t("*"); }
+                t_o += try utf8encode(try glyphs[try tlineof(y)].g[x].u, t_out, t_o);
+            }
+            try t("\n");
+        }
+    }
+    try t(" |");
+    try t_flushtap();
+    t_o = try sput(t_out, t_o, t_calls, 0, t_ncalls);
+    t_ncalls = 0; t_tapped = 0; core_ntap = 0;
+    try t("\n");
+}
+
+void t_key(int k, int state, const byte[] text, int n) {
+    vimnav.y = try imin(vimnav.y, term.row - 1);
+    vimnav.anchor_abs_y = try iclamp(vimnav.anchor_abs_y, -term.histn, term.row - 1);
+    if (try cmdline_active()) { try cmdline_handle_key(k, state, text, n); return; }
+    if (k == XK_Escape && (state & ShiftMask) != 0) {
+        if (vimnav.forced != 0) { try vimnav_exit(); }
+        else if (!try tisvimnav()) { try vimnav_force_enter(); }
+        else { vimnav.forced = 1; try tfulldirt(); }
+        return;
+    }
+    if (try tisvimnav() && try vimnav_handle_key(k, state)) { return; }
+    try t_call("key", text, n);
+}
+
+int t_num() {
+    while (try t_in[t_at] == ' ') { t_at++; }
+    int from = t_at;
+    while (try t_in[t_at] > ' ') { t_at++; }
+    return try satoi(t_in, from, t_at - from);
+}
+int t_unhexdigit(int c) { return c >= 'a' ? c - 'a' + 10 : c - '0'; }
+int t_hex() {
+    while (try t_in[t_at] == ' ') { t_at++; }
+    int v = 0;
+    while (try t_in[t_at] > ' ') { v = v * 16 + try t_unhexdigit(try t_in[t_at]); t_at++; }
+    return v;
+}
+byte t_bytes[1000000];
+int t_unhex() {
+    while (try t_in[t_at] == ' ') { t_at++; }
+    int n = 0;
+    while (try t_in[t_at] > ' ') {
+        try t_bytes[n] = (byte)(try t_unhexdigit(try t_in[t_at]) * 16 + try t_unhexdigit(try t_in[t_at + 1]));
+        n++; t_at += 2;
+    }
+    return n;
+}
+
+void t_step() {
+    int op = try t_in[t_at];
+    t_at++;
+    t_line++;
+    switch (op) {
+        case 'n':
+            int a = try t_num(); int b = try t_num();
+            if (t_first) { try tnew(a, b); } else { byte reset[] = { 27, 'c' }; try ttyparse(reset, 2); try tresize(a, b); }
+            t_first = false;
+            try selinit();
+            try vimnav_exit(); try cmdline_close(); try search_clear();
+            VimNav none;
+            vimnav = none;
+        case 'w': int n = try t_unhex(); try ttyparse(t_bytes, n);
+        case 'r': int c = try t_num(); int d = try t_num(); try tresize(c, d);
+        case 'i': fake_image = try t_num();
+        case 's': int e = try t_num(); int f = try t_num(); int g = try t_num(); try selstart(e, f, g);
+        case 'e': int h = try t_num(); int j = try t_num(); int k = try t_num(); int l = try t_num(); try selextend(h, j, k, l);
+        case 'p': try vimnav_paste_done();
+        case 'k': int key = try t_hex(); int state = try t_num(); int m = try t_unhex(); try t_key(key, state, t_bytes, m);
+        default:
+    }
+    while (try t_in[t_at] != '\n') { t_at++; }
+    t_at++;
+    term.scr = try imin(term.scr, term.histn);
+    win.cw = 10; win.ch = 10; win.w = term.col * 10; win.h = term.row * 10;
+    try t_state();
+}
+
+// The states go to files of 14 MB: states0, states1, ...
+void t_write() {
+    byte name[16];
+    int n = try sputi(name, try sputs(name, 0, "states"), t_files);
+    try name[n] = 0;
+    try file_write(name, t_out, t_o);
+    t_files++;
+    t_o = 0;
+}
+
+void tick() {
+    while (t_at < t_n && budget_left() > 12000000) { try t_step(); if (t_o > 14000000) { try t_write(); return; } }
+    if (t_at >= t_n) { try t_write(); quit(); }
+}

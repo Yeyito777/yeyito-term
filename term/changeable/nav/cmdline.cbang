@@ -82,32 +82,31 @@ void cmdline_close() {
     overlay_version++;
 }
 
+// The search is over or empty: the cursor returns to where it began.
 void cmdline_search_back() {
-    vimnav.x = cmdline.search_x;
-    vimnav.y = cmdline.search_y;
-    term.scr = cmdline.search_scr;
-}
-
-void cmdline_search_cancel() {
-    try search_clear();
     vimnav.ox = vimnav.x;
     vimnav.oy = vimnav.y;
-    try cmdline_search_back();
-    try tfulldirt();
+    try cmdline_search_from();
+    try vimnav_update_selection();
 }
+
+void cmdline_search_from() {
+    vimnav.x = cmdline.search_x;
+    vimnav.y = cmdline.search_y;
+    term.scr = try imin(cmdline.search_scr, term.histn);        // it can have been cleared since
+}
+
+void cmdline_search_cancel() { try search_clear(); try cmdline_search_back(); }
 
 // After every key of a search: look again, from where it began.
 void cmdline_live_search() {
     if (!try cmdline_searching()) { return; }
     if (cmdline.length == 0) {
         if (try search_active()) { try search_clear(); }
-        vimnav.ox = vimnav.x;
-        vimnav.oy = vimnav.y;
         try cmdline_search_back();
-        try tfulldirt();
         return;
     }
-    try cmdline_search_back();
+    try cmdline_search_from();
     try search_execute(cmdline.input, cmdline.length, cmdline.prefix == '/' ? 1 : -1);
 }
 
@@ -503,8 +502,7 @@ bool cmdline_handle_motion(int ksym) {
         case 'l', XK_Right: if (cmdline.cursor < cmdline.length) { try cmdline_right(); try cmdline_clamp(); }
         case '0', XK_Home: cmdline.cursor = 0;
         case '$', XK_End:
-            if (cmdline.length > 0) { cmdline.cursor = cmdline.length - 1; }
-            // onto the last character's last byte, as in the C
+            cmdline.cursor = cmdline.length;
             try cmdline_clamp();
         case 'f', 'F': cmdline.pending_f = ksym;
         case ';', ',': try cmdline_seek_again(ksym);

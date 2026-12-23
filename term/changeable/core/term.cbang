@@ -75,9 +75,10 @@ int tisaltscreen() { return (term.mode & MODE_ALTSCREEN) != 0 ? 1 : 0; }
 int tscrolled() { return term.scr; }
 int thistlen() { return term.histn; }
 
-// The line at row y of what is shown; NOLINE outside it.
+// The line at row y of what is shown, or above or below it when the history is
+// scrolled (a selection can begin there); NOLINE past either end of the buffer.
 int tlineof(int y) {
-    if (y < 0 || y >= term.row) { return NOLINE; }
+    if (y < term.scr - term.histn || y >= term.scr + term.row) { return NOLINE; }
     if (y < term.scr) { return try term.hist[(y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE]; }
     return try term.line[y - term.scr];
 }

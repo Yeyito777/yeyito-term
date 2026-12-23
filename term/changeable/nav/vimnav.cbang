@@ -15,7 +15,7 @@ const int VIMNAV_XK_Hyper_R = 0xffee;
 // The character at a place of the screen, 0 where there is none.
 int vimnav_u(int y, int x) {
     int row = try tlineof(y);
-    if (row == NOLINE || x < 0 || x >= MAXCOL) { return 0; }
+    if (row == NOLINE || x < 0 || x >= term.col || x >= MAXCOL) { return 0; }
     return try glyphs[row].g[x].u;
 }
 

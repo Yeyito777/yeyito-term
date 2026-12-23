@@ -34,7 +34,7 @@ bool search_matched(int x, int y) {
     if (y != search_row) {
         search_row = y;
         fill(search_hit, false);
-        int row = try tviewline(y);
+        int row = try tlineof(y);
         int cols = try search_cols();
         if (rx_ok && row != NOLINE) {
             if (!rx_table || try rx_line_may(row, cols)) {
@@ -165,7 +165,7 @@ void search_go(int dir) {
         }
         if (col >= 0) { try search_goto(number, col); }
     }
-    try tfulldirt();
+    try vimnav_update_selection();      // which reaches to the match; and all is drawn anew
 }
 
 void search_execute(const byte[] pattern, int n, int direction) {
@@ -174,7 +174,7 @@ void search_execute(const byte[] pattern, int n, int direction) {
     if (!try rx_compile(pattern, n)) {
         // Not a regular expression yet, as "[" while typing: nothing is found.
         search_row = NOROW;
-        try tfulldirt();
+        try vimnav_update_selection();
         return;
     }
     search_direction = direction;
