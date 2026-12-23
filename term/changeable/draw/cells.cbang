@@ -31,7 +31,7 @@ int draw_ceil(double v) { return (int)ceil(v); }
 
 void draw_setplatform() {
     draw_mac = try on_mac();
-    draw_scale = window_scale();
+    draw_scale = draw_mac ? (double)window_scale() : 1.0d;       // the C on X11 knows no scale
     if (draw_scale < 1.0d) { draw_scale = 1.0d; }
     draw_pt = draw_mac ? try imax(1, try draw_round(draw_scale)) : 1;
     borderpx = draw_mac ? BORDER_POINTS * draw_pt : BORDER_POINTS;
@@ -102,7 +102,7 @@ void draw_loadfonts(double px) {
     if (draw_basefont != 0) { try font_close(draw_basefont); }
     draw_basefont = opened;
     draw_basem = try font_metrics(draw_basefont);
-    usedfontsize = own ? draw_basem.px / draw_scale : px;
+    usedfontsize = own ? draw_basem.px : px;
     if (own) { defaultfontsize = usedfontsize; }
     double high = !draw_mac && draw_graphicsmode ? 0.8d : 1.0d;
     // The C gives the font it takes by itself on macOS a hair more room.

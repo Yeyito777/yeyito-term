@@ -7,7 +7,7 @@ import numpy as np
 b = open(sys.argv[1], 'rb').read()
 asc, desc, lead, cw, ch = struct.unpack('<5d', b[:40]); n, = struct.unpack('<i', b[64:68]); at = 68
 fix = lambda v: int(round(v * 65536))
-head = struct.pack('<8i', n, fix(22), *[fix(v) for v in (asc, desc, cw)] * 2)
+head = struct.pack('<8i', n, fix(11), *[fix(v) for v in (asc, desc, cw)] * 2)
 recs, data = b'', b''
 def shifted(p, fx, fy):             # p moved right and down by a fraction, linear
     q = np.zeros((p.shape[0] + 1, p.shape[1] + 1, 4)); h, w = p.shape[:2]
