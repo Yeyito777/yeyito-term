@@ -1,15 +1,441 @@
-// GFX. Videos in the terminal (a=v): video.c and the players. STUB.
+// GFX. Videos in the terminal (a=v, docs/video.md): what programs send and are
+// told (video.c, and process_video in graphics.c). The players: player.cbang.
 
-// Every tick with videos open: choose the pictures due now, feed the decoders and
-// the sound. Milliseconds until it is to be called again, or -1.
-double video_tick() { return -1.0d; }
-bool video_changed() { return false; }                              // a picture shown last frame is no longer the one; asking clears it
-void video_begin_frame() { }
+const int VIDEO_OPEN_MAX = 4;
+const int VIDEO_SIDE_MAX = 4096;
+const int VIDEO_TEXT_MAX = 1024;
+const int VIDEO_QUEUE_MAX = 67108864;       // bytes sent and not yet begun on, for each
+const int VIDEO_PACKET_MAX = 16777216;      // one picture's bytes: what a decoder takes at once
+const int VIDEO_HEADER = 10;
+const long VIDEO_NONE = -9223372036854775808L;     // no time
+const long VIDEO_PTS_MAX = 4611686018427387904L;
 
-// The picture a player shows now, as three GPU_R8 textures (Y, Cb, Cr).
-struct VideoFrameView { bool ok; int width; int height; int y; int cb; int cr; int matrix; bool fullrange; }
-VideoFrameView video_frame(int video) { VideoFrameView v; return v; }
-void video_drawn(int video) { }
+// What went wrong. All of it is told when a command fails, the word before the
+// colon by a status.
+const int VE_NONE = 0;
+const int VE_UNAVAILABLE = 1;
+const int VE_NOT_FOUND = 2;
+const int VE_COMMAND = 3;
+const int VE_CONFIG_LONG = 4;
+const int VE_VIDEO_CODEC = 5;
+const int VE_AUDIO_CODEC = 6;
+const int VE_CONFIG = 7;
+const int VE_NO_STREAM = 8;
+const int VE_NO_SIZE = 9;
+const int VE_NO_RATE = 10;
+const int VE_PACKET = 11;
+const int VE_SETTINGS_LONG = 12;
+const int VE_SETTINGS = 13;
+const int VE_TOO_MANY = 14;
+const int VE_IMAGES = 15;
+const int VE_NO_H264 = 16;
+const int VE_NO_AAC = 17;
+const int VE_STREAM = 18;
+const int VE_QUEUE = 19;
+const int VE_BAD_VIDEO = 20;
+const int VE_BAD_AUDIO = 21;
+const int VE_TOO_BIG = 22;
+const int VE_PACKET_LONG = 23;
+const int VE_MEMORY = 24;
 
-void video_close(int video) { }
-void video_command(GraphicsCommand c, int first, int n, bool available) { }
+int video_say(int e, byte[] dst, int at) {
+    switch (e) {
+        case VE_UNAVAILABLE: return try sputs(dst, at, "ENOSYS:video unavailable");
+        case VE_NOT_FOUND: return try sputs(dst, at, "ENOENT:video not found");
+        case VE_COMMAND: return try sputs(dst, at, "EINVAL:unknown video command");
+        case VE_CONFIG_LONG: return try sputs(dst, at, "E2BIG:video configuration too long");
+        case VE_VIDEO_CODEC: return try sputs(dst, at, "ENOTSUP:unsupported video codec");
+        case VE_AUDIO_CODEC: return try sputs(dst, at, "ENOTSUP:unsupported audio codec");
+        case VE_CONFIG: return try sputs(dst, at, "EINVAL:invalid video configuration");
+        case VE_NO_STREAM: return try sputs(dst, at, "EINVAL:video needs a video or audio stream");
+        case VE_NO_SIZE: return try sputs(dst, at, "EINVAL:video needs width and height");
+        case VE_NO_RATE: return try sputs(dst, at, "EINVAL:audio needs rate and channels");
+        case VE_PACKET: return try sputs(dst, at, "EINVAL:invalid video packet");
+        case VE_SETTINGS_LONG: return try sputs(dst, at, "E2BIG:video settings too long");
+        case VE_SETTINGS: return try sputs(dst, at, "EINVAL:invalid video settings");
+        case VE_TOO_MANY: return try sputs(dst, at, "ENOSPC:too many open videos");
+        case VE_IMAGES: return try sputs(dst, at, "ENOMEM:too many images");
+        case VE_NO_H264: return try sputs(dst, at, "ENOTSUP:H.264 decoder unavailable");
+        case VE_NO_AAC: return try sputs(dst, at, "ENOTSUP:AAC decoder unavailable");
+        case VE_STREAM: return try sputs(dst, at, "EINVAL:packet for a stream the video does not have");
+        case VE_QUEUE: return try sputs(dst, at, "ENOBUFS:video queue full");
+        case VE_BAD_VIDEO: return try sputs(dst, at, "EBADMSG:undecodable video");
+        case VE_BAD_AUDIO: return try sputs(dst, at, "EBADMSG:undecodable audio");
+        case VE_TOO_BIG: return try sputs(dst, at, "E2BIG:video frames larger than 4096x4096");
+        case VE_PACKET_LONG: return try sputs(dst, at, "E2BIG:video packet too large");
+        case VE_MEMORY: return try sputs(dst, at, "ENOMEM:video player allocation failed");
+        default: return try sputs(dst, at, "OK");
+    }
+}
+
+// Texts of "key=value" with spaces between ------------------------------------
+
+byte video_text[1024];
+int video_text_n;
+struct VideoField { int key; int key_n; int value; int value_n; }
+int video_at;                               // where the next field begins
+
+// The payload as text; false: longer than a text may be.
+bool video_text_take(int first, int n) {
+    if (n > VIDEO_TEXT_MAX) { video_text_n = 0; return false; }
+    if (n > 0) { try bytes_copy(video_text, 0, blk_bytes[first].b, 0, n); }
+    video_text_n = n;
+    video_at = 0;
+    return true;
+}
+
+bool video_space(int c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
+
+// 1: a field, 0: no more, -1: something that is none.
+int video_next(VideoField@ f) {
+    int p = video_at;
+    int end = video_text_n;
+    while (p < end && try video_space(try video_text[p])) { p++; }
+    if (p == end) { video_at = p; return 0; }
+    int start = p;
+    int equals = -1;
+    while (p < end && !try video_space(try video_text[p])) {
+        if (equals < 0 && try video_text[p] == '=') { equals = p; }
+        p++;
+    }
+    video_at = p;
+    if (equals < 0 || equals == start) { return -1; }
+    try f.key = start; try f.key_n = equals - start;
+    try f.value = equals + 1; try f.value_n = p - equals - 1;
+    return 1;
+}
+
+bool video_key(VideoField@ f, const byte[] name) { return try sis(video_text, try f.key, try f.key_n, name); }
+bool video_value(VideoField@ f, const byte[] what) { return try sis(video_text, try f.value, try f.value_n, what); }
+
+long video_number; double video_fraction;   // what the next two read
+
+bool video_int(VideoField@ f) {
+    int i = try f.value; int end = i + try f.value_n;
+    bool minus = i < end && try video_text[i] == '-';
+    if (minus) { i++; }
+    if (i == end || end - i > 19) { return false; }
+    long v = 0L;
+    while (i < end) {
+        int c = try video_text[i];
+        if (c < '0' || c > '9') { return false; }
+        v = v * 10L + (c - '0');
+        i++;
+    }
+    if (v < 0L) { return false; }           // past 2^63
+    video_number = minus ? -v : v;
+    return true;
+}
+
+bool video_range(VideoField@ f, int lo, int hi) { return try video_int(f) && video_number >= (long)lo && video_number <= (long)hi; }
+
+// A fraction from 0 to 1, as "0", "1", "0.25" or ".5".
+bool video_unit(VideoField@ f) {
+    int i = try f.value; int end = i + try f.value_n;
+    if (i == end || end - i > 16) { return false; }
+    double v = 0.0d; double scale = 1.0d;
+    bool point = false; bool digits = false;
+    while (i < end) {
+        int c = try video_text[i];
+        i++;
+        if (c == '.' && !point) { point = true; continue; }
+        if (c < '0' || c > '9') { return false; }
+        digits = true;
+        if (point) { scale = scale / 10.0d; v += (c - '0') * scale; }
+        else { v = v * 10.0d + (c - '0'); }
+    }
+    video_fraction = v;
+    return digits && v <= 1.0d;
+}
+
+int video_hex(int c) {
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+    if (c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+    return -1;
+}
+
+struct VideoConfig {
+    bool video; int width; int height;
+    bool audio; int rate; int channels;
+    byte setup[64]; int setup_n;            // the AudioSpecificConfig
+    int prebuffer;                          // milliseconds
+    bool paused; double volume;
+}
+VideoConfig video_config;                   // the last one read
+
+// An AudioSpecificConfig for AAC-LC of this rate.
+void video_aac_setup() {
+    int rate = video_config.rate;
+    int rates[] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
+    int i = 0;
+    while (i < len(rates) && try rates[i] != rate) { i++; }
+    long bits = 2L; int width = 5;
+    if (i < len(rates)) { bits = (bits << 4) | (long)i; width += 4; }
+    else { bits = (((bits << 4) | 15L) << 24) | (long)rate; width += 28; }
+    bits = ((bits << 4) | (long)video_config.channels) << 3;
+    width += 7;
+    int n = (width + 7) / 8;
+    bits = bits << (n * 8 - width);
+    for (int k = 0; k < n; k++) { try video_config.setup[k] = (byte)(int)((bits >> (8 * (n - 1 - k))) & 255L); }
+    video_config.setup_n = n;
+}
+
+// video_parse_config(): VE_
+int video_read_config() {
+    VideoConfig blank;
+    blank.prebuffer = 300; blank.volume = 1.0d;
+    video_config = blank;
+    VideoField@ f = try new VideoField;
+    int e = video_config_fields(f) catch (x) { free f catch { } fail x; }
+    try free f;
+    if (e != VE_NONE) { return e; }
+    if (!video_config.video && !video_config.audio) { return VE_NO_STREAM; }
+    if (video_config.video && (video_config.width == 0 || video_config.height == 0)) { return VE_NO_SIZE; }
+    if (!video_config.video) {
+        // sound alone is still an image; give it a pixel
+        video_config.width = try imax(1, video_config.width); video_config.height = try imax(1, video_config.height);
+    }
+    if (video_config.audio) {
+        if (video_config.rate == 0 || video_config.channels == 0) { return VE_NO_RATE; }
+        if (video_config.setup_n == 0) { try video_aac_setup(); }
+    }
+    return VE_NONE;
+}
+
+int video_config_fields(VideoField@ f) {
+    int more = 0;
+    while (true) {
+        more = try video_next(f);
+        if (more <= 0) { return more < 0 ? VE_CONFIG : VE_NONE; }
+        if (try video_key(f, "video")) {
+            if (!try video_value(f, "h264")) { return VE_VIDEO_CODEC; }
+            video_config.video = true;
+        } else if (try video_key(f, "audio")) {
+            if (!try video_value(f, "aac")) { return VE_AUDIO_CODEC; }
+            video_config.audio = true;
+        } else if (try video_key(f, "width")) {
+            if (!try video_range(f, 1, VIDEO_SIDE_MAX)) { return VE_CONFIG; }
+            video_config.width = (int)video_number;
+        } else if (try video_key(f, "height")) {
+            if (!try video_range(f, 1, VIDEO_SIDE_MAX)) { return VE_CONFIG; }
+            video_config.height = (int)video_number;
+        } else if (try video_key(f, "rate")) {
+            if (!try video_range(f, 8000, 96000)) { return VE_CONFIG; }
+            video_config.rate = (int)video_number;
+        } else if (try video_key(f, "channels")) {
+            if (!try video_range(f, 1, 2)) { return VE_CONFIG; }
+            video_config.channels = (int)video_number;
+        } else if (try video_key(f, "prebuffer")) {
+            if (!try video_range(f, 0, 10000)) { return VE_CONFIG; }
+            video_config.prebuffer = (int)video_number;
+        } else if (try video_key(f, "pause")) {
+            if (!try video_range(f, 0, 1)) { return VE_CONFIG; }
+            video_config.paused = video_number != 0L;
+        } else if (try video_key(f, "volume")) {
+            if (!try video_unit(f)) { return VE_CONFIG; }
+            video_config.volume = video_fraction;
+        } else if (try video_key(f, "config")) {
+            int n = try f.value_n; int at = try f.value;
+            if (n == 0 || (n & 1) != 0 || n / 2 > len(video_config.setup)) { return VE_CONFIG; }
+            for (int i = 0; i < n / 2; i++) {
+                int hi = try video_hex(try video_text[at + 2 * i]); int lo = try video_hex(try video_text[at + 2 * i + 1]);
+                if (hi < 0 || lo < 0) { return VE_CONFIG; }
+                try video_config.setup[i] = (byte)((hi << 4) | lo);
+            }
+            video_config.setup_n = n / 2;
+        }
+    }
+    return VE_NONE;
+}
+
+// One number of the text by its name; false if it is not there.
+bool video_text_int(const byte[] name) {
+    VideoField@ f = try new VideoField;
+    bool found = video_find_int(f, name) catch (x) { free f catch { } fail x; }
+    try free f;
+    return found;
+}
+
+bool video_find_int(VideoField@ f, const byte[] name) {
+    while (try video_next(f) > 0) {
+        if (try video_key(f, name)) { return try video_int(f); }
+    }
+    return false;
+}
+
+int video_set_pause; double video_set_volume;      // -1: not said
+
+// video_parse_settings()
+int video_read_settings(VideoField@ f) {
+    video_set_pause = -1; video_set_volume = -1.0d;
+    while (true) {
+        int more = try video_next(f);
+        if (more <= 0) { return more < 0 ? VE_SETTINGS : VE_NONE; }
+        if (try video_key(f, "pause")) {
+            if (!try video_range(f, 0, 1)) { return VE_SETTINGS; }
+            video_set_pause = (int)video_number;
+        } else if (try video_key(f, "volume")) {
+            if (!try video_unit(f)) { return VE_SETTINGS; }
+            video_set_volume = video_fraction;
+        }
+    }
+    return VE_NONE;
+}
+
+// Commands -------------------------------------------------------------------
+
+byte video_message[512]; int video_message_n;
+
+// What to answer a=v with. Queries are answered unless q=2, other good news
+// unless q=1.
+void video_reply(GraphicsCommand c, bool query, bool good) {
+    if (!c.has_id || c.quiet >= 2 || (good && !query && c.quiet >= 1)) { return; }
+    graphics_response[0] = 27;
+    int at = try sputs(graphics_response, 1, "_Gi=");
+    at = try gfx_number(graphics_response, at, c.id);
+    at = try sputs(graphics_response, at, ";");
+    at = try sput(graphics_response, at, video_message, 0, video_message_n);
+    try graphics_response[at] = 27; try graphics_response[at + 1] = '\\';
+    gfx_result.response_len = at + 2;
+}
+
+void video_answer(GraphicsCommand c, bool query, int e) {
+    video_message_n = try video_say(e, video_message, 0);
+    try video_reply(c, query, e == VE_NONE);
+}
+
+int video_field_say(int at, const byte[] name, long v) {
+    at = try sputs(video_message, at, name);
+    return try gfx_number(video_message, at, v);
+}
+
+// video_format_status()
+void video_say_status(VideoStatus s, bool has_seq, long seq, long received) {
+    int at = try sputs(video_message, 0, "OK ");
+    if (has_seq) { at = try video_field_say(at, "seq=", seq); at = try sputs(video_message, at, " "); }
+    at = try sputs(video_message, at, "state=");
+    switch (s.state) {
+        case VS_PLAYING: at = try sputs(video_message, at, "playing");
+        case VS_PAUSED: at = try sputs(video_message, at, "paused");
+        case VS_ENDED: at = try sputs(video_message, at, "ended");
+        default: at = try sputs(video_message, at, "buffering");
+    }
+    at = try video_field_say(at, " pos=", s.position == VIDEO_NONE ? -1L : s.position);
+    at = try video_field_say(at, " vbuf=", s.video_end == VIDEO_NONE ? -1L : s.video_end);
+    at = try video_field_say(at, " abuf=", s.audio_end == VIDEO_NONE ? -1L : s.audio_end);
+    at = try video_field_say(at, " shown=", s.shown);
+    at = try video_field_say(at, " dropped=", s.dropped);
+    at = try video_field_say(at, " rx=", received);
+    if (s.wrong != VE_NONE) {
+        at = try sputs(video_message, at, " error=");
+        int end = try video_say(s.wrong, video_message, at);
+        while (at < end && try video_message[at] != ':') { at++; }
+    }
+    video_message_n = at;
+}
+
+// open_video()
+int video_open(GraphicsCommand c, int first, int n) {
+    if (!try video_text_take(first, n)) { return VE_CONFIG_LONG; }
+    int e = try video_read_config();
+    if (e != VE_NONE) { return e; }
+    int old = try gfx_find_id(c.id);
+    if (gfx_video_count - (old != 0 && try gfx_images[old].video != 0 ? 1 : 0) >= VIDEO_OPEN_MAX) { return VE_TOO_MANY; }
+    while (gfx_image_count >= GR_COUNT_MAX && old == 0) { if (!try gfx_evict(0)) { return VE_IMAGES; } }
+    int p = try player_open();
+    if (p < 0) { return -p; }
+    if (old != 0) {
+        if (try gfx_images[old].placed > 0) { gfx_result.redraw = 1; }
+        try gfx_image_delete(old);
+    }
+    int i = try gfx_image_new();
+    try gfx_images[i].id = c.id;
+    try gfx_images[i].width = video_config.width; try gfx_images[i].height = video_config.height;
+    try gfx_images[i].opaque = 1;
+    try gfx_images[i].video = p;
+    gfx_video_count++;
+    return VE_NONE;
+}
+
+byte video_packet[VIDEO_PACKET_MAX];
+
+// One packet: which stream, whether decoding can begin with it, when it is to
+// be seen or heard, and its data.
+int video_take_packet(int p, int first, int n) {
+    if (n <= VIDEO_HEADER) { return VE_PACKET; }
+    byte head[16];
+    try bytes_copy(head, 0, blk_bytes[first].b, 0, VIDEO_HEADER);
+    if (head[0] > 1 || (head[1] & 254) != 0) { return VE_PACKET; }
+    long pts = 0L;
+    for (int i = 2; i < 10; i++) { pts = (pts << 8) | (long)(try head[i]); }
+    if (pts > VIDEO_PTS_MAX || pts < -VIDEO_PTS_MAX) { return VE_PACKET; }
+    bool video = head[0] == 0;
+    int e = try player_takes(p, video, n - VIDEO_HEADER);
+    if (e != VE_NONE) { return e; }
+    int to = 0; int from = VIDEO_HEADER; int left = n - VIDEO_HEADER; int b = first;
+    while (left > 0) {
+        int k = try imin(left, BLK_BYTES - from);
+        try bytes_copy(video_packet, to, blk_bytes[b].b, from, k);
+        to += k; left -= k; from = 0;
+        b = try blk_bytes[b].next;
+    }
+    return try player_packet(p, video, pts, n - VIDEO_HEADER);
+}
+
+// process_video(). The payload is a chain of ByteBlocks.
+void video_command(GraphicsCommand c, int first, int n, bool available) {
+    if (!c.has_id || c.has_number) { return; }      // there is nowhere to send an answer
+    if (!available) { try video_answer(c, c.kind == 'c' || c.kind == 'q', VE_UNAVAILABLE); return; }
+    if (c.kind == 'c') {
+        video_message_n = try sputs(video_message, 0, "OK video=h264 audio=aac max=4096x4096");
+        try video_reply(c, true, true);
+        return;
+    }
+    if (c.kind == 'o') { try video_answer(c, false, try video_open(c, first, n)); return; }
+    int image = try gfx_find_id(c.id);
+    if (image == 0 || try gfx_images[image].video == 0) {
+        if (c.kind != 'd') { try video_answer(c, c.kind == 'q', VE_NOT_FOUND); }
+        return;
+    }
+    try gfx_images[image].access = try gfx_touch();
+    int p = try gfx_images[image].video;
+    int e = VE_NONE;
+    switch (c.kind) {
+        case 'd': {
+            // never answered: the first thing wrong waits for a query
+            try gfx_images[image].video_received += (long)n;
+            e = try video_take_packet(p, first, n);
+            if (e != VE_NONE && try gfx_images[image].video_error == VE_NONE) { try gfx_images[image].video_error = e; }
+            return;
+        }
+        case 'f': {
+            long start = try video_text_take(first, n) && try video_text_int("start") ? video_number : VIDEO_NONE;
+            try player_flush(p, start);
+            try gfx_images[image].video_error = VE_NONE;
+        }
+        case 's': {
+            if (!try video_text_take(first, n)) { e = VE_SETTINGS_LONG; }
+            else {
+                VideoField@ f = try new VideoField;
+                e = video_read_settings(f) catch (x) { free f catch { } fail x; }
+                try free f;
+            }
+            if (e == VE_NONE && video_set_pause >= 0) { try player_pause(p, video_set_pause != 0); }
+            if (e == VE_NONE && video_set_volume >= 0.0d) { try player_volume(p, video_set_volume); }
+        }
+        case 'e': try player_end(p);
+        case 'q': {
+            bool has_seq = try video_text_take(first, n) && try video_text_int("seq");
+            VideoStatus s = try player_status(p);
+            if (try gfx_images[image].video_error != VE_NONE) { s.wrong = try gfx_images[image].video_error; }
+            try video_say_status(s, has_seq, video_number, try gfx_images[image].video_received);
+            try video_reply(c, true, true);
+            return;
+        }
+        default: e = VE_COMMAND;
+    }
+    try video_answer(c, false, e);
+}
+
+void video_close(int video) { try player_close(video); }

@@ -1,0 +1,232 @@
+// GFX. The sound of videos: that of all of them mixed and given to the machine a
+// little ahead. What it has not begun on can be taken back, so pausing, seeking
+// and the volume are heard at once. Each player knows which of its samples is
+// being heard: that is its clock.
+
+const int VM_AHEAD = 9600;                  // frames (48 a millisecond) given ahead: the terminal may be busy that long
+const int VM_LOW = 4800;                    // with fewer it is given more
+const int VM_PIECE = 512;                   // mixed at a time
+const int VM_RING = 16384;                  // frames each player keeps, heard ones too in case they are taken back
+const int VM_STOCK = 4096;                  // decoded ahead of the mixing
+
+struct SoundRun { long at; long pts; }      // from the player's frame `at` on, times follow each other from pts
+struct SoundMix { long start; long at; int n; }    // the player's n frames from `at` were given as the machine's frames from `start`
+
+struct VideoSound {
+    long end; long given;                   // frames decoded, and of those given to the machine; they only grow
+    SoundRun runs[256]; long run_first; long run_end;
+    SoundMix mixes[64]; long mix_first; long mix_end;
+    bool on;                                // it is to be heard
+}
+VideoSound vm_sound[6];
+float vm_ring[6][32768];
+float vm_piece[1024]; float vm_read[512];
+long vm_given;                              // frames given to the machine since the start
+long vm_woken;                              // vm_given when sound was last put in the empty machine: it may take a while to begin
+long vm_empty_at;                           // when it was seen with nothing left; 0: it has some
+
+// The frame the machine is playing now, of those it was given.
+long vm_heard(long now) {
+    int queued = try vm_queued();
+    long late = (long)(try vm_latency());
+    if (queued > 0) { vm_empty_at = 0L; }
+    else {
+        // the last of it is still on its way to the ear
+        if (vm_empty_at == 0L) { vm_empty_at = now; }
+        late = late - (now - vm_empty_at) * 48L / 1000L;
+        if (late < 0L) { late = 0L; }
+    }
+    long h = vm_given - (long)queued - late;
+    return h > 0L ? h : 0L;
+}
+
+// It plays what it was given, and is not still being opened.
+bool vm_moving() { return vm_given - (long)(try vm_queued()) > vm_woken; }
+
+void vm_clear(int p) {
+    try vm_sound[p].given = try vm_sound[p].end;
+    try vm_sound[p].run_first = try vm_sound[p].run_end;
+    try vm_sound[p].mix_first = try vm_sound[p].mix_end;
+}
+
+// Take back what the machine has not begun to play.
+void vm_take_back() {
+    int n = try vm_unqueue();
+    if (n <= 0) { return; }
+    vm_given -= (long)n;
+    for (int p = 1; p < len(vm_sound); p++) {
+        while (try vm_sound[p].mix_end > try vm_sound[p].mix_first) {
+            int i = (int)((try vm_sound[p].mix_end - 1L) & 63L);
+            SoundMix m = try vm_sound[p].mixes[i];
+            long over = m.start + (long)m.n - vm_given;
+            if (over <= 0L) { break; }
+            if (over < (long)m.n) {
+                try vm_sound[p].mixes[i].n = m.n - (int)over;
+                try vm_sound[p].given -= over;
+                break;
+            }
+            try vm_sound[p].given -= (long)m.n;
+            try vm_sound[p].mix_end -= 1L;
+        }
+    }
+}
+
+// Samples from the decoder, those before `start` left out.
+void vm_decode(int p, int decoder, long start) {
+    while (try vm_sound[p].end - try vm_sound[p].given < (long)VM_STOCK && decoder_ready(decoder) > 0) {
+        if (try vm_sound[p].run_end - try vm_sound[p].run_first >= 255L) { return; }
+        long pts = try decoder_time(decoder, 0);
+        int n = try decoder_sound(decoder, vm_read);
+        if (n <= 0) { return; }
+        int skip = 0;
+        if (start != VIDEO_NONE && pts < start) {
+            long s = (start - pts) * 48L / 1000L;
+            if (s >= (long)n) { continue; }
+            skip = (int)s;
+            pts = start;
+        }
+        long end = try vm_sound[p].end;
+        long expected = VIDEO_NONE;
+        if (try vm_sound[p].run_end > try vm_sound[p].run_first) {
+            SoundRun r = try vm_sound[p].runs[(int)((vm_sound[p].run_end - 1L) & 255L)];
+            expected = r.pts + (end - r.at) * 1000L / 48L;
+        }
+        if (expected == VIDEO_NONE || pts - expected > 200L || expected - pts > 200L) {
+            int i = (int)(try vm_sound[p].run_end & 255L);
+            try vm_sound[p].runs[i].at = end;
+            try vm_sound[p].runs[i].pts = pts;
+            try vm_sound[p].run_end += 1L;
+        }
+        for (int i = skip; i < n; i++) {
+            int to = (int)(end & (long)(VM_RING - 1)) * 2;
+            try vm_ring[p][to] = try vm_read[2 * i];
+            try vm_ring[p][to + 1] = try vm_read[2 * i + 1];
+            end += 1L;
+        }
+        try vm_sound[p].end = end;
+    }
+}
+
+// The time of the sample being heard, or that will be first; VIDEO_NONE if
+// there is none yet. `early`: before the first is heard, the time it will take until then goes off.
+long vm_position(int p, long now, bool early) {
+    long heard = try vm_heard(now);
+    long at = try vm_sound[p].given; long before = 0L;
+    // older ones are over
+    while (try vm_sound[p].mix_end - try vm_sound[p].mix_first > 1L &&
+        try vm_sound[p].mixes[(int)((vm_sound[p].mix_first + 1L) & 63L)].start <= heard) { try vm_sound[p].mix_first += 1L; }
+    if (try vm_sound[p].mix_end > try vm_sound[p].mix_first) {
+        SoundMix m = try vm_sound[p].mixes[(int)(vm_sound[p].mix_first & 63L)];
+        long into = heard - m.start;
+        if (into < 0L) { if (early) { before = -into; } into = 0L; }
+        if (into > (long)m.n) { into = (long)m.n; }
+        at = m.at + into;
+    }
+    while (try vm_sound[p].run_end - try vm_sound[p].run_first > 1L &&
+        try vm_sound[p].runs[(int)((vm_sound[p].run_first + 1L) & 255L)].at <= at) { try vm_sound[p].run_first += 1L; }
+    if (try vm_sound[p].run_end == try vm_sound[p].run_first) { return VIDEO_NONE; }
+    SoundRun r = try vm_sound[p].runs[(int)(vm_sound[p].run_first & 255L)];
+    return r.pts + (at > r.at ? (at - r.at) * 1000L / 48L : 0L) - before * 1000L / 48L;
+}
+
+// Whether all that was decoded has been heard, or will be within `but` frames.
+bool vm_all_heard(int p, long now, long but) {
+    if (try vm_sound[p].end > try vm_sound[p].given) { return false; }
+    if (try vm_sound[p].mix_end == try vm_sound[p].mix_first) { return true; }
+    SoundMix m = try vm_sound[p].mixes[(int)((vm_sound[p].mix_end - 1L) & 63L)];
+    return try vm_heard(now) + but >= m.start + (long)m.n;
+}
+
+// One player's part of a piece, added to it.
+void vm_add(int p, float volume) {
+    long at = try vm_sound[p].given;
+    int n = (int)(try vm_sound[p].end - at);
+    if (n > VM_PIECE) { n = VM_PIECE; }
+    if (n <= 0) { return; }
+    int from = (int)(at & (long)(VM_RING - 1));
+    for (int i = 0; i < n; i++) {
+        int k = ((from + i) & (VM_RING - 1)) * 2;
+        try vm_piece[2 * i] += try vm_ring[p][k] * volume;
+        try vm_piece[2 * i + 1] += try vm_ring[p][k + 1] * volume;
+    }
+    long last = try vm_sound[p].mix_end - 1L;
+    if (last >= try vm_sound[p].mix_first) {
+        int i = (int)(last & 63L);
+        SoundMix m = try vm_sound[p].mixes[i];
+        if (m.at + (long)m.n == at && m.start + (long)m.n == vm_given) {
+            try vm_sound[p].mixes[i].n = m.n + n;
+            try vm_sound[p].given = at + (long)n;
+            return;
+        }
+    }
+    if (last - try vm_sound[p].mix_first >= 62L) { try vm_sound[p].mix_first += 1L; }
+    int i = (int)((last + 1L) & 63L);
+    try vm_sound[p].mixes[i].start = vm_given;
+    try vm_sound[p].mixes[i].at = at;
+    try vm_sound[p].mixes[i].n = n;
+    try vm_sound[p].mix_end = last + 2L;
+    try vm_sound[p].given = at + (long)n;
+}
+
+// The machine's frame up to which a player's sound was given, no less than the
+// one being played.
+long vm_until(int p) {
+    long until = vm_given - (long)(try vm_queued());
+    if (try vm_sound[p].mix_end > try vm_sound[p].mix_first) {
+        SoundMix m = try vm_sound[p].mixes[(int)((vm_sound[p].mix_end - 1L) & 63L)];
+        if (m.start + (long)m.n > until) { until = m.start + (long)m.n; }
+    }
+    return until;
+}
+
+// Whether a player has something to be mixed: a whole piece, or less if no more
+// is to come or it is about to run out.
+bool vm_has(int p) {
+    long have = try vm_sound[p].end - try vm_sound[p].given;
+    if (have <= 0L || have >= (long)VM_PIECE) { return have > 0L; }
+    return try player_sound_over(p) || try vm_until(p) - (vm_given - (long)(try vm_queued())) < (long)VM_LOW;
+}
+
+// Whether a player has sound for a time the machine already has other sound
+// for: it began while others play, or its own came late.
+bool vm_behind(int p) {
+    if (!try vm_has(p)) { return false; }
+    long until = try vm_until(p);
+    // right after its own no hole is left, however short
+    return vm_given - until >= (until > vm_given - (long)(try vm_queued()) ? 1L : (long)VM_PIECE);
+}
+
+// Give the machine sound until it has enough.
+void vm_fill() {
+    for (int p = 1; p < len(vm_sound); p++) {
+        if (!try vm_sound[p].on) { continue; }
+        try player_sound(p);
+        if (try vm_behind(p)) { try vm_take_back(); break; }
+    }
+    while (true) {
+        int queued = try vm_queued();
+        if (queued >= VM_AHEAD) { return; }
+        bool any = false;
+        bool ready[6];
+        for (int p = 1; p < len(vm_sound); p++) {
+            if (!try vm_sound[p].on) { continue; }
+            try player_sound(p);
+            if (try vm_has(p)) { try ready[p] = true; any = true; }
+        }
+        if (!any) { return; }
+        fill(vm_piece, 0.0);
+        for (int p = 1; p < len(vm_sound); p++) { if (try ready[p]) { try vm_add(p, try player_loudness(p)); } }
+        if (queued == 0) { vm_woken = vm_given; }
+        int n = try vm_push(vm_piece);
+        if (n < VM_PIECE) { return; }
+        vm_given += (long)n;
+    }
+}
+
+// Milliseconds until more is needed, -1 if none is.
+double vm_due() {
+    for (int p = 1; p < len(vm_sound); p++) {
+        if (try vm_sound[p].on) { return (double)(try imax(480, try vm_queued() - VM_LOW)) / 48.0d; }
+    }
+    return -1.0d;
+}

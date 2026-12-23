@@ -1,0 +1,13 @@
+// GFX. What the players need of the machine, apart so that the tests can have a
+// clock and a sound device of their own.
+
+const int VM_LATENCY = 1024;                // frames: what lies between the queue and the ear, about
+
+long player_now() { return time_us(); }
+int vm_queued() { return audio_queued(); }
+int vm_push(const float[] piece) { return audio_push(piece); }
+int vm_unqueue() { return audio_unqueue(); }
+int vm_latency() { return VM_LATENCY; }
+// The display's refreshes: how far apart, and when one was.
+long player_display_period() { return (long)refresh_us(); }
+long player_display_at() { return frame_us(); }

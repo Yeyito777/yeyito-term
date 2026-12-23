@@ -1,0 +1,43 @@
+// In place of gfx/videodevice.cbang: a clock the test moves and a sound device
+// that plays exactly as fast.
+long tg_now = 1000000L;
+int vd_queue; long vd_last; double vd_carry;
+long player_now() { return tg_now; }
+int vm_latency() { return 0; }
+long vd_period; long vd_at;
+long player_display_period() { return vd_period; }
+long player_display_at() { return vd_at; }
+int vm_queued() {
+    if (vd_queue > 0) {
+        double n = (double)(tg_now - vd_last) * 0.048d + vd_carry;
+        int k = (int)n;
+        vd_carry = n - k;
+        vd_queue = try imax(0, vd_queue - k);
+        try vd_play(vd_end - (long)vd_queue);
+    } else { vd_carry = 0.0d; }
+    vd_last = tg_now;
+    return vd_queue;
+}
+int vm_push(const float[] piece) {
+    int n = len(piece) / 2;
+    int was = try vm_queued();
+    for (int i = 0; i < n; i++) { try vd_sound[(int)((vd_end + (long)i) & 65535L)] = try piece[2 * i]; }
+    vd_end += (long)n;
+    vd_queue = was + n;
+    return n;
+}
+int vm_unqueue() { int n = try vm_queued(); vd_queue = 0; vd_end -= (long)n; return n; }
+
+// What was heard: the largest step between two samples, which a gap or a piece
+// left out makes large.
+float vd_sound[65536]; long vd_end; long vd_heard; float vd_before; float vd_step; float vd_peak;
+void vd_play(long until) {
+    while (vd_heard < until) {
+        float v = try vd_sound[(int)(vd_heard & 65535L)];
+        float d = v < vd_before ? vd_before - v : v - vd_before;
+        if (d > vd_step) { vd_step = d; }
+        if (v > vd_peak) { vd_peak = v; }
+        vd_before = v;
+        vd_heard += 1L;
+    }
+}

@@ -1,0 +1,565 @@
+// GFX. The players of videos (render/video_linux.c). C!'s decoders work beside
+// the program; here is chosen which picture is shown and when the sound runs.
+// Times are in microseconds. The clock is the sound being heard while there is
+// some, else the machine's.
+
+const int VS_BUFFERING = 0;
+const int VS_PLAYING = 1;
+const int VS_PAUSED = 2;
+const int VS_ENDED = 3;
+
+const long VP_CHECK = 100000L;              // while playing, look at least this often
+const long VP_DRAW = 5000L;                 // a drawing begun this long before a refresh is seen at it
+const long VP_WAKE = 10000L;                // and it is woken for one this long before
+const long VP_AUDIO_LATE = 20000L;          // sound that begins later than this after the picture waits for its time
+const long VP_SLEW = 1000000L;              // the sound's clock steps a little: it is followed smoothly over this time
+const long VP_SNAP = 80000L;                // and at once if it is this far off
+
+struct VideoStatus { int state; long position; long video_end; long audio_end; long shown; long dropped; int wrong; }
+
+struct VideoPlayer {
+    bool used;
+    bool video; bool audio;                 // which streams it has
+    int vdec; int adec;                     // their decoders
+    double volume;
+    long prebuffer; long audio_frame;
+    // since the open or the last flush
+    bool eos; bool vend; bool aend;         // the end was said, and the decoders know
+    long start;                             // nothing before it is shown or heard
+    long video_first; long video_end; long audio_first; long audio_end;
+    bool begun;                             // a packet with a picture was sent
+    int wrong;
+    // the clock
+    int state;
+    bool paused; bool running; bool known;
+    bool audio_clock;
+    bool audio_wait;                        // on the machine's clock until the first sound's time
+    long audio_floor;                       // then held here until the sound's clock is as far
+    bool slewing; long slew_pts; long slew_at;
+    long base_pts; long base_at;
+    // the picture
+    bool current; bool stale;               // there is one; it is from before a flush
+    long current_pts;
+    bool held;                              // it still waits in the decoder, to be written when it is drawn
+    bool changed; long drawn;               // the frame it was last drawn in
+    long shown; long dropped;
+    int width; int height; int matrix; bool full;
+    int y; int cb; int cr; int tw; int th;  // its textures, and the size and colours of what is in them
+    int tmatrix; bool tfull;
+}
+// Four may be open; replacing one opens the new before the old is closed.
+VideoPlayer players[6];
+long player_epoch = 1L;                     // counts the frames drawn
+bool player_news;                           // a picture seen in the last one has changed
+long player_period; long player_refresh;    // the display's: 0 if not known
+float player_scale = -1.0;                  // ST_VIDEO_VOLUME, from 0 to 1
+
+long player_min(long a, long b) { return a < b ? a : b; }
+long player_max(long a, long b) { return a > b ? a : b; }
+
+// The decoders ---------------------------------------------------------------
+
+// Pictures that wait to be shown.
+int player_pictures(int p) {
+    if (!try players[p].video) { return 0; }
+    int d = try players[p].vdec;
+    int held = try players[p].held ? 1 : 0;
+    long start = try players[p].start;
+    // decoded only to get to where a seek wants to be
+    while (held == 0 && start != VIDEO_NONE && decoder_ready(d) > 0 && try decoder_time(d, 0) < start) {
+        try decoder_drop(d, 1);
+        try players[p].dropped += 1L;
+    }
+    return decoder_ready(d) - held;
+}
+
+long player_picture_time(int p, int i) { return try decoder_time(try players[p].vdec, i + (try players[p].held ? 1 : 0)); }
+
+// All of a stream was sent and decoded.
+bool player_drained(bool said, int decoder) { return said && decoder_state(decoder) != DECODER_BUSY && decoder_queued(decoder) == 0; }
+
+bool player_sound_over(int p) {
+    return try player_drained(try players[p].aend, try players[p].adec) && decoder_ready(try players[p].adec) == 0;
+}
+
+void player_sound(int p) { try vm_decode(p, try players[p].adec, try players[p].start); }
+
+float player_loudness(int p) {
+    if (player_scale < 0.0) {
+        player_scale = 1.0;
+        byte s[32];
+        int n = env_read("ST_VIDEO_VOLUME", s);
+        if (n > 0) {
+            double v = 0.0d; double scale = 0.0d;
+            for (int i = 0; i < n && i < len(s); i++) {
+                int c = try s[i];
+                if (c == '.' && scale == 0.0d) { scale = 1.0d; continue; }
+                if (c < '0' || c > '9') { break; }
+                if (scale == 0.0d) { v = v * 10.0d + (c - '0'); } else { scale = scale / 10.0d; v += (c - '0') * scale; }
+            }
+            player_scale = v < 1.0d ? (float)v : 1.0;
+        }
+    }
+    return (float)(try players[p].volume) * player_scale;
+}
+
+void player_errors(int p) {
+    if (try players[p].wrong != VE_NONE) { return; }
+    int e = VE_NONE;
+    if (try players[p].video) {
+        int d = try players[p].vdec;
+        int s = decoder_state(d);
+        if (s == DECODER_TOO_BIG) { e = VE_TOO_BIG; }
+        else if (s == DECODER_FAILED) { e = VE_NO_H264; }
+        else if (decoder_errors(d) > 0) { e = VE_BAD_VIDEO; }
+    }
+    if (e == VE_NONE && try players[p].audio) {
+        int d = try players[p].adec;
+        if (decoder_state(d) == DECODER_FAILED) { e = VE_NO_AAC; }
+        else if (decoder_errors(d) > 0) { e = VE_BAD_AUDIO; }
+    }
+    try players[p].wrong = e;
+}
+
+// The clock ------------------------------------------------------------------
+
+// Follow the sound's clock smoothly: go with the machine's, drawn towards it.
+// When stopped it begins anew.
+long player_slew(int p, long a, long now) {
+    if (!try players[p].slewing || !try players[p].running) {
+        try players[p].slewing = try players[p].running;
+        try players[p].slew_pts = a; try players[p].slew_at = now;
+        return a;
+    }
+    long dt = now - try players[p].slew_at;
+    long pts = try players[p].slew_pts + dt;
+    long off = a - pts;
+    if (off > VP_SNAP || off < -VP_SNAP) { pts = a; }
+    else if (dt > 0L) { pts += off * try player_min(dt, VP_SLEW) / VP_SLEW; }
+    try players[p].slew_pts = pts; try players[p].slew_at = now;
+    return pts;
+}
+
+// What time of the video it is; VIDEO_NONE before the first picture.
+long player_position(int p, long now) {
+    if (!try players[p].known) { return VIDEO_NONE; }
+    if (try players[p].audio_clock && !try players[p].audio_wait) {
+        long floor = try players[p].audio_floor;
+        long pts = try vm_position(p, now, floor != VIDEO_NONE);
+        // nothing decoded yet: there is no clock to follow
+        if (pts == VIDEO_NONE) { pts = try players[p].base_pts; }
+        else {
+            if (!try vm_moving()) { try players[p].slewing = false; }
+            pts = try player_slew(p, pts, now);
+        }
+        if (floor != VIDEO_NONE) {
+            if (pts < floor) { return floor; }
+            try players[p].audio_floor = VIDEO_NONE;
+        }
+        return pts;
+    }
+    long base = try players[p].base_pts;
+    return try players[p].running ? base + (now - try players[p].base_at) : base;
+}
+
+// The time of the first sound since the flush.
+long player_audio_start(int p) {
+    long first = try players[p].audio_first;
+    if (first == VIDEO_NONE) { return VIDEO_NONE; }
+    long start = try players[p].start;
+    return start != VIDEO_NONE ? try player_max(start, first) : first;
+}
+
+// The refresh a drawing begun at t is seen at.
+long player_refresh_after(long t, long margin) {
+    if (player_period <= 0L) { return t; }
+    long d = t + margin - player_refresh;
+    long k = d >= 0L ? try (d + player_period - 1L) / player_period : -(try (-d) / player_period);
+    return player_refresh + k * player_period;
+}
+
+void player_sink(int p, bool on) {
+    if (!try players[p].audio) { return; }
+    try vm_take_back();
+    try vm_sound[p].on = on;
+    try vm_fill();
+}
+
+long player_first_pts(int p) {
+    if (try players[p].start != VIDEO_NONE) { return try players[p].start; }
+    if (try players[p].video) {
+        if (try players[p].current && !try players[p].stale) { return try players[p].current_pts; }
+        if (try player_pictures(p) > 0) { return try player_picture_time(p, 0); }
+    }
+    if (try players[p].audio_first != VIDEO_NONE) { return try players[p].audio_first; }
+    if (try players[p].video_first != VIDEO_NONE) { return try players[p].video_first; }
+    return 0L;
+}
+
+void player_run(int p, long now, bool running) {
+    if (running == try players[p].running) { return; }
+    if (running) {
+        if (!try players[p].known) {
+            long astart = try player_audio_start(p);
+            long base = try player_first_pts(p);
+            try players[p].base_pts = base;
+            try players[p].known = true;
+            try players[p].audio_wait = try players[p].audio && try players[p].audio_clock && astart != VIDEO_NONE && astart > base + VP_AUDIO_LATE;
+        }
+        try players[p].base_at = now;
+        try players[p].running = true;
+        if (try players[p].audio_wait) { return; }      // the sound begins later (player_update)
+    } else {
+        long pos = try player_position(p, now);
+        if (pos != VIDEO_NONE) { try players[p].base_pts = pos; }
+        try players[p].running = false;
+    }
+    try player_sink(p, running);
+}
+
+// Playing --------------------------------------------------------------------
+
+// Show the newest picture that is due; when stopped, the first there is after
+// an open or a flush.
+void player_select(int p, long pos) {
+    int n = try player_pictures(p);
+    if (n == 0) { return; }
+    int due = -1;
+    if (try players[p].running) {
+        if (pos == VIDEO_NONE) { return; }
+        while (due + 1 < n && try player_picture_time(p, due + 1) <= pos) { due++; }
+    } else if (!try players[p].current || try players[p].stale) { due = 0; }
+    if (due < 0) { return; }
+    int d = try players[p].vdec;
+    try players[p].current_pts = try player_picture_time(p, due);
+    int before = due + (try players[p].held ? 1 : 0);
+    if (before > 0) { try decoder_drop(d, before); }
+    try players[p].dropped += (long)due;
+    int info[4];
+    try decoder_picture(d, info);
+    try players[p].width = info[0]; try players[p].height = info[1];
+    try players[p].matrix = info[2] == 601 ? 0 : info[2] == 709 ? 1 : 2;
+    try players[p].full = info[3] != 0;
+    try players[p].held = true;
+    if (!gpu_ok()) { try decoder_drop(d, 1); try players[p].held = false; }
+    try players[p].current = true; try players[p].stale = false;
+    try players[p].shown += 1L;
+    try players[p].changed = true;
+}
+
+bool player_has_picture(int p, int waiting) { return waiting > 0 || (try players[p].current && !try players[p].stale); }
+
+// Whether a stream reaches far enough past the clock, or past where it begins.
+bool player_enough(int p, long pos, long first, long end) {
+    if (end == VIDEO_NONE) { return false; }
+    long from = pos != VIDEO_NONE ? pos : try players[p].start != VIDEO_NONE ? try players[p].start : first;
+    return end - from >= try players[p].prebuffer;
+}
+
+// Enough to begin with: a picture, and `prebuffer` of each stream.
+bool player_ready(int p, long pos, int waiting, bool drained) {
+    if (try players[p].eos) { return !try players[p].video || try player_has_picture(p, waiting) || drained; }
+    if (try players[p].video) {
+        if (!try player_has_picture(p, waiting)) { return false; }
+        if (!try player_enough(p, pos, try players[p].video_first, try players[p].video_end)) { return false; }
+    }
+    if (try players[p].audio) {
+        long end = try players[p].audio_end;
+        if (end != VIDEO_NONE) { end += try players[p].audio_frame; }
+        if (!try player_enough(p, pos, try players[p].audio_first, end)) { return false; }
+    }
+    return true;
+}
+
+// The clock has come to the last of what was sent, and more is to come.
+bool player_dry(int p, long pos, int waiting, long now) {
+    if (pos == VIDEO_NONE) { return false; }
+    if (try players[p].video && waiting == 0 && (try players[p].video_end == VIDEO_NONE || pos >= try players[p].video_end)) { return true; }
+    if (!try players[p].audio || !try players[p].audio_clock || try players[p].audio_wait) { return false; }
+    if (try players[p].audio_end == VIDEO_NONE) { return true; }
+    long left = try players[p].audio_end + try players[p].audio_frame - pos;
+    if (left <= 10000L) { return true; }
+    // the decoder keeps the last few milliseconds until more comes: the clock
+    // stands still a little before the end
+    int d = try players[p].adec;
+    return left < 40000L && decoder_state(d) != DECODER_BUSY && decoder_queued(d) == 0 && decoder_ready(d) == 0 && try vm_all_heard(p, now, 0L);
+}
+
+// The clock when what is drawn now will be seen.
+long player_seen(int p, long pos, long now) {
+    if (!try players[p].running || pos == VIDEO_NONE || player_period <= 0L) { return pos; }
+    // the picture nearest to the refresh: one due just at it would come now before it, now after
+    return pos + try player_refresh_after(now, VP_DRAW) - now + player_period / 2L;
+}
+
+void player_update(int p, long now) {
+    // the end goes after all that was sent, once there is room for it
+    if (try players[p].eos && try players[p].video && !try players[p].vend) { try players[p].vend = true; decoder_end(try players[p].vdec) catch { try players[p].vend = false; } }
+    if (try players[p].eos && try players[p].audio && !try players[p].aend) { try players[p].aend = true; decoder_end(try players[p].adec) catch { try players[p].aend = false; } }
+    try player_errors(p);
+    if (try players[p].state == VS_ENDED) { return; }
+    bool eos = try players[p].eos;
+    // asked before the pictures are counted: one may come in between
+    bool drained = try players[p].video && try player_drained(try players[p].vend, try players[p].vdec);
+    if (try players[p].audio) { try player_sound(p); }
+
+    long pos = try player_position(p, now);
+    if (try players[p].audio_wait && try players[p].running && pos >= try player_audio_start(p) - (long)(try vm_latency()) * 1000L / 48L) {
+        // it is the sound's time: from here on it is the clock
+        try players[p].audio_wait = false;
+        try players[p].audio_floor = pos;
+        try player_sink(p, true);
+    }
+    try player_select(p, try player_seen(p, pos, now));
+    bool heard = !try players[p].audio || (eos && try player_sound_over(p) && try vm_all_heard(p, now, 480L));
+    if (try players[p].audio && try players[p].audio_clock && heard && try players[p].known) {
+        // the sound ended first: the machine's clock goes on
+        try players[p].base_pts = pos;
+        try players[p].base_at = now;
+        try players[p].audio_clock = false;
+    }
+    int waiting = try player_pictures(p);
+    if (try players[p].state == VS_BUFFERING && !try players[p].paused && try player_ready(p, pos, waiting, drained)) {
+        try player_run(p, now, true);
+        try players[p].state = VS_PLAYING;
+        pos = try player_position(p, now);
+        try player_select(p, try player_seen(p, pos, now));
+        waiting = try player_pictures(p);
+    }
+    if (try players[p].state != VS_PLAYING || !try players[p].running) { return; }
+    if (eos) {
+        if ((!try players[p].video || (drained && waiting == 0)) && heard) {
+            try player_run(p, now, false);
+            try players[p].state = VS_ENDED;
+        }
+    } else if (try player_dry(p, pos, waiting, now)) {
+        try player_run(p, now, false);
+        try players[p].state = VS_BUFFERING;
+    }
+}
+
+// How long until it is to be looked at again; -1: until something happens.
+long player_due(int p, long now) {
+    if (try players[p].state != VS_PLAYING || !try players[p].running) { return -1L; }
+    long pos = try player_position(p, now);
+    if (pos == VIDEO_NONE) { return VP_CHECK; }
+    long due = VP_CHECK;
+    if (try player_pictures(p) > 0) {
+        long at = now + try player_picture_time(p, 0) - pos;
+        // Woken before the refresh it is due at, late enough that it is the
+        // one picked, but no earlier than half a refresh before it is too late.
+        if (player_period > 0L) { at = try player_refresh_after(at - player_period / 2L, 0L) - try player_min(VP_WAKE, VP_DRAW + player_period / 2L); }
+        due = try player_min(due, try player_max(0L, at - now));
+    } else if (try players[p].held) { due = 10000L; }   // the decoder tells of a picture only if none waits
+    if (try players[p].audio_wait) {
+        due = try player_min(due, try player_max(0L, try player_audio_start(p) - (long)(try vm_latency()) * 1000L / 48L - pos));
+    }
+    return due;
+}
+
+// What video.cbang asks for ----------------------------------------------------
+
+// A player as video_config wants it, or minus VE_.
+int player_open() {
+    int p = 1;
+    while (p < len(players) && try players[p].used) { p++; }
+    if (p == len(players)) { return -VE_MEMORY; }
+    VideoPlayer v;
+    v.used = true;
+    v.video = video_config.video; v.audio = video_config.audio;
+    v.volume = video_config.volume; v.paused = video_config.paused;
+    v.prebuffer = (long)video_config.prebuffer * 1000L;
+    v.start = VIDEO_NONE;
+    v.video_first = VIDEO_NONE; v.video_end = VIDEO_NONE; v.audio_first = VIDEO_NONE; v.audio_end = VIDEO_NONE;
+    v.audio_clock = v.audio; v.audio_floor = VIDEO_NONE;
+    if (v.video) {
+        v.vdec = decoder_open(DECODE_H264, video_config.setup, 0) catch (e) { return e == NotFound ? -VE_NO_H264 : -VE_MEMORY; }
+    }
+    if (v.audio) {
+        v.audio_frame = try 1024000000L / (long)video_config.rate;
+        v.adec = decoder_open(DECODE_AAC, video_config.setup, video_config.setup_n) catch (e) {
+            if (v.video) { decoder_close(v.vdec) catch { } }
+            return e == NotFound ? -VE_NO_AAC : -VE_MEMORY;
+        }
+    }
+    try players[p] = v;
+    try vm_clear(p);
+    try vm_sound[p].on = false;
+    return p;
+}
+
+void player_textures_drop(int p) {
+    if (try players[p].y != 0) { gpu_free(try players[p].y) catch { } }
+    if (try players[p].cb != 0) { gpu_free(try players[p].cb) catch { } }
+    if (try players[p].cr != 0) { gpu_free(try players[p].cr) catch { } }
+    try players[p].y = 0; try players[p].cb = 0; try players[p].cr = 0;
+}
+
+void player_close(int p) {
+    try player_sink(p, false);
+    if (try players[p].video) { decoder_close(try players[p].vdec) catch { } }
+    if (try players[p].audio) { decoder_close(try players[p].adec) catch { } }
+    try player_textures_drop(p);
+    try vm_clear(p);
+    VideoPlayer none;
+    try players[p] = none;
+}
+
+// Whether a packet of n bytes can be had now.
+int player_takes(int p, bool video, int n) {
+    if (video ? !try players[p].video : !try players[p].audio) { return VE_STREAM; }
+    if (n > VIDEO_PACKET_MAX) { return VE_PACKET_LONG; }
+    int queued = 0;
+    if (try players[p].video) { queued += decoder_queued(try players[p].vdec); }
+    if (try players[p].audio) { queued += decoder_queued(try players[p].adec); }
+    return n > VIDEO_QUEUE_MAX - queued ? VE_QUEUE : VE_NONE;
+}
+
+// Whether the first n bytes of video_packet have a start code, without which
+// they are no picture. The decoder says nothing of it before the first picture.
+bool player_is_h264(int n) {
+    if (n > 65536) { n = 65536; }
+    for (int i = 0; i + 3 < n; i++) {
+        if (try video_packet[i + 2] > 1) { i += 2; continue; }
+        if (try video_packet[i] == 0 && try video_packet[i + 1] == 0 && try video_packet[i + 2] == 1) { return true; }
+    }
+    return false;
+}
+
+// The first n bytes of video_packet.
+int player_packet(int p, bool video, long pts, int n) {
+    if (!try players[p].eos) {              // nothing follows an end but a flush
+        decoder_send(video ? try players[p].vdec : try players[p].adec, video_packet, 0, n, pts) catch (e) { return e == Busy ? VE_QUEUE : VE_MEMORY; }
+    }
+    if (video) {
+        if (!try players[p].begun && !try players[p].eos) {
+            if (try player_is_h264(n)) { try players[p].begun = true; }
+            else if (try players[p].wrong == VE_NONE) { try players[p].wrong = VE_BAD_VIDEO; }
+        }
+        if (try players[p].video_end == VIDEO_NONE || pts > try players[p].video_end) { try players[p].video_end = pts; }
+        if (try players[p].video_first == VIDEO_NONE || pts < try players[p].video_first) { try players[p].video_first = pts; }
+    } else {
+        if (try players[p].audio_end == VIDEO_NONE || pts > try players[p].audio_end) { try players[p].audio_end = pts; }
+        if (try players[p].audio_first == VIDEO_NONE || pts < try players[p].audio_first) { try players[p].audio_first = pts; }
+    }
+    return VE_NONE;
+}
+
+void player_flush(int p, long start) {
+    try player_run(p, try player_now(), false);
+    if (try players[p].held) { player_write(p) catch { } }   // it stays to be seen until the next comes
+    if (try players[p].video) { try decoder_flush(try players[p].vdec); }
+    if (try players[p].audio) { try decoder_flush(try players[p].adec); try vm_clear(p); }
+    try players[p].held = false;
+    try players[p].eos = false; try players[p].vend = false; try players[p].aend = false;
+    try players[p].start = start;
+    try players[p].state = VS_BUFFERING;
+    try players[p].known = false;
+    try players[p].audio_clock = try players[p].audio;
+    try players[p].audio_wait = false;
+    try players[p].audio_floor = VIDEO_NONE;
+    try players[p].stale = try players[p].current;
+    try players[p].video_first = VIDEO_NONE; try players[p].video_end = VIDEO_NONE;
+    try players[p].audio_first = VIDEO_NONE; try players[p].audio_end = VIDEO_NONE;
+    try players[p].wrong = VE_NONE; try players[p].begun = false;
+}
+
+void player_end(int p) {
+    try players[p].eos = true;
+    try player_update(p, try player_now());
+}
+
+void player_pause(int p, bool paused) {
+    long now = try player_now();
+    try player_update(p, now);
+    try players[p].paused = paused;
+    if (paused) { try player_run(p, now, false); }
+    else if (try players[p].state == VS_PLAYING) { try player_run(p, now, true); }
+    try player_update(p, now);
+}
+
+void player_volume(int p, double volume) {
+    if (volume == try players[p].volume) { return; }
+    try players[p].volume = volume;
+    if (try vm_sound[p].on) { try vm_take_back(); try vm_fill(); }
+}
+
+VideoStatus player_status(int p) {
+    long now = try player_now();
+    try player_update(p, now);
+    VideoStatus s;
+    s.state = try players[p].state == VS_ENDED ? VS_ENDED : try players[p].paused ? VS_PAUSED : try players[p].state;
+    s.position = try player_position(p, now);
+    if (s.position == VIDEO_NONE && try players[p].current && !try players[p].stale) { s.position = try players[p].current_pts; }
+    s.video_end = try players[p].video_end; s.audio_end = try players[p].audio_end;
+    s.shown = try players[p].shown; s.dropped = try players[p].dropped;
+    s.wrong = try players[p].wrong;
+    return s;
+}
+
+// Each tick and each frame -----------------------------------------------------
+
+// Every tick with videos open: choose the pictures due now and give the machine
+// its sound. Milliseconds until it is to be called again, or -1.
+double video_tick() {
+    long now = try player_now();
+    player_period = try player_display_period(); player_refresh = try player_display_at();
+    long next = -1L;
+    for (int p = 1; p < len(players); p++) {
+        if (!try players[p].used) { continue; }
+        try player_update(p, now);
+        if (try players[p].changed) {
+            if (try players[p].drawn == player_epoch) { player_news = true; }
+            try players[p].changed = false;
+        }
+        long due = try player_due(p, now);
+        if (due >= 0L && (next < 0L || due < next)) { next = due; }
+    }
+    try vm_fill();
+    double sound = try vm_due();
+    double wait = next < 0L ? -1.0d : (double)((next + 999L) / 1000L);
+    return sound >= 0.0d && (wait < 0.0d || sound < wait) ? sound : wait;
+}
+
+// A picture shown last frame is no longer the one; asking clears it.
+bool video_changed() { bool news = player_news; player_news = false; return news; }
+
+void video_begin_frame() { player_epoch += 1L; }
+void video_drawn(int video) { try players[video].drawn = player_epoch; }
+
+// The picture a player shows now, as three GPU_R8 textures (Y, Cb, Cr).
+struct VideoFrameView { bool ok; int width; int height; int y; int cb; int cr; int matrix; bool fullrange; }
+
+byte player_plane[16777216];
+
+// Bring the picture that waits in the decoder to its textures.
+void player_write(int p) {
+    int d = try players[p].vdec;
+    int w = try players[p].width; int h = try players[p].height;
+    if (try players[p].y == 0 || try players[p].tw != w || try players[p].th != h) {
+        try player_textures_drop(p);
+        try players[p].tw = w; try players[p].th = h;
+        try players[p].y = try gpu_texture_with(w, h, GPU_R8, GPU_LINEAR);
+        try players[p].cb = try gpu_texture_with((w + 1) / 2, (h + 1) / 2, GPU_R8, GPU_LINEAR);
+        try players[p].cr = try gpu_texture_with((w + 1) / 2, (h + 1) / 2, GPU_R8, GPU_LINEAR);
+    }
+    int n = try decoder_read(d, 0, player_plane);
+    try gpu_texture_write_bytes(try players[p].y, player_plane);
+    n = try decoder_read(d, 1, player_plane);
+    try gpu_texture_write_bytes(try players[p].cb, player_plane);
+    n = try decoder_read(d, 2, player_plane);
+    try gpu_texture_write_bytes(try players[p].cr, player_plane);
+    try players[p].tmatrix = try players[p].matrix; try players[p].tfull = try players[p].full;
+    try players[p].held = false;
+    try decoder_drop(d, 1);
+}
+
+VideoFrameView video_frame(int video) {
+    VideoFrameView v;
+    if (try players[video].held) { player_write(video) catch (e) { if (e == OutOfBudget) { fail e; } try player_textures_drop(video); } }
+    v.y = try players[video].y; v.cb = try players[video].cb; v.cr = try players[video].cr;
+    v.ok = v.y != 0 && v.cb != 0 && v.cr != 0;
+    v.width = try players[video].tw; v.height = try players[video].th;
+    v.matrix = try players[video].tmatrix; v.fullrange = try players[video].tfull;
+    return v;
+}

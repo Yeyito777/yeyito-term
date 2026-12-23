@@ -11,9 +11,8 @@ void init() {
     term.row = 12; term.col = 80;
 }
 
+bool tg_unpacked;                          // the picture was packed away, and is again when its checksum is made
 int tg_hash(int image) {
-    bool had = try gfx_images[image].px != 0;
-    while (try gfx_images[image].px == 0 && !try gfx_images[image].broken) { bool done = try gfx_unpack_again(image, time_us()); }
     if (try gfx_images[image].broken) { try gfx_images[image].broken = false; return -1; }
     int w = try gfx_images[image].width;
     int n = w * try gfx_images[image].height;
@@ -25,8 +24,36 @@ int tg_hash(int image) {
         h = h * 31 + try blk_pixels[b].px[i - from];
         i += 1 + n / 100000;
     }
-    if (!had) { try gfx_release_pixels(image); }
+    if (tg_unpacked) { try gfx_release_pixels(image); }
     return h;
+}
+
+int tg_px[4096]; int tg_px_n;               // the checksums of the pictures seen, and for how many placements they are made
+
+// Make the checksums of what the V at tg_at will show, one a tick; whether all are.
+bool tg_look() {
+    int first = try get_int(tg_file, tg_at); int end = try get_int(tg_file, tg_at + 4);
+    int n = 0;
+    try tlineviewprepare();
+    for (int s = 0; s < 3; s++) {
+        try gfx_look(try tisaltscreen(), s, first, end);
+        for (int k = 0; k < gfx_seen_n; k++) {
+            n++;
+            if (n <= tg_px_n) { continue; }
+            int image = try gfx_places[try gfx_seen[k]].image;
+            // a large one is unpacked over several ticks
+            if (try gfx_images[image].px == 0 && !try gfx_images[image].broken) {
+                tg_unpacked = true;
+                if (!try gfx_unpack_again(image, time_us()) || budget_left() < 9000000) { return false; }
+            }
+            try tg_px[image] = try tg_hash(image);
+            tg_unpacked = false;
+            tg_px_n = n;
+            if (budget_left() < 16000000) { return false; }
+        }
+    }
+    tg_px_n = 0;
+    return true;
 }
 
 void tg_result(GraphicsCommandResult r) {
@@ -142,6 +169,7 @@ void tick() {
                 return;
             }
             case 'V': {
+                if (!try tg_look()) { tg_at--; return; }
                 int first = try tg_num(); int end = try tg_num();
                 int alt = try tisaltscreen();
                 print(tg_n, "images", gfx_image_count, "places", gfx_place_count, "bytes", (int)gfx_total_bytes);
@@ -154,7 +182,7 @@ void tick() {
                         int image = try gfx_places[p].image;
                         print(" ", (int)v.serial, v.image_id, v.placement_id, "size", v.image_width, v.image_height, "src", v.source_x, v.source_y, v.source_width, v.source_height,
                             "line", v.anchor, "col", v.column, "row", v.row, "alt", v.alt, "cells", v.columns, v.rows, "off", v.pixel_x, v.pixel_y,
-                            "nat", v.natural_size, "z", v.z, "sel", v.selected, "text", v.has_text ? 1 : 0, "px", try tg_hash(image));
+                            "nat", v.natural_size, "z", v.z, "sel", v.selected, "text", v.has_text ? 1 : 0, "px", try tg_px[image]);
                         long now = try gfx_touch();
                         try gfx_images[image].access = now;
                     }

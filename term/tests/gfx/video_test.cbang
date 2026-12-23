@@ -1,0 +1,108 @@
+// The operations of video_cases.py; prints what video_ref.c does.
+byte tg_file[16777216];
+int tg_at; int tg_n; int tg_good;
+bool tg_settling; bool tg_loose; bool tg_apc; byte tg_text[600]; int tg_redraw; int tg_len;
+int tg_seen[6][4]; long tg_since;
+
+void xoccludecell(Glyph g, int x, int y) { }
+
+void init() {
+    int n = file_read("cases", tg_file) catch (e) { print("cases:", e); quit(); return; }
+    term.row = 12; term.col = 80;
+}
+
+// Nothing more will come from the decoders by themselves.
+bool tg_idle() {
+    bool idle = true; bool moved = false;
+    for (int p = 1; p < len(players); p++) {
+        if (!try players[p].used) { continue; }
+        for (int k = 0; k < 2; k++) {
+            if (!(k == 0 ? try players[p].video : try players[p].audio)) { continue; }
+            int d = k == 0 ? try players[p].vdec : try players[p].adec;
+            if (decoder_state(d) != DECODER_BUSY && decoder_queued(d) == 0) { continue; }
+            // it waits for room: nothing about it changes
+            idle = false;
+            int now = decoder_ready(d) * 1000003 + decoder_queued(d);
+            if (try tg_seen[p][k] != now) { try tg_seen[p][k] = now; moved = true; }
+            if (decoder_ready(d) == 0) { moved = true; }
+        }
+    }
+    if (idle) { return true; }
+    if (moved) { tg_since = time_us(); return false; }
+    return time_us() - tg_since > 8000L;
+}
+
+void tick() { for (int i = 0; i < 64 && !tg_settling; i++) { if (tg_over) { return; } try tg_step(); } if (tg_settling) { try tg_step(); } }
+
+bool tg_over; bool tg_wait; bool tg_large;
+byte tg_piece[1400000];
+
+void tg_words(byte[] to, const byte[] words) { for (int i = 0; i < len(words) && i < len(to); i++) { try to[i] = try words[i]; } }
+// A packet of so many megabytes of nothing, in pieces.
+void tg_big(int id, int mb) {
+    byte head[64];
+    try tg_words(head, "a=v,i=0,k=d,m=1;AAEAAAAAAAAA");
+    head[6] = (byte)('0' + id);
+    GraphicsCommandResult r;
+    try graphics_apc_begin(); try graphics_apc_data(head, 0, 28); r = try graphics_apc_end(0, 0, 0, 10, 20, 12, true);
+    fill(tg_piece, 'A');
+    tg_piece[0] = 'm'; tg_piece[1] = '='; tg_piece[3] = ';';
+    for (int i = 0; i < mb; i++) {
+        tg_piece[2] = (byte)(i + 1 < mb ? '1' : '0');
+        try graphics_apc_begin(); try graphics_apc_data(tg_piece, 0, 1398104); r = try graphics_apc_end(0, 0, 0, 10, 20, 12, true);
+    }
+    tg_len = r.response_len;
+    fill(tg_text, 0);
+    for (int i = 0; i < tg_len; i++) { int c = try graphics_response[i]; try tg_text[i] = (byte)(c == 27 ? '^' : c); }
+    tg_large = true;
+}
+void tg_step() {
+    if (tg_settling) {
+        // ticks, each with the decoders at rest, until nothing more comes of them
+        if (!try tg_idle()) { return; }
+        try video_tick();
+        tg_good++;
+        if (tg_good < 4) { return; }
+        tg_settling = false;
+        tg_good = 0;
+        if (tg_apc && tg_len > 0) {
+            long sum = 0L;
+            for (int p = 1; p < len(players); p++) { if (try players[p].used && try players[p].current) { sum += try players[p].current_pts; } }
+            print(tg_n, tg_redraw, tg_text, "at", sum);
+        }
+        if (tg_large) { tg_large = false; print(tg_n, "big", tg_text); }
+        if (tg_wait) {
+            tg_wait = false;
+            long next = -1L;
+            for (int p = 1; p < len(players); p++) {
+                long due = try players[p].used ? try player_due(p, tg_now) : -1L;
+                if (due >= 0L && (next < 0L || due < next)) { next = due; }
+            }
+            print(tg_n, "due", next < 0L ? -1L : (next + 999L) / 1000L);
+        }
+        tg_n++;
+    }
+    int kind = try tg_file[tg_at];
+    if (kind != 'D' && tg_loose) { tg_loose = false; tg_apc = false; tg_n--; tg_settling = true; tg_since = time_us(); return; }
+    tg_at++;
+    if (kind == 'S') { print(tg_n, "step", vd_step, "peak", vd_peak); vd_step = 0.0; vd_peak = 0.0; tg_n++; return; }
+    if (kind == '.') { tg_over = true; quit(); return; }
+    int n = try get_int(tg_file, tg_at);
+    tg_at += 4;
+    tg_apc = kind == 'A';
+    if (kind == 'W') { int q = try vm_queued(); tg_now += (long)n; tg_wait = true; }
+    else if (kind == 'Z') { int mb = try get_int(tg_file, tg_at); tg_at += 4; try tg_big(n, mb); tg_wait = false; }
+    else if (kind == 'R') { vd_period = (long)n; vd_at = tg_now + (long)(try get_int(tg_file, tg_at)); tg_at += 4; }
+    else {
+        try graphics_apc_begin();
+        try graphics_apc_data(tg_file, tg_at + 1, n - 1);
+        GraphicsCommandResult r = try graphics_apc_end(0, 0, 0, 10, 20, 12, true);
+        tg_at += n;
+        tg_redraw = r.redraw; tg_len = r.response_len;
+        fill(tg_text, 0);
+        for (int i = 0; i < tg_len; i++) { int c = try graphics_response[i]; try tg_text[i] = (byte)(c == 27 ? '^' : c); }
+    }
+    if (kind == 'D') { tg_loose = true; tg_n++; return; }
+    tg_settling = true;
+    tg_since = time_us();
+}
