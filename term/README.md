@@ -11,7 +11,7 @@ is installed.
     term/install.sh --back      put back the st that was there before
     term/install.sh --try DIR   install below DIR, and touch nothing else
 
-It needs cbang with level 30 or later (`CBANG` names one). What it starts is
+It needs cbang with level 31 or later (`CBANG` names one). What it starts is
 
     cbang --many --spare --bare --hidden --allow pty,clipboard,files --class st-256color,st-256color term --
 
