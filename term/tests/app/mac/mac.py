@@ -43,7 +43,7 @@ class Term:
         inside, drive = listen(self.d + '/i'), listen(self.d + '/d')
         run = 'echo $$ > %s/pid; exec env DYLD_INSERT_LIBRARIES=%s DRIVE=%s/d SDL_AUDIODRIVER=dummy %s python3 %s/../desk_child.py %s/i > %s/log 2>&1' % (
             self.d, lib, self.d, command, here, self.d, self.d)
-        subprocess.run(['aerospace', 'spawn', '--workspace', 'cbtest', '--', '/bin/sh', '-c', run], stdout=subprocess.DEVNULL)
+        subprocess.Popen(['aerospace', 'spawn', '--workspace', 'cbtest', '--', '/bin/sh', '-c', run], stdout=subprocess.DEVNULL)    # it stays until the terminal ends
         self.held = 0
         self.drive = self.s = None
         try:
