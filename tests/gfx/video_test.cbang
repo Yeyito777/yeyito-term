@@ -11,26 +11,36 @@ void init() {
     term.row = 12; term.col = 80;
 }
 
-// Nothing more will come from the decoders by themselves.
+// Whether a decoder waits for some of what it has to be taken (the limits are cbang's).
+bool tg_full(int d, bool sound) {
+    int n = decoder_ready(d);
+    if (sound) { return n >= 64; }
+    if (n < 2) { return false; }
+    int info[4];
+    try decoder_picture(d, info);
+    return n >= 16 || (long)n * (long)info[0] * (long)info[1] * 3L / 2L >= 60000000L;
+}
+
+// Nothing more will come from the decoders by themselves. One that has work and
+// room is waited for however long that takes: on a busy machine its thread may
+// not have had its turn yet.
 bool tg_idle() {
-    bool idle = true; bool moved = false; bool slow = false;
+    bool idle = true; bool moved = false; bool working = false;
     for (int p = 1; p < len(players); p++) {
         if (!try players[p].used) { continue; }
         for (int k = 0; k < 2; k++) {
             if (!(k == 0 ? try players[p].video : try players[p].audio)) { continue; }
             int d = k == 0 ? try players[p].vdec : try players[p].adec;
             if (decoder_state(d) != DECODER_BUSY && decoder_queued(d) == 0) { continue; }
-            // it waits for room: nothing about it changes
             idle = false;
+            if (!try tg_full(d, k == 1)) { working = true; }
             int now = decoder_ready(d) * 1000003 + decoder_queued(d);
             if (try tg_seen[p][k] != now) { try tg_seen[p][k] = now; moved = true; }
-            // not even near full: its thread has not had its turn yet
-            if (decoder_ready(d) < 8 && time_us() - tg_since < 100000L) { slow = true; }
         }
     }
     if (idle) { return true; }
     if (moved) { tg_since = time_us(); return false; }
-    return !slow && time_us() - tg_since > 8000L;
+    return !working && time_us() - tg_since > 8000L;
 }
 
 void tick() { for (int i = 0; i < 64 && !tg_settling; i++) { if (tg_over) { return; } try tg_step(); } if (tg_settling) { try tg_step(); } }
