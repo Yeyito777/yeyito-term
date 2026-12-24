@@ -66,9 +66,9 @@ start > "$home/st.start"
 
 # The source, compiled before it takes its place: a terminal wanted meanwhile starts at once.
 rm -rf "${home:?}/next"
-mkdir -p "$home/next" "$home/term/binary"
+mkdir -p "$home/next/tmp" "$home/term/binary"
 cp -R "$here/changeable" "$home/next/changeable"
-"$home/st" --cbang build "$home/next"
+TMPDIR=$home/next/tmp "$home/st" --cbang build "$home/next"     # not /tmp, which can be full
 for f in "$home"/next/binary/*.*; do case $f in *.lock) ;; *) mv -f "$f" "$home/term/binary/" ;; esac; done
 [ ! -d "$home/term/changeable" ] || mv "$home/term/changeable" "$home/next/old"
 mv "$home/next/changeable" "$home/term/changeable"
