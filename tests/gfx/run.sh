@@ -51,10 +51,11 @@ video() { mkdir -p "$top/$1"; python3 "$here/video_cases.py" "$top/$1/cases" "$2
     CBANG_PROFILE_CLOCK=1 compare "$1" video video_ref video_same.py; }
 # three tones that begin one after the other: no gap and no jump in what is
 # heard, and all of them in it (steps between samples, and peaks, of each half second)
+# The three alone, where they are steepest together, step by 0.0216.
 tones() { dir=$top/tones; mkdir -p "$dir"; python3 "$here/video_cases.py" "$dir/cases" 0 "$1" "$top/clips" sound
     rm -rf "$dir/prog"; cp -r "$top/video.prog" "$dir/prog"; mkdir -p "$dir/prog/data"; cp "$dir/cases" "$dir/prog/data/"
     CBANG_PROFILE_CLOCK=1 nice timeout 60 "$cbang" --headless --fps 0 "$dir/prog" > "$dir/cb" 2>&1
-    awk '$2 == "step" { n++; if ($3 > 0.0175) { print "a jump:", $0; bad = 1 } peak = $5 } END { print "tones: " n " half seconds, peak " peak; exit bad || n != 7 || peak < 0.2 }' "$dir/cb"; }
+    awk '$2 == "step" { n++; if ($3 > 0.022) { print "a jump:", $0; bad = 1 } peak = $5 } END { print "tones: " n " half seconds, peak " peak; exit bad || n != 7 || peak < 0.2 }' "$dir/cb"; }
 # a stream that happens now: each picture at once, and the newest after a stall
 live() { dir=$top/live; mkdir -p "$dir"; python3 "$here/video_cases.py" "$dir/cases" 0 1 "$top/clips" live
     rm -rf "$dir/prog"; cp -r "$top/video.prog" "$dir/prog"; mkdir -p "$dir/prog/data"; cp "$dir/cases" "$dir/prog/data/"
