@@ -15,7 +15,7 @@ def part(name, n, every, what):
     t += 700
 if os.environ.get('STARTS'):       # beginnings of glides, so many times five notches and pages each way: each alone
     for k in range(int(os.environ['STARTS'])): part(f'notches up {k}', 5, 250, 'up'); t -= 700; part(f'notches down {k}', 5, 250, 'down'); t -= 700; part(f'pages up {k}', 5, 250, 'pgup'); t -= 700; part(f'pages down {k}', 5, 250, 'pgdn'); t -= 700
-elif os.environ.get('SWIPES'):     # a trackpad's: fingers 120 times a second, then the system's momentum. Gentle ones first: an event moves less than half a line, 14 points high or more
+elif os.environ.get('SWIPES'):     # few, all or mix. A trackpad's: fingers 120 times a second, then the system's momentum. Gentle ones first: an event moves less than half a line, 14 points high or more
     def swipe(name, most, way):
         global t
         a = t; u = 0
@@ -26,8 +26,16 @@ elif os.environ.get('SWIPES'):     # a trackpad's: fingers 120 times a second, t
         e(0, 4, 0); v = most * .97; first = 1
         while v >= .6: e(max(1, round(v)), 0, first); first = 2; v *= .96
         e(0, 0, 3); parts[name] = (a, t); t += 350
-    few = os.environ['SWIPES'] == 'few'
+    few = os.environ['SWIPES'] != 'all'
     for k, most in enumerate((6, 40, 90) if few else (6, 5, 6, 40, 90)): swipe(f'{most} points up {k}', most, 1); swipe(f'{most} points down {k}', most, -1)
+    if os.environ['SWIPES'] == 'mix':       # and notches and pages alone, each at another moment of a refresh, and the wheel turned on and on
+        def alone(name, n, what):
+            global t
+            a = t
+            for i in range(n): T.append((round(t, 3), what[i // 5 % 2])); t += 250 + i * 3.7 % 8.33
+            parts[name] = (a, t); t += 150
+        alone('notches alone', 40, ('up', 'down')); alone('pages alone', 20, ('pgup', 'pgdn'))
+        part('wheel up', 20, 80, 'up'); t -= 400; part('wheel down', 20, 80, 'down'); t -= 400
 else:
     part('wheel up', 45, 80, 'up'); part('wheel down', 45, 80, 'down')
     part('pages up', 12, 250, 'pgup'); part('pages down', 12, 250, 'pgdn')
@@ -59,7 +67,7 @@ def threads():      # each one's processor time so far, in ms, and its name
             user, system = struct.unpack_from('QQ', b); out[i] = ((user + system) / 1e6, struct.unpack_from('i', b, 36)[0], b.raw[48:].split(b'\0')[0].decode())
     return out
 marks = sorted({x for p in parts.values() for x in p}); got = {}
-todo = sorted([(a, 'act', b) for a, b in T if kind == 'cb' and not os.environ.get('SWIPES')] + [(m, 'cpu', m) for m in marks], key=lambda x: x[0])
+todo = sorted([(a, 'act', b) for a, b in T if kind == 'cb' and not (os.environ.get('SWIPES') and b[:2] != 'pg')] + [(m, 'cpu', m) for m in marks], key=lambda x: x[0])
 me = f'{term}@1'; ps = []
 copies = sp.run([cbang, 'status', term], capture_output=True, text=True).stdout if kind == 'cb' else ''
 before_threads = threads(); open(F + '.go', 'w'); t0 = time.monotonic()

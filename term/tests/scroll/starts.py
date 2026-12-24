@@ -7,7 +7,7 @@ for f in sys.argv[2:]:
     L = [[float(x) for x in l.split()] for l in open(f)]; g = []
     def end():
         global glides, off
-        if len(g) < 7: return
+        if len(g) < 7 or g[0][2] % 1: return       # a swipe begins within a row
         glides += 1; t = [l[1] for l in g]; d = [(b - a) / R for a, b in zip(t, t[1:])]
         for i, x in enumerate(d):
             k = 'double' if x < .5 else 'even' if x < 1.5 else 'missing'
