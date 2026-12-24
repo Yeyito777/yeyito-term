@@ -4,7 +4,7 @@ program in them receives compared.
 CST is st.app's program, CBANG the cbang to run TERM with. The windows open on
 workspace cbtest, which nobody looks at, and never take the keyboard. It stops
 after SECONDS (30) and compares what there is; START is the step to begin with."""
-import os, re, select, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import atexit, os, re, select, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 os.environ['PATH'] = '/opt/homebrew/bin:' + os.environ['PATH']
@@ -15,11 +15,24 @@ lib = tempfile.gettempdir() + '/st-drive-%d.dylib' % os.getpid()
 subprocess.run(['clang', '-dynamiclib', '-fobjc-arc', '-w', '-framework', 'AppKit', here + '/drive.m', '-o', lib], check=True)
 
 
+zero = time.time()
+
+
+def note(*a):
+    print('%5.1f' % (time.time() - zero), *a, flush=True)
+
+
+@atexit.register
+def leave():
+    if os.path.exists(lib):
+        os.unlink(lib)
+
+
 def listen(path):
     s = socket.socket(socket.AF_UNIX)
     s.bind(path)
     s.listen(1)
-    s.settimeout(30)
+    s.settimeout(8)
     return s
 
 
@@ -31,13 +44,21 @@ class Term:
         run = 'echo $$ > %s/pid; exec env DYLD_INSERT_LIBRARIES=%s DRIVE=%s/d SDL_AUDIODRIVER=dummy %s python3 %s/../desk_child.py %s/i > %s/log 2>&1' % (
             self.d, lib, self.d, command, here, self.d, self.d)
         subprocess.run(['aerospace', 'spawn', '--workspace', 'cbtest', '--', '/bin/sh', '-c', run], stdout=subprocess.DEVNULL)
-        try:
-            self.drive = drive.accept()[0].makefile('rw')
-            self.s = inside.accept()[0]
-        except TimeoutError:
-            sys.exit('%s did not start:\n%s' % (name, open(self.d + '/log').read()))
         self.held = 0
+        self.drive = self.s = None
+        try:
+            c = drive.accept()[0]
+            c.settimeout(5)
+            self.drive = c.makefile('rw')
+            note(name, 'has the library')
+            self.s = inside.accept()[0]
+            note(name, 'runs its program')
+        except TimeoutError:
+            note(name, 'did not start:', open(self.d + '/log').read())
+            self.end()
+            raise
         time.sleep(1)
+        note(name, 'first command:', self.do('mod', 56, 0))
 
     def do(self, *a):
         self.drive.write(' '.join(map(str, a)) + '\n')
@@ -158,6 +179,7 @@ def run(t, only, res):
             continue
         t.hold(0)
         t.mode(setup)
+        note(t.name, name)
         took.append('%s: %s from %.0f s' % (t.name, name, time.time() - begun))
         for s in steps:
             at += 1
@@ -201,7 +223,6 @@ for t in threads:
     t.start()
 for t in threads:
     t.join()
-os.unlink(lib)
 print('\n'.join(sorted(took)))
 bad = 0
 for c, n in zip(got['c'], got['cbang']):
