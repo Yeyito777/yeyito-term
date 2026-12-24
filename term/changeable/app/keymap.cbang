@@ -26,8 +26,9 @@ void ks(int mask, const byte[] s, int appkey, int appcursor) {
     }
 }
 
-// Num lock and the layout switches never matter to a shortcut; caps lock does, as in the C.
-bool key_match(int mask, int state) { return mask == ANY_MOD || mask == (state & ~Mod2Mask); }
+// Num lock and caps lock never matter to a key's sequence or a shortcut. In the
+// C caps lock does: with it on, function keys send nothing.
+bool key_match(int mask, int state) { return mask == ANY_MOD || mask == (state & ~(Mod2Mask | LockMask)); }
 
 // Whether the key has a sequence of its own, then in key_seq.
 bool kmap(int ksym, int state) {

@@ -67,6 +67,7 @@ int main(int argc, char **argv)
 	FILE *f = fopen(argv[1], "rb");
 	int r[16];
 	(void)argc;
+	ignoremod |= LockMask;		/* the C! is not put off by caps lock */
 	for (int at = 0; fread(r, sizeof(r), 1, f) == 1; at++) {
 		char text[8] = {0};
 		uint state = r[4], button = r[3];

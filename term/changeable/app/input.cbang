@@ -186,7 +186,7 @@ bool kittykbd_write(int ksym, int state, int kind) {
 
 // config.h's shortcuts[].
 bool shortcut(int ksym, int state) {
-    int held = state & ~Mod2Mask;
+    int held = state & ~(Mod2Mask | LockMask);
     int termmod = ControlMask | ShiftMask;
     switch (ksym) {
         case XK_Break: try sendbreak(); return true;
@@ -478,7 +478,8 @@ bool mouseaction(int button, int state, bool release) {
         return true;
     }
     if (button != 4 && button != 5) { return false; }
-    bool shift = (state & ~Mod2Mask) == ShiftMask || (state & ~Mod2Mask & ~try nativemousemod()) == ShiftMask;
+    int held = state & ~(Mod2Mask | LockMask);
+    bool shift = held == ShiftMask || (held & ~try nativemousemod()) == ShiftMask;
     if (button == 4) { if (shift) { try ttysend("^[5;2~"); } else { try kscrollup(3); } }
     else { if (shift) { try ttysend("^[6;2~"); } else { try kscrolldown(3); } }
     return true;

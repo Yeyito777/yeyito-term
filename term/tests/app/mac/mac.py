@@ -10,7 +10,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 os.environ['PATH'] = '/opt/homebrew/bin:' + os.environ['PATH']
 SHIFT, CTRL, OPT, CMD, CAPS = 0x20002, 0x40001, 0x80020, 0x100008, 0x10000
 PADKEY, FN = 0x200000, 0x800000
-MODKEYS = [(SHIFT, 56), (CTRL, 59), (OPT, 58), (CMD, 55)]
+MODKEYS = [(SHIFT, 56), (CTRL, 59), (OPT, 58), (CMD, 55), (CAPS, 57)]
 lib = tempfile.gettempdir() + '/st-drive-%d.dylib' % os.getpid()
 subprocess.run(['clang', '-dynamiclib', '-fobjc-arc', '-w', '-framework', 'AppKit', here + '/drive.m', '-o', lib], check=True)
 

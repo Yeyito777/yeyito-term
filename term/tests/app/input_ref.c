@@ -133,6 +133,7 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < LEN(shortcuts); i++) shortcuts[i].func = log_of(shortcuts[i].func);
 	for (size_t i = 0; i < LEN(mshortcuts); i++) mshortcuts[i].func = log_of(mshortcuts[i].func);
 	gpu.active = 1;
+	ignoremod |= LockMask;		/* the C! is not put off by caps lock */
 	for (int at = 0; fread(r, sizeof(r), 1, f) == 1; at++) {
 		XEvent e = {0};
 		printf("# %d\n", at);

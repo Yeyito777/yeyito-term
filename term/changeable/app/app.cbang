@@ -245,7 +245,8 @@ bool app_ready;                     // app_ahead() is done
 void app_init() {
     app_mac = try on_mac();
     win.cursor = CURSOR_SHAPE;
-    win.mode = MODE_NUMLOCK | MODE_VISIBLE | MODE_ONSCREEN;
+    win.mode = MODE_VISIBLE | MODE_ONSCREEN;
+    if (!app_mac) { win.mode |= MODE_NUMLOCK; }     // a Mac's keypad has no num lock: programs get its own codes
     mouse_shape(SHAPE_TEXT);
     if (app_mac) { option_is_alt(true); }
     try cmdline_init();
