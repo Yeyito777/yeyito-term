@@ -1,9 +1,9 @@
 """The C st and the C! one on macOS, given the same events (drive.m), and what a
 program in them receives compared.
-    python3 mac.py CST CBANG TERM [WORD in the name of a group]
+    python3 mac.py CST CBANG TERM [WORD in the name of a group [START [SECONDS]]]
 CST is st.app's program, CBANG the cbang to run TERM with. The windows open on
-workspace cbtest, which nobody looks at, and never take the keyboard. After two
-minutes it stops and compares what there is."""
+workspace cbtest, which nobody looks at, and never take the keyboard. It stops
+after SECONDS (30) and compares what there is; START is the step to begin with."""
 import os, re, select, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -109,6 +109,7 @@ paste = [('cmd+v', 'key', 9, CMD), ('ctrl+shift+v', 'key', 9, CTRL | SHIFT), ('c
 groups = {
     'keys': ('', keys), 'keys, full screen, application': ('\x1b[?1049h\x1b[?1h\x1b=', keys), 'keys, kitty': ('\x1b[?1049h\x1b[>3u', keys),
     'mouse, all motion': ('\x1b[?1003h\x1b[?1006h', mouse), 'mouse, old codes': ('\x1b[?1000h', mouse), 'mouse, buttons': ('\x1b[?1002h\x1b[?1006h', mouse),
+    'paste event, pictures': ('\x1b[?5522h', [('png', 'picture', 'public.png'), ('tiff', 'picture', 'public.tiff'), ('jpeg', 'picture', 'public.jpeg'), ('gif', 'picture', 'com.compuserve.gif')]),
     'select': (TEXT, select_), 'paste': ('', paste), 'paste, bracketed': ('\x1b[?2004h', paste), 'paste event': ('\x1b[?5522h', paste),
 }
 
@@ -130,6 +131,10 @@ def step(t, s):
     elif what in ('wheel', 'pad'):
         t.hold(s[-1])
         return t.do(*s[1:])
+    elif what == 'picture':
+        t.do('put', s[2], '00')
+        t.key(9, CMD)
+        t.hold(0)
     elif what in ('pick', 'pickkey'):
         t.do('copy', '6e6f7468696e67')
         if what == 'pickkey':
@@ -147,6 +152,7 @@ def step(t, s):
 
 def run(t, only, res):
     begun = time.time()
+    at = 0
     for name, (setup, steps) in groups.items():
         if only not in name:
             continue
@@ -154,8 +160,11 @@ def run(t, only, res):
         t.mode(setup)
         took.append('%s: %s from %.0f s' % (t.name, name, time.time() - begun))
         for s in steps:
-            if time.time() - begun > 110:
-                took.append('%s: out of time at %s, %s' % (t.name, name, s[0]))
+            at += 1
+            if at <= start:
+                continue
+            if time.time() - begun > most:
+                took.append('%s: out of time at step %d, %s: %s' % (t.name, at - 1, name, s[0]))
                 return
             if 'paste' in name:
                 t.do('copy', 'copied\nt\u00e9\n'.encode().hex())
@@ -165,6 +174,8 @@ def run(t, only, res):
 
 
 only = sys.argv[4] if len(sys.argv) > 4 else ''
+start = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+most = float(sys.argv[6]) if len(sys.argv) > 6 else 30
 term = os.path.abspath(sys.argv[3])
 commands = {'c': '%s -T mac-c -g 100x30 -e' % shlex.quote(sys.argv[1]),
             'cbang': '%s --many --fps 0 --bare --hidden --allow pty,clipboard,files %s -- -T mac-cbang -g 100x30 -e' % (shlex.quote(sys.argv[2]), shlex.quote(term))}

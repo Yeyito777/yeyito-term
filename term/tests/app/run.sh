@@ -20,7 +20,10 @@ part() {        # OUT MAIN MOCKS... : a program of app/ with this main and these
     cp "$main" "$out/changeable/main.cbang"
     cp "$here/mocks.cbang" "$out/changeable/"
 }
-run() { nice timeout 50 "$cbang" --headless --fps 0 "$@" 2>&1 | grep -v '^cbang: \(running\|stopped\)' || true; }
+run() {         # compiled first: on a busy machine that takes longer than the test
+    nice timeout 300 "$cbang" build "$1" > /dev/null
+    nice timeout 50 "$cbang" --headless --fps 0 "$@" 2>&1 | grep -v '^cbang: \(running\|stopped\)' || true
+}
 
 # The C st's objects, but for x.c, which the test includes
 cd "$root"
