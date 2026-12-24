@@ -3,32 +3,6 @@
 // once in each of them; a fresh start never does. All text stays; what glides at
 // that moment jumps to its place.
 
-// The first n cells: their characters as they are kept (HIST_CHAR and so on).
-// Returns how many runs of equal attributes there are, twice, plus 1 if a cell has ATTR_WRAP.
-int mg_chars(const Glyph[] g, int n, int[] ch, HistRun[] run) {
-    int runs = 0;
-    int wraps = 0;
-    HistRun now;
-    for (int x = 0; x < n; x++) {
-        Glyph c = try g[x];
-        try ch[x] = (c.u & HIST_CHAR) | (c.mode & HIST_MODES) << HIST_SHIFT;
-        if ((c.mode & ATTR_WRAP) != 0) { wraps = 1; }
-        int mode = c.mode & ~HIST_MODES;
-        if (x > 0 && now.mode == mode && now.fg == c.fg && now.bg == c.bg) { now.end = x + 1; continue; }
-        if (x > 0) { try run[runs] = now; runs++; }
-        now.end = x + 1; now.mode = mode; now.fg = c.fg; now.bg = c.bg;
-    }
-    if (n > 0) { try run[runs] = now; runs++; }
-    return runs * 2 + wraps;
-}
-
-// How many of n cells there are without the default blanks at the end.
-int mg_cells(const Glyph[] g, int n) {
-    int i = n;
-    while (i > 0 && try g[i - 1].u == ' ' && try g[i - 1].mode == 0 && try g[i - 1].fg == defaultfg && try g[i - 1].bg == defaultbg) { i--; }
-    return i;
-}
-
 migrate state(old, new) {
     int cols = old.term.maxcol;
     int numbers = 0;                            // so many of them are in use
@@ -49,10 +23,23 @@ migrate state(old, new) {
             try new.core_hist[i] = h;
             continue;
         }
-        int cells = try mg_cells(old.glyphs[slot].g, cols);
-        int said = try mg_chars(old.glyphs[slot].g, cells, ch, run);
-        int runs = said >> 1;
-        h.wraps = (said & 1) != 0;
+        int cells = cols;                       // without the default blanks at the end
+        while (cells > 0 && try old.glyphs[slot].g[cells - 1].u == ' ' && try old.glyphs[slot].g[cells - 1].mode == 0
+            && try old.glyphs[slot].g[cells - 1].fg == defaultfg && try old.glyphs[slot].g[cells - 1].bg == defaultbg) { cells--; }
+        int runs = 0;                           // of equal attributes
+        HistRun now;
+        for (int c = 0; c < cells; c++) {
+            int mode = try old.glyphs[slot].g[c].mode;
+            int fg = try old.glyphs[slot].g[c].fg;
+            int bg = try old.glyphs[slot].g[c].bg;
+            try ch[c] = (try old.glyphs[slot].g[c].u & HIST_CHAR) | (mode & HIST_MODES) << HIST_SHIFT;
+            if ((mode & ATTR_WRAP) != 0) { h.wraps = true; }
+            mode &= ~HIST_MODES;
+            if (c > 0 && now.mode == mode && now.fg == fg && now.bg == bg) { now.end = c + 1; continue; }
+            if (c > 0) { try run[runs] = now; runs++; }
+            now.end = c + 1; now.mode = mode; now.fg = fg; now.bg = bg;
+        }
+        if (cells > 0) { try run[runs] = now; runs++; }
         if (runs == 1 && run[0].mode == 0 && run[0].fg == defaultfg && run[0].bg == defaultbg) { runs = 0; }
         h.n = cells; h.runs = runs;
         if (cells + 4 * runs > 4 * cells) { h.runs = -1; }
@@ -99,7 +86,12 @@ migrate state(old, new) {
         int at = y < MAXROW ? y : y - MAXROW;
         if (at >= old.term.row) { continue; }
         int slot = y < MAXROW ? try old.term.line[at] : try old.term.alt[at];
-        try copy(new.glyphs[y].g, old.glyphs[slot].g);
+        for (int x = 0; x < cols; x++) {
+            Glyph g;
+            g.u = try old.glyphs[slot].g[x].u; g.mode = try old.glyphs[slot].g[x].mode;
+            g.fg = try old.glyphs[slot].g[x].fg; g.bg = try old.glyphs[slot].g[x].bg;
+            try new.glyphs[y].g[x] = g;
+        }
         try new.core_number[y] = NSLOT + numbers;
         numbers++;
         if (y < MAXROW) { try new.term.line[at] = y; } else { try new.term.alt[at] = y; }
