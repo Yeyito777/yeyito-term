@@ -10,7 +10,8 @@ import pair
 D = os.path.abspath(sys.argv[1])
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 START = {'c': [D + '/stref'], 'n': pair.ours(D + '/term')}
-SHOW = 'printf "\\033[1;44m window %s\\033[m\\r\\n"; stty size; cat'
+# (on a busy machine the C starts the program before its terminal has a size)
+SHOW = 'printf "\\033[1;44m window %s\\033[m\\r\\n"; while [ "$(stty size)" = "0 0" ]; do sleep 0.05; done; stty size; cat'
 os.makedirs(D + '/out', exist_ok=True)
 BACK = np.array([0, 5, 15])
 nest = 'windows%d' % os.getpid()
