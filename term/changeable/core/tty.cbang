@@ -67,7 +67,7 @@ int ttyread() { return try ttyread_for(CORE_READ_US); }
 // For about so many microseconds: less than usual while something glides.
 int ttyread_for(int us) {
     long start = time_us();
-    int handled = 0;
+    int handled = core_busy ? 1 : 0;        // going on with a picture is work too: another tick is due, and a frame when it is there
     try core_prnflush();
     try core_echoflush();
     while (true) {
