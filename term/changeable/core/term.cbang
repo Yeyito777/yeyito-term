@@ -239,7 +239,12 @@ bool core_lineattr(int line, int attr) {
     return false;
 }
 
+// Every frame asks whether anything blinks, and hardly ever does anything. True
+// as long as this terminal has had no blinking cell at all; false, not known.
+bool core_blinkless;
+
 int tattrset(int attr) {
+    if (attr == ATTR_BLINK && core_blinkless) { return 0; }
     for (int i = 0; i < term.row - 1; i++) {
         if (try core_lineattr(try term.line[i], attr)) { return 1; }
     }
@@ -301,6 +306,7 @@ void tnew(int col, int row) {
     term.c.attr.bg = defaultbg;
     for (int i = 0; i < HISTSIZE; i++) { try term.hist[i] = NOLINE; }
     try core_linesmake();
+    core_blinkless = true;
     try selinit();
     try tresize(col, row);
     try treset();

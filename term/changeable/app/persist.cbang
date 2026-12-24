@@ -109,6 +109,7 @@ bool ps_getline(int line) {
         Glyph g = try blankglyph();
         if ((run & 1) != 0) {
             g.mode = try get_int(ps_buf, ps_at);
+            if ((g.mode & ATTR_BLINK) != 0) { core_blinkless = false; }
             g.fg = try get_int(ps_buf, ps_at + 4);
             g.bg = try get_int(ps_buf, ps_at + 8);
             ps_at += 12;
@@ -344,6 +345,7 @@ bool ps_loadc() {
                     Glyph g;
                     g.u = try get_int(ps_buf, at);
                     g.mode = try get_int(ps_buf, at + 4) & 0xffff;
+                    if ((g.mode & ATTR_BLINK) != 0) { core_blinkless = false; }
                     g.fg = try get_int(ps_buf, at + 8);
                     g.bg = try get_int(ps_buf, at + 12);
                     try glyphs[line].g[x] = g;

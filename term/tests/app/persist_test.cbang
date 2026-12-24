@@ -48,7 +48,7 @@ void t_type() {                 // some random output
     while (n < 3900) {
         int r = try t_rand(100);
         if (r < 6) { try s[n] = 27; try s[n + 1] = '['; n = try sputi(s, n + 2, try t_rand(2) * 10 + 30 + try t_rand(8)); n = try sputs(s, n, "m"); }
-        else if (r < 8) { try s[n] = 27; n = try sputs(s, n + 1, "[38;2;"); n = try sputi(s, n, try t_rand(256)); n = try sputs(s, n, ";7;9;1;4m"); }
+        else if (r < 8) { try s[n] = 27; n = try sputs(s, n + 1, "[38;2;"); n = try sputi(s, n, try t_rand(256)); n = try sputs(s, n, ";7;9;1;4;5m"); }
         else if (r < 12) { try s[n] = 27; n = try sputs(s, n + 1, "[m"); }
         else if (r < 18) { n += try utf8encode(0x3000 + try t_rand(0x3000), s, n); }
         else if (r < 30 && lines > 0) { try s[n] = 13; try s[n + 1] = 10; n += 2; }
@@ -94,7 +94,7 @@ void tick() {
         t_head[0] = term.col; t_head[1] = term.row; t_head[2] = term.histn; t_head[3] = term.c.y;
         t_namen = try sput(t_name, 0, ps_name, 0, ps_namen);
         try persist_set_cwd("", 0, 0); try persist_set_ephemeral(0); try persist_set_altcmd("", 0, 0);
-        term.histn = 0;
+        term.histn = 0; core_blinkless = true;
         try treset();
         try tresize(33, 11);
         if (!try persist_restore(t_name, t_namen)) { print("own: not restored"); quit(); }
@@ -106,6 +106,10 @@ void tick() {
         && ps_ephemeral && try persist_get_cwd(s) == 6 && try persist_get_altcmd(s) == 9;
     int bad = 0;
     for (int i = 0; i < t_lines; i++) { if (try t_hash[i] != try t_line(i)) { bad++; } }
+    bool blinks = false;
+    for (int y = 0; y < term.row; y++) { if (try core_lineattr(try term.line[y], ATTR_BLINK)) { blinks = true; } }
+    if (blinks && core_blinkless) { print("own save: it blinks, and tattrset() does not know"); quit(); return; }
+    if (!blinks) { print("own save: nothing in it blinks, so that is not tested"); }
     if (!same || bad > 0) { print("own save differs: lines", bad, "of", t_lines, same); }
     else { print("own save the same: lines", t_lines, "columns", term.col); }
     quit();

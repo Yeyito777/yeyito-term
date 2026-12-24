@@ -844,7 +844,7 @@ void tsetattr() {
             case 2: term.c.attr.mode |= ATTR_FAINT;
             case 3: term.c.attr.mode |= ATTR_ITALIC;
             case 4: term.c.attr.mode |= ATTR_UNDERLINE;
-            case 5, 6: term.c.attr.mode |= ATTR_BLINK;          // slow, rapid
+            case 5, 6: term.c.attr.mode |= ATTR_BLINK; core_blinkless = false;    // slow, rapid
             case 7: term.c.attr.mode |= ATTR_REVERSE;
             case 8: term.c.attr.mode |= ATTR_INVISIBLE;
             case 9: term.c.attr.mode |= ATTR_STRUCK;
