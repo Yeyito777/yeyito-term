@@ -29,7 +29,7 @@ done
 rm -rf p/changeable; mkdir p/changeable
 cp -R "$st/term/changeable/core" p/changeable/
 cp "$st"/term/changeable/schema.cbang "$st"/term/changeable/config.cbang "$st"/term/changeable/util.cbang p/changeable/
-cp "$here/main.cbang" "$here/mocks.cbang" "$here/pty.cbang" p/changeable/
+cp "$here/main.cbang" "$here/mocks.cbang" "$here/pty.cbang" "$here/worst.cbang" p/changeable/
 "$cbang" build p >build.log 2>&1 || { cat build.log; exit 1; }
 
 # Each lane has a copy of the built program, so that several run at once.
@@ -44,7 +44,7 @@ both() {        # script, platform
 	cmp -s ref.out p/data/out
 }
 first() {       # script, platform: print what differs after the first bad step
-	n=$(cmp ref.out p/data/out 2>/dev/null | sed 's/.*byte \([0-9]*\),.*/\1/'); [ -n "$n" ] || n=$(( $(wc -c <p/data/out) + 1 ))
+	n=$(cmp -l ref.out p/data/out 2>/dev/null | awk 'NR == 1 { print $1 }'); [ -n "$n" ] || n=$(( $(wc -c <p/data/out) + 1 ))
 	k=$(( (n - 1) / 4 )); echo "step $k differs"
 	../ref$2 "$1" - "$(widths $2)" $k | tr -d ':' | sed 's/  */ /g' >a.txt
 	echo $k >p/data/step
@@ -69,7 +69,11 @@ fi
 lane pty; rm -f "printed $$"
 "$cbang" p --headless --allow pty --fps 100 -- "$PWD/printed $$" 2>&1 | grep -v '^cbang' >pty.out || true
 { cmp "printed $$" "$here/pty_printed.txt" && { cat "$here/pty_want.txt"; echo "platform $me"; } | diff pty.out -; } || { echo "core: a program in a pty: differs"; exit 1; }
-rm -f "printed $$"; cd ..
+rm -f "printed $$"
+# The dearest resizes: a tick has 20 million steps, and half a resize loses lines.
+most=$(CBANG_BUDGET=2000000000 "$cbang" p --headless --fps 0 -- worst resize 2>&1 | tee worst.out | awk '$1 == "most" { print $2 }')
+[ "${most:-99999999}" -lt 8000000 ] || { cat worst.out; echo "core: a resize takes too much of a tick"; exit 1; }
+cd ..
 from=${1:-1}; to=${2:-24}; ops=${3:-3000}; lanes=${CBANG_JOBS:-4}
 work1() {
 	lane $1; rm -f bad; bad=0; i=$((from + $1))

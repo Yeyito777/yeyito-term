@@ -90,13 +90,19 @@ int core_rfslot() {
 // Copy n cells, which no longer say that the line goes on.
 void core_rfcopy(int dst, int at, int src, int from, int n) {
     int i = 0;
-    while (i + 4 <= n) {
+    if (at < 0 || from < 0 || at + n > MAXCOL || from + n > MAXCOL) { return; }
+    while (i + 8 <= n) {
         Glyph a = try glyphs[src].g[from + i]; Glyph b = try glyphs[src].g[from + i + 1];
         Glyph c = try glyphs[src].g[from + i + 2]; Glyph d = try glyphs[src].g[from + i + 3];
+        Glyph e = try glyphs[src].g[from + i + 4]; Glyph f = try glyphs[src].g[from + i + 5];
+        Glyph g = try glyphs[src].g[from + i + 6]; Glyph h = try glyphs[src].g[from + i + 7];
         a.mode &= ~ATTR_WRAP; b.mode &= ~ATTR_WRAP; c.mode &= ~ATTR_WRAP; d.mode &= ~ATTR_WRAP;
+        e.mode &= ~ATTR_WRAP; f.mode &= ~ATTR_WRAP; g.mode &= ~ATTR_WRAP; h.mode &= ~ATTR_WRAP;
         try glyphs[dst].g[at + i] = a; try glyphs[dst].g[at + i + 1] = b;
         try glyphs[dst].g[at + i + 2] = c; try glyphs[dst].g[at + i + 3] = d;
-        i += 4;
+        try glyphs[dst].g[at + i + 4] = e; try glyphs[dst].g[at + i + 5] = f;
+        try glyphs[dst].g[at + i + 6] = g; try glyphs[dst].g[at + i + 7] = h;
+        i += 8;
     }
     while (i < n) {
         Glyph g = try glyphs[src].g[from + i];
@@ -196,7 +202,10 @@ bool tresize_reflow(int newcol, int newrow) {
         int at = (oldest + i) % HISTSIZE;
         int line = try term.hist[at];
         if (i < term.histn) { try core_rfadd(line, oldcol); }
-        else { try tfreeslot(line); }           // one that scrolling back left behind
+        else if (line != NOLINE) {              // one that scrolling back left behind, maybe with an image
+            if (core_rfimages) { try graphics_recycle_line(line); }
+            try tfreeslot(line);
+        }
         try term.hist[at] = NOLINE;
     }
 

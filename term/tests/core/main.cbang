@@ -178,6 +178,7 @@ void t_bench(int cols, int rows, int times) {
 }
 
 void init() {
+    if (arg_count() > 1) { core_tapped = true; try tnew(80, 24); return; }
     if (arg_count() > 0) { try t_ptystart(); return; }
     t_size = try file_read("script", t_script);
     byte s[16];
@@ -192,6 +193,7 @@ void init() {
 }
 
 void tick() {
+    if (arg_count() > 1) { try t_worsttick(); return; }
     if (arg_count() > 0) { try t_ptytick(); return; }
     while (t_at < t_size && budget_left() > 12000000) {
         t_do() catch (e) { print("step", t_step, "failed:", e); quit(); t_at = t_size; fail e; }

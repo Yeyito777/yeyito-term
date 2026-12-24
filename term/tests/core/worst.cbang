@@ -1,0 +1,46 @@
+// How much of a tick's budget the dearest resizes take: with the history full,
+// in the widest windows. A resize that ran out of it would lose lines. A mode of
+// main.cbang; see run.sh.
+
+int t_worst;
+
+// A full history of one kind: 0 blank lines, 1 full lines, 2 one line that
+// never ends, 3 the same in wide characters, 4 a word on each.
+void t_fill(int kind, int cols, int rows) {
+    try treset();
+    try tresize(cols, rows);
+    byte line[4096];
+    int n = 0;
+    if (kind == 4) { n = try sputs(line, 0, "word"); }
+    if (kind == 1 || kind == 2) { while (n < cols) { try line[n] = 'x'; n++; } }
+    if (kind == 3) { for (int i = 0; i < cols / 2; i++) { n = try sputs(line, n, "日"); } }
+    if (kind != 2 && kind != 3) { n = try sputs(line, n, "\r\n"); }
+    for (int i = 0; i < HISTSIZE + rows; i++) { try core_write(line, 0, n, 0); }
+}
+
+int t_kind; int t_to;
+
+// One resize a tick, each with a tick's budget.
+void t_worsttick() {
+    int cols = 512;
+    int widths[] = { 511, 80, 10 };
+    if (t_to < 3) {
+        try t_fill(t_kind, cols, 60);
+        int there = try widths[t_to];
+        int before = budget_left();
+        try tresize(there, 50);
+        int went = before - budget_left();
+        before = budget_left();
+        try tresize(cols, 60);
+        int back = before - budget_left();
+        print("kind", t_kind, "512 to", there, "steps", went, "back", back);
+        t_worst = try imax(t_worst, try imax(went, back));
+        t_to++;
+        return;
+    }
+    t_to = 0;
+    t_kind++;
+    if (t_kind < 5) { return; }
+    print("most", t_worst);
+    quit();
+}
