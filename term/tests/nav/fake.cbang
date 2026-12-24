@@ -36,12 +36,14 @@ void persist_set_altcmd(const byte[] s, int at, int n) { }
 int persist_get_altcmd(byte[] dst) { return 0; }
 bool persist_is_ephemeral() { return false; }
 
-void smoothscroll_region(int top, int bot, int orig, int n) { }
+void smoothscroll_region(int top, int bot, int orig, int n, bool history) { }
 void smoothscroll_decsclm(int set) { }
 void smoothscroll_app_mode(int set) { }
 int smoothscroll_app_state() { return 0; }
 void smoothscroll_app_osc() { }
 void smoothscroll_frame() { }
+void smoothscroll_keep() { }
+void smoothscroll_slots() { }
 void smoothscroll_drawextra() { }
 int smoothscroll_copy_row(int line) { return NOROW; }
 

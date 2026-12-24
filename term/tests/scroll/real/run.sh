@@ -10,8 +10,10 @@ cbang=${CBANG:-$HOME/Workspace/active-development/cbang/cbang}
 seed=${1:-1}
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/o"
+# the C crashes when lines are deleted while the view is scrolled up: put right, as in tests/core/run.sh
+sed 's/MIN(term.scr + n, HISTSIZE-1)/MIN(term.scr + n, MIN(term.histn, HISTSIZE-1))/' "$st/st.c" >"$work/st.c"
 for f in st vimnav search graphics render/smoothscroll render/smoothscroll_term; do
-    cc -c -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -DVERSION='"x"' -I"$st" -o "$work/o/$(basename $f).o" "$st/$f.c" &
+    cc -c -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -DVERSION='"x"' -I"$st" -o "$work/o/$(basename $f).o" "$([ $f = st ] && echo "$work" || echo "$st")/$f.c" &
 done
 wait
 cc -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -I"$st" -o "$work/ref" "$here/ref.c" "$here/stubs.c" "$work"/o/*.o -lm -lz
@@ -37,6 +39,7 @@ one() {     # name, then play.py's arguments
 bad=0
 batch() { for p in $pids; do wait "$p" || bad=1; done; pids=; }
 pids=
+[ "${2:-}" = flood ] || {
 one 0 scenes 6060 1 & pids="$pids $!"
 one 1 scenes 16667 2 & pids="$pids $!"
 one 2 nvim.rec 8333 2 & pids="$pids $!"
@@ -46,5 +49,11 @@ one 4 exocortex.rec 6060 1 & pids="$pids $!"
 one 5 exocortex.rec 16667 1 & pids="$pids $!"
 one 6 exocortex.rec 8333 1 "$seed" & pids="$pids $!"
 one 7 nvim.rec 6060 2 "$seed" & pids="$pids $!"
+batch
+}
+one 8 flood 6060 1 "$seed" & pids="$pids $!"
+one 9 flood 16667 2 $((seed + 1000)) & pids="$pids $!"
+one 10 flood 8333 1 $((seed + 2000)) & pids="$pids $!"
+one 11 flood 6060 2 $((seed + 3000)) & pids="$pids $!"
 batch
 exit $bad

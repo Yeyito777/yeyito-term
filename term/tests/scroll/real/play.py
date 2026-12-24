@@ -1,5 +1,5 @@
 # A script for real/ref.c and real/main.cbang from a recording, or from the
-# scenes below, with a frame each PERIOD us: play.py FILE.rec|scenes PERIOD REGIONS [SEED]
+# scenes below, with a frame each PERIOD us: play.py FILE.rec|scenes|flood PERIOD REGIONS [SEED]
 # With a seed the bytes arrive cut up elsewhere, and the user scrolls in between.
 import json, random, re, sys
 name, period, regions = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
@@ -14,7 +14,35 @@ def send(s):
     if s: print('B', s.hex())
 def rest(ms):
     for _ in range(ms * 1000 // period + 1): frame()
-if name != 'scenes':
+if name == 'flood':
+    # floods inside regions, far more lines than frames: what leaves is not copied until one shows it
+    r = r or random.Random(1); say = lambda s: send(s.encode()); rows, cols = size
+    say(''.join(f'first {i}\r\n' for i in range(60))); frame()
+    top, bot = 5, 20
+    for k in range(1500):
+        k = r.random()
+        if k < .04:
+            top = r.randrange(1, rows - 3); bot = r.choice([top + 1, top + 3, r.randrange(top + 1, rows + 1), rows]); say(f'\x1b[{top};{bot}r')
+        n = r.choice([1, 1, 2, 3, 7, bot - top, bot - top + 1, bot - top + 2, 40])
+        line = lambda: f'\x1b[{r.randrange(30, 38)}m{r.randrange(10**6)} ' + 'x' * r.randrange(30) + '\x1b[m\r'
+        what = r.choices('udSTLMertcwaifqoz', [30, 25, 6, 6, 4, 4, 5, 1, 3, 2, 1, 1, .5, 60, 1.5, 3, .2])[0]
+        if what == 'u': say(f'\x1b[{bot};1H' + ''.join('\n' + line() for _ in range(n)))
+        elif what == 'd': say(f'\x1b[{top};1H' + ''.join('\x1bM' + line() for _ in range(n)))
+        elif what in 'ST': say(f'\x1b[{n}{what}')
+        elif what in 'LM': say(f'\x1b[{r.choice([top, r.randrange(top, bot + 1)])};1H\x1b[{r.randrange(1, 5)}{what}')
+        elif what == 'e': say(f'\x1b[{r.randrange(1, rows + 1)};{r.randrange(1, 60)}H' + line())
+        elif what == 'r': print('R', rows - r.randrange(3), cols - r.randrange(9)); (r.random() < .5 and frame()); print('R', rows, cols); say(f'\x1b[{top};{bot}r')
+        elif what == 't': say('\x1b[?2026h'); say(f'\x1b[{n}S'); frame(); say('\x1b[?2026l')
+        elif what == 'c': say(r.choice(['\x1b[2J', '\x1b[3J', '\x1b[J']))
+        elif what == 'w': print('U', r.randrange(1, 9)); frame(); say(f'\x1b[{bot};1H\n\n'); print('D', 99); frame()     # else a resize after it leaves both guessing which line was on top
+        elif what == 'q': say(f'\x1b[?2032{r.choice("hhl")}\x1b]2032;r;{top},1,{bot},{cols}\x07')
+        elif what == 'o': say(f'\x1b[{r.randrange(1, 4)}S\x1b]2032;m;0;{r.randrange(-3000, 3001)};{r.choice([50, 100, 400])}\x07')
+        elif what == 'z': say(f'\x1bc\x1b[{top};{bot}r')
+        elif what == 'a': say('\x1b[?1049' + r.choice('hl') + f'\x1b[{top};{bot}r')
+        elif what == 'i': say(f'\x1b[{r.randrange(top, bot + 1)};5H\x1b_Ga=T,f=24,s=1,v=1,c=4,r=2,q=2;/wAA\x1b\\' + r.choice(['', '\x1b_Ga=d,q=2\x1b\\']))
+        else: [frame() for _ in range(r.choice([1, 1, 2, 9]))]
+    say('\x1b[?1049l\x1b[r'); rest(200)
+elif name != 'scenes':
     chunks = [json.loads(l) for l in open(name)]
     first = chunks[0]['t']
     # questions are left out: nobody would answer them here

@@ -39,7 +39,7 @@ int xgpuenabled(void) { return 1; }
 int xgraphicsavailable(void) { return 1; }
 int xstartdraw(void) { return 1; }
 void xfinishdraw(void) { }
-void xgetdimensions(int *a, int *b, int *c, int *d) { *a = *b = *c = *d = 0; }
+void xgetdimensions(int *a, int *b, int *c, int *d) { if (a) *a = 0; if (b) *b = 0; if (c) *c = 10; if (d) *d = 23; }
 int xsetcolorname(int i, const char *n) { return 0; }
 int xgetcolor(int i, unsigned char *r, unsigned char *g, unsigned char *b) { return 1; }
 char *persist_get_altcmd(void) { return NULL; }
@@ -87,6 +87,12 @@ int main(int argc, char **argv)
 			int n = 0;
 			for (char *p = line + 2; p[0] > ' ' && p[1] > ' '; p += 2) { unsigned v; sscanf(p, "%2x", &v); bytes[n++] = (char)v; }
 			ttyparse(bytes, n);
+			break;
+		}
+		case 'G': {	/* the file RAW as it is, a bytes at a time; all of it, or the next b pieces */
+			static FILE *raw; size_t n;
+			if (!raw && !(raw = fopen(getenv("RAW"), "r"))) return 1;
+			for (int k = 0; (!b || k < b) && (n = fread(bytes, 1, a, raw)) > 0; k++) ttyparse(bytes, n);
 			break;
 		}
 		case 'U': kscrollup(&(Arg){ .i = a }); break;
