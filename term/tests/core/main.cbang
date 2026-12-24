@@ -61,7 +61,19 @@ void t_row(const byte[] name, int y, int line, int cols) {
     t_hash = try t_mixed(t_hash, h);
 }
 
+// What core says is blank of a line is.
+void t_tail(int line) {
+    if (line == NOLINE) { return; }
+    CoreTail t = try core_tail[line];
+    for (int x = t.end; x < t.lim; x++) {
+        Glyph g = try glyphs[line].g[x];
+        if (g.u != ' ' || g.mode != 0 || g.fg != t.fg || g.bg != t.bg) { print("step", t_step, "failed: line", line, "is not blank at", x); quit(); fail OutOfBounds; }
+    }
+}
+
 void t_state(bool full) {
+    for (int y = 0; y < term.row; y++) { try t_tail(try term.line[y]); try t_tail(try term.alt[y]); }
+    for (int i = 0; i < 8; i++) { try t_tail(try term.hist[(t_step * 8 + i) % HISTSIZE]); }
     t_hash = -2128831035;
     for (int i = 0; i < core_ntap; i++) { if (t_verbose) { print("  send", (int)try core_tap[i]); } t_sent = try t_mixed(t_sent, try core_tap[i]); }
     for (int i = 0; i < core_ntapprn; i++) { if (t_verbose) { print("  print", (int)try core_tapprn[i]); } t_printed = try t_mixed(t_printed, try core_tapprn[i]); }
@@ -159,6 +171,7 @@ void t_do() {
 
 // data/bench holds "COLS ROWS TIMES": time the script as plain output instead.
 void t_bench(int cols, int rows, int times) {
+    t_noswap = true;
     core_platform = 1; core_tapped = true;
     try tnew(cols, rows);
     long best = 1000000000L;

@@ -91,6 +91,7 @@ int core_rfslot() {
 void core_rfcopy(int dst, int at, int src, int from, int n) {
     int i = 0;
     if (at < 0 || from < 0 || at + n > MAXCOL || from + n > MAXCOL) { return; }
+    try core_forget(dst);
     while (i + 8 <= n) {
         Glyph a = try glyphs[src].g[from + i]; Glyph b = try glyphs[src].g[from + i + 1];
         Glyph c = try glyphs[src].g[from + i + 2]; Glyph d = try glyphs[src].g[from + i + 3];

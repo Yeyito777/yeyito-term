@@ -79,19 +79,18 @@ int smoothscroll_copy_row(int line) { return NOROW; }
 const int T_NSWAP = 64;
 int t_swap[T_NSWAP];
 int t_swapat;
-int t_swapped;
+bool t_noswap;                 // while something is timed
 int t_swapslot(int line) {      // the line it got takes the place of the one it gave
     Glyph g;
     g.u = '#'; g.mode = ATTR_WIDE | ATTR_BOLD; g.fg = 1; g.bg = 2;
     for (int x = 0; x < MAXCOL; x++) { try glyphs[line].g[x] = g; }
     try t_swap[t_swapat] = line;
     t_swapat = (t_swapat + 1) % T_NSWAP;
-    t_swapped++;
     return line;
 }
 void smoothscroll_region(int top, int bot, int orig, int n, bool history) {
     try t_call(44, top, bot, orig, n);
-    if (n == 0 || try graphics_placement_count() != 0) { return; }
+    if (t_noswap || n == 0 || try graphics_placement_count() != 0) { return; }
     if (history) {
         int i = (term.histi + (n > 0 ? 1 : HISTSIZE - 1)) % HISTSIZE;
         if (try term.hist[i] != NOLINE) { try t_swapslot(try thistswap(i, try t_swap[t_swapat])); }

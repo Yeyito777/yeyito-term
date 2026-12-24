@@ -193,8 +193,8 @@ void ttyhangup() {
 }
 
 // The program is over: the window closes. Not before what it printed is in the
-// file: closing its pty at once would lose what cat has not read.
-bool ttyended() { return core_ptyended && (core_prnpty == 0 || (core_nfile == 0 && time_ms() - core_prnat > 100)); }
+// file: closing its pty would lose what tee has not read.
+bool ttyended() { return core_ptyended && (core_prnpty == 0 || (core_nfile == 0 && core_prnunsaid == 0L)); }
 int ttypid() { return core_pty != 0 ? pty_pid(core_pty) : 0; }
 int ttystatus() { return core_pty != 0 ? pty_status(core_pty) : -1; }
 
@@ -203,17 +203,18 @@ void sendbreak() { }                // a pty has no line to break: in the C this
 // Printing ----------------------------------------------------------------------
 // What is printed goes to standard output, which the floor writes a line at a
 // time: what does not end in a newline waits, and zero bytes are left out. Or it
-// goes to the file of -o. The floor writes no files of the user's, so a cat in
+// goes to the file of -o. The floor writes no files of the user's, so a tee in
 // a pty of its own does; until it says that the pty leaves bytes as they are,
-// they wait here.
+// they wait here. It says each byte back once that is in the file.
 
 byte core_prnto[4096];              // -o FILE; "-" is standard output
 int core_nprnto;
 int core_prnpty;
 bool core_prnready;
 byte core_file[1048576];
+byte core_prnsaid[65536];
 int core_nfile;
-long core_prnat;
+long core_prnunsaid;                // bytes it was given and did not say back yet
 
 // Print everything from the start, to this file. Before ttynew().
 void ttyprintto(const byte[] file, int at, int n) {
@@ -225,31 +226,36 @@ void core_prnopen() {
     byte args[8192];
     int n = try sputs(args, 0, "/bin/sh");
     n = try sputs(args, n + 1, "-c");
-    n = try sputs(args, n + 1, "stty raw -echo; echo; exec cat 1<>\"$1\"");
+    n = try sputs(args, n + 1, "trap '' HUP; stty raw -echo; echo; exec tee /dev/tty 1<>\"$1\"");
     n = try sputs(args, n + 1, "sh");
     n = try sput(args, n + 1, core_prnto, 0, core_nprnto);
     core_prnready = false;
     core_nfile = 0;
+    core_prnunsaid = 0L;
     core_prnpty = pty_open(args, n, "", 0, "", 80, 24) catch 0;
     if (core_prnpty == 0) { print("Error opening", core_prnto); }
 }
 
 void core_prnflush() {
     if (core_prnpty == 0) { return; }
-    byte said[256];
-    int n = pty_read(core_prnpty, said) catch -1;
-    if (n < 0) {                    // it could not open the file, or the disk is full
+    int n = 0;
+    while (true) {
+        n = pty_read(core_prnpty, core_prnsaid) catch -1;
+        if (n <= 0) { break; }
+        if (core_prnready) { core_prnunsaid -= n; } else { core_prnready = true; }
+    }
+    // It could not open the file; or it says more than it was given: the disk is full.
+    if (n < 0 || core_prnunsaid < 0L) {
         print("Error writing to output file", core_prnto);
         pty_close(core_prnpty) catch { }
         core_prnpty = 0;
         core_nfile = 0;
         return;
     }
-    if (n > 0) { core_prnready = true; }
     if (!core_prnready || core_nfile == 0) { return; }
     pty_write(core_prnpty, core_file, core_nfile) catch { }
+    core_prnunsaid += core_nfile;
     core_nfile = 0;
-    core_prnat = time_ms();
 }
 
 byte core_prn[4096];

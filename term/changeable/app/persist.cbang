@@ -102,6 +102,7 @@ void ps_putline(int line, int col) {
 bool ps_getline(int line) {
     int n = try ps_get() - 1;
     if (n < 0) { return false; }
+    try core_forget(line);
     int x = 0;
     while (x < n) {
         int run = try ps_get();
@@ -337,6 +338,7 @@ bool ps_loadc() {
             int line = history ? try tnewslot(term.maxcol) : try term.line[ps_next - term.histn];
             int at = i * 16 * ps_col;
             if (at + 16 * ps_col <= size) {
+                try core_forget(line);
                 for (int x = 0; x < ps_col && x < MAXCOL; x++) {
                     Glyph g;
                     g.u = try get_int(ps_buf, at);

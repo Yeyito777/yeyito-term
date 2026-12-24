@@ -65,9 +65,10 @@ if [ "${1:-}" = bench ]; then
 	done
 	exit
 fi
-# A real program in a pty, everything it writes printed to a file as well.
+# A real program in a pty, everything it writes printed to a file as well. By
+# the real clock: the simulated one runs ahead of the programs.
 lane pty; rm -f "printed $$"
-"$cbang" p --headless --allow pty --fps 100 -- "$PWD/printed $$" 2>&1 | grep -v '^cbang' >pty.out || true
+CBANG_PROFILE_CLOCK=1 "$cbang" p --headless --allow pty --fps 100 -- "$PWD/printed $$" 2>&1 | grep -v '^cbang' >pty.out || true
 { cmp "printed $$" "$here/pty_printed.txt" && { cat "$here/pty_want.txt"; echo "platform $me"; } | diff pty.out -; } || { echo "core: a program in a pty: differs"; exit 1; }
 rm -f "printed $$"
 # The dearest resizes: a tick has 20 million steps, and half a resize loses lines.

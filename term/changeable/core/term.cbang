@@ -20,9 +20,47 @@ void core_linesmake() {
     try smoothscroll_slots();
 }
 
-// Cells x1 to x2 (not included) of a line become g. Eight a step, so that a
-// large terminal's worth of them does not eat the tick's budget.
+// Most lines are short, and a line that scrolls in was one of the oldest of the
+// history, far from any cache. So for each line it is known from where to where
+// it is blank already, in one colour: cells `end` to `lim` (not included; none
+// if lim <= end). Whoever writes a cell says so with core_wrote or core_forget.
+struct CoreTail { int end; int lim; int fg; int bg; }
+CoreTail core_tail[NSLOT];
+
+// Nothing is known of the line.
+void core_forget(int line) { try core_tail[line].lim = 0; }
+
+// Something was written before column x.
+void core_wrote(int line, int x) { if (try core_tail[line].end < x) { try core_tail[line].end = x; } }
+
+// Cells x1 to x2 (not included) become blanks of these colours.
+void core_blank(int line, int x1, int x2, int fg, int bg) {
+    if (x1 >= x2) { return; }
+    CoreTail t = try core_tail[line];
+    Glyph g;
+    g.u = ' '; g.fg = fg; g.bg = bg;
+    if (t.lim > t.end && t.fg == fg && t.bg == bg) {
+        try core_setcells(line, x1, try imin(x2, t.end), g);
+        try core_setcells(line, try imax(x1, t.lim), x2, g);
+        if (x1 <= t.lim && x2 > t.lim) { t.lim = x2; }
+        if (x1 <= t.end && x2 >= t.end) { t.end = x1; }
+    } else {
+        try core_setcells(line, x1, x2, g);
+        if (x2 >= t.lim || t.lim <= t.end) { t.end = x1; t.lim = x2; t.fg = fg; t.bg = bg; }
+        else if (x2 > t.end) { t.end = x2; }
+    }
+    try core_tail[line] = t;
+}
+
+// Cells x1 to x2 (not included) of a line become g.
 void core_fillcells(int line, int x1, int x2, Glyph g) {
+    try core_forget(line);
+    try core_setcells(line, x1, x2, g);
+}
+
+// Eight a step, so that a large terminal's worth of them does not eat the
+// tick's budget.
+void core_setcells(int line, int x1, int x2, Glyph g) {
     int x = x1;
     if (x < 0 || x2 > MAXCOL) { return; }       // with this said, the compiler leaves out a check a cell
     while (x + 8 <= x2) {
@@ -54,7 +92,7 @@ int tnewslot(int col) {
     }
     core_nfree--;
     int line = try core_free[core_nfree];
-    try core_fillcells(line, 0, col, try blankglyph());
+    try core_blank(line, 0, col, defaultfg, defaultbg);
     return line;
 }
 
@@ -74,6 +112,7 @@ void thistset(int i, int line) {
 // Smooth scrolling keeps a line that is about to be cleared, and gives a slot
 // for it: only what lies beyond the right edge is moved there. Returns the line.
 int core_swapcells(int line, int slot) {
+    try core_forget(slot);
     for (int x = term.col; x < term.maxcol; x++) { try glyphs[slot].g[x] = try glyphs[line].g[x]; }
     return line;
 }
@@ -183,7 +222,16 @@ int tlinelen(int y) { return try core_linelen(try tlineof(y), term.col); }
 void tsetdirt(int top, int bot) {
     int a = try iclamp(top, 0, term.row - 1);
     int b = try iclamp(bot, 0, term.row - 1);
-    for (int i = a; i <= b; i++) { try term.dirty[i] = true; }
+    if (a < 0 || b >= MAXROW) { return; }       // with this said, the compiler leaves out a check a row
+    int i = a;
+    while (i + 7 <= b) {                        // every line that scrolls comes here
+        try term.dirty[i] = true; try term.dirty[i + 1] = true;
+        try term.dirty[i + 2] = true; try term.dirty[i + 3] = true;
+        try term.dirty[i + 4] = true; try term.dirty[i + 5] = true;
+        try term.dirty[i + 6] = true; try term.dirty[i + 7] = true;
+        i += 8;
+    }
+    while (i <= b) { try term.dirty[i] = true; i++; }
 }
 
 void tfulldirt() { try tsetdirt(0, term.row - 1); }
@@ -379,7 +427,7 @@ void tscrollup(int orig, int by, bool copyhist) {
 
     if (n == 1) {
         int line = try term.line[orig];
-        for (int i = orig; i < bot; i++) { try term.line[i] = term.line[i + 1]; }
+        try copy(term.line, orig, term.line, orig + 1, bot - orig);
         try term.line[bot] = line;
     } else {
         for (int i = orig; i <= bot - n; i++) {
@@ -420,18 +468,20 @@ void tclearregion(int xa, int ya, int xb, int yb) {
         try term.dirty[y] = true;
         int line = try term.line[y];
         int x = x1;
+        if (sel.ob.x != -1) { try core_forget(line); }
         while (sel.ob.x != -1 && x <= x2) {     // until the selection is touched
             if (try selected(x, y)) { try selclear(); }
             try glyphs[line].g[x] = g;
             x++;
         }
-        try core_fillcells(line, x, x2 + 1, g);
+        try core_blank(line, x, x2 + 1, g.fg, g.bg);
     }
 }
 
 void tdeletechar(int by) {
     int n = try iclamp(by, 0, term.col - term.c.x);
     int line = try term.line[term.c.y];
+    try core_forget(line);
     for (int x = term.c.x; x + n < term.col; x++) { try glyphs[line].g[x] = glyphs[line].g[x + n]; }
     try tclearregion(term.col - n, term.c.y, term.col - 1, term.c.y);
 }
@@ -439,6 +489,7 @@ void tdeletechar(int by) {
 void tinsertblank(int by) {
     int n = try iclamp(by, 0, term.col - term.c.x);
     int line = try term.line[term.c.y];
+    try core_forget(line);
     for (int x = term.col - 1; x - n >= term.c.x; x--) { try glyphs[line].g[x] = glyphs[line].g[x - n]; }
     try tclearregion(term.c.x, term.c.y, term.c.x + n - 1, term.c.y);
 }

@@ -165,6 +165,7 @@ int core_run(const byte[] buf, int from, int end, int reserve) {
         if (full || x + width > col) {
             if (!wraps || width > col || budget_left() < reserve) { break; }
             if (at > from) { try term.dirty[term.c.y] = true; term.lastc = g.u; }
+            try core_wrote(line, x + 3);
             core_pos = at;
             term.c.x = x;
             if (full) { try glyphs[line].g[x].mode |= ATTR_WRAP; }
@@ -205,6 +206,7 @@ int core_run(const byte[] buf, int from, int end, int reserve) {
         if (x + width < col) { x += width; } else { full = true; }
     }
     if (at == from) { return from; }
+    try core_wrote(line, x + 3);        // a wide one can reach the two cells after it
     try term.dirty[term.c.y] = true;
     term.lastc = g.u;
     core_pos = at;
@@ -374,12 +376,14 @@ void core_putchar(int u) {
     if (sel.ob.x != -1 && try selected(term.c.x, term.c.y)) { try selclear(); }
 
     if ((term.mode & MODE_WRAP) != 0 && (term.c.state & CURSOR_WRAPNEXT) != 0) {
+        try core_wrote(try term.line[term.c.y], term.c.x + 1);
         try glyphs[term.line[term.c.y]].g[term.c.x].mode |= ATTR_WRAP;
         try tnewline(true);
     }
 
     if ((term.mode & MODE_INSERT) != 0 && term.c.x + width < term.col) {
         int line = try term.line[term.c.y];
+        try core_forget(line);
         for (int x = term.col - 1; x - width >= term.c.x; x--) { try glyphs[line].g[x] = glyphs[line].g[x - width]; }
         try glyphs[line].g[term.c.x].mode &= ~ATTR_WIDE;
     }
@@ -418,6 +422,7 @@ void core_presentation(int u) {
     if (x >= 0 && (try glyphs[line].g[x].mode & ATTR_WDUMMY) != 0) { x--; }
     if (x < 0) { return; }
     try term.dirty[term.c.y] = true;
+    try core_wrote(line, x + 2);
     if (u == 0xfe0e) { try glyphs[line].g[x].mode &= ~ATTR_EMOJI; return; }
     try glyphs[line].g[x].mode |= ATTR_EMOJI;
     if (wrapnext || term.c.x != x + 1 || x + 1 >= term.col || (try glyphs[line].g[x].mode & ATTR_WIDE) != 0) { return; }
@@ -486,6 +491,7 @@ void tsetchar(int u, int x, int y) {
         if (drawn != 0) { shown = drawn; }
     }
     int line = try term.line[y];
+    try core_wrote(line, x + 3);
     int old = try glyphs[line].g[x].mode;
     if ((old & (ATTR_WIDE | ATTR_WDUMMY)) != 0) { try core_unwide(line, x, old); }
     try term.dirty[y] = true;

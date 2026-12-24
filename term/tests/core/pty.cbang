@@ -2,9 +2,10 @@
 // in the arguments: the screen it leaves is shown. A mode of main.cbang.
 
 byte t_shown[4096];
-int t_ticks;
+long t_began;
 
 void t_ptystart() {
+    t_began = time_ms();
     byte all[4096];
     try ttyprintto(all, 0, try arg_read(0, all));
     try tnew(60, 12);
@@ -17,8 +18,7 @@ void t_ptystart() {
 
 void t_ptytick() {
     try ttyread();
-    t_ticks++;
-    if (!try ttyended() && t_ticks < 500) { return; }
+    if (!try ttyended() && time_ms() - t_began < 30000) { return; }
     for (int y = 0; y < term.row; y++) {
         int at = 0;
         fill(t_shown, 0);
