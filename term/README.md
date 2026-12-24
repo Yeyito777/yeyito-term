@@ -5,7 +5,19 @@ directory above is the reference: same behaviour, same look, same escape
 sequences, same speed or better. Until the owner switches, the C one is what
 is installed.
 
-    cbang --many --allow pty,clipboard,files --class St term
+## Installing
+
+    term/install.sh             install or update; open windows change to the new code and keep their programs
+    term/install.sh --back      put back the st that was there before
+    term/install.sh --try DIR   install below DIR, and touch nothing else
+
+It needs cbang with level 30 or later (`CBANG` names one). What it starts is
+
+    cbang --many --spare --bare --hidden --allow pty,clipboard,files --class st-256color,st-256color term --
+
+`--hidden` is needed: without it the window is on the screen before the terminal
+has said its size and hints, so `-i` does not float. `--spare` keeps one
+started ahead, so the next window opens at once.
 
 `cbang apply term` changes every open terminal at once and none loses its
 shell. C! itself: `~/Workspace/active-development/cbang` (LANGUAGE.md first,
@@ -30,6 +42,87 @@ the C's names. A `Line` is an int, a slot of `glyphs`; `char *` is a
 `const byte[]` with a place and a length; what the C returned through pointers
 is a small struct; callbacks are direct calls.
 
+## Different from the C on purpose
+
+Where this one does something else than the C. Everything not here should be
+the same; if it isn't, it is a mistake.
+
+**What the C gets wrong**
+
+- With the colours reversed (`ESC[?5h`) the C loses dark backgrounds, and the
+  text on them, when it paints the whole window.
+- Right of a half overwritten wide character the C moves backgrounds by a cell,
+  and after very many different characters it mixes some up.
+- The C leaves old pixels in the last columns when a window becomes narrower,
+  black ones at the edge when it grows, and bits of letters on the top row
+  while scrolling glides. The thin border follows the background colour here.
+- After a zoom the C's letters can be a pixel larger until the next resize.
+- The C sends an empty second bracketed paste after a paste.
+- A bad search pattern matches nothing here and can't crash. Multi-byte
+  characters in brackets work, and so do `^` and `$` in repeated groups.
+- A cursor or selection outside a screen that became smaller is no longer read
+  outside its line; a cancelled search doesn't leave the view past the history.
+- On macOS the keypad's Enter does nothing in application keypad mode in the C
+  (and is ^C with Option or Ctrl held). Here it is Return, as on Linux.
+- Selecting over a row that is blank but wrapped always copies a line break.
+
+**Limits**
+
+- At most 512 columns and 320 rows. At 320 rows with a full history a resize
+  may lose the oldest line.
+- A control string over 16 MB is dropped, and so is input over 48 MB for a
+  program that stopped reading (16 MB in the C on Linux).
+- A video packet has at most 16 MB, and at most 8192 of them wait. An image
+  copied to the clipboard has at most 16 MB as PNG.
+- Search patterns over 4096 compiled steps are refused.
+
+**Letters**
+
+- The first time a character needs another font it shows a moment later; the
+  answer is remembered. Which font stands in for a few private-use symbols can
+  differ.
+- In overlays ª, № and some private-use symbols are hinted slightly differently.
+- On macOS stand-in fonts come from a table of what macOS 15.6 answers, so own
+  installed fonts and newer systems are not considered. Colour emoji differ by
+  2 to 3 of 255 on average. Text under 19 real pixels follows a rule worked out
+  from measurements: with SF Mono at 9 to 18 pixels under 1 of 255 on average,
+  single pixels of a few round letters up to about 130, and visibly not the
+  same at 8. Chinese, Japanese and Korean stand-ins differ more there, about 3
+  of 255 on average, single pixels up to about 170.
+
+**Keys, search and messages**
+
+- `n`, `N` and live search in visual mode move the selection's end at once.
+- The command line's cursor never stops inside a multi-byte character.
+- Overlays follow the zoom on Linux too. Notifications move at once when the
+  ssh name comes or goes, and a second ssh name leaves no old box.
+- A notification colour that can't be read keeps the usual one.
+- On macOS Option and a letter in 8-bit mode (1034) sends the letter with its
+  high bit.
+
+**Clipboard, saving, start**
+
+- A clipboard owner that doesn't answer is reported after 5 seconds, not 15.
+- Saves are in `term/data` in a format of their own. The C's are read, but the C
+  can't read these. The save of a killed terminal is kept two days, and
+  `--from-orphan` takes the newest.
+- `-w` and `-l` are not there.
+- `-o -` writes a line at a time, without zero bytes. `-o FILE` has every byte.
+- Unknown sequences are passed over silently, and there are no debug messages.
+
+**Pictures, scrolling, video**
+
+- Large images are unpacked over several refreshes. A copied PNG has the same
+  pixels, not the same bytes. A colour number outside a PNG's palette is black.
+- Packets after a video's end (`k=e`) are ignored until the next flush.
+- A glide's place is worked out for the moment the screen refreshes. Its log is
+  `smoothscroll.log` in st's data directory, written when a glide rests;
+  `ST_SMOOTHSCROLL_LOG` only switches it on.
+- On the Mac video goes through the same player as on Linux, with Apple's decoder.
+- The C's renderer without a graphics card is not here.
+- Local echo of answers shows after the output. A selection that no longer fits
+  after a resize in a full-screen program goes away.
+
 ## Rules for the code
 
 - All files share one namespace, and a local may not have the name of a global
@@ -53,3 +146,7 @@ is a small struct; callbacks are direct calls.
 the terminal's source with a main of the test's own, to be run with
 `cbang --headless`. Where the C can be built into a test (`../tests/mocks.c`),
 both get the same input and have to end the same.
+
+`tests/whole/run.sh` runs the whole program beside the C st in nested desktops:
+real programs, recordings and tables, compared pixel by pixel. `speed.py` there
+compares how fast they are.
