@@ -390,6 +390,7 @@ int player_open() {
         v.vdec = decoder_open(v.live ? DECODE_H264_LIVE : DECODE_H264, video_config.setup, 0) catch (e) { return e == NotFound ? -VE_NO_H264 : -VE_MEMORY; }
     }
     if (v.audio) {
+        try vm_name();
         v.audio_frame = try 1024000000L / (long)video_config.rate;
         v.adec = decoder_open(DECODE_AAC, video_config.setup, video_config.setup_n) catch (e) {
             if (v.video) { decoder_close(v.vdec) catch { } }

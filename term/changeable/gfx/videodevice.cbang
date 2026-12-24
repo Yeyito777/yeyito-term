@@ -2,6 +2,8 @@
 // clock and a sound device of their own.
 
 long player_now() { return time_us(); }
+// Mixers show it as st and keep its volume by that name, as the C st's; as a "game", which is usual, it would share one with all games.
+void vm_name() { audio_name("st", "") catch { } }
 int vm_queued() { return audio_queued(); }
 int vm_push(const float[] piece) { return audio_push(piece); }
 int vm_unqueue() { return audio_unqueue(); }

@@ -4,6 +4,7 @@ long tg_now = 1000000L;
 int vd_queue; long vd_last; double vd_carry;
 long player_now() { return tg_now; }
 int vm_latency() { return 0; }
+void vm_name() { }
 long vd_period; long vd_at;
 long player_display_period() { return vd_period; }
 long player_display_at() { return vd_at; }
