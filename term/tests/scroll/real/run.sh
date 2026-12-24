@@ -10,10 +10,8 @@ cbang=${CBANG:-$HOME/Workspace/active-development/cbang/cbang}
 seed=${1:-1}
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/o"
-# the C crashes when lines are deleted while the view is scrolled up: put right, as in tests/core/run.sh
-sed 's/MIN(term.scr + n, HISTSIZE-1)/MIN(term.scr + n, MIN(term.histn, HISTSIZE-1))/' "$st/st.c" >"$work/st.c"
 for f in st vimnav search graphics render/smoothscroll render/smoothscroll_term; do
-    cc -c -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -DVERSION='"x"' -I"$st" -o "$work/o/$(basename $f).o" "$([ $f = st ] && echo "$work" || echo "$st")/$f.c" &
+    cc -c -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -DVERSION='"x"' -I"$st" -o "$work/o/$(basename $f).o" "$st/$f.c" &
 done
 wait
 cc -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -I"$st" -o "$work/ref" "$here/ref.c" "$here/stubs.c" "$work"/o/*.o -lm -lz
