@@ -9,6 +9,7 @@
 //   mouse TYPE X Y FLAGS CLICKS TYPE as NSEventType; X Y in points from the top left
 //   wheel LINES X Y FLAGS       a wheel that clicks
 //   pad POINTS PHASE MOMENTUM X Y FLAGS
+//   post POINTS PHASE MOMENTUM X Y FLAGS   the same, by way of the system, to this process only
 //   copy HEX                    put a text on the pasteboard
 //   put UTI HEX                 the same with something of another type, beside what is there
 //   copied                      the text on it, in hex
@@ -84,8 +85,8 @@ static NSString *act(NSArray<NSString *> *p) {
 		    t == NSEventTypeLeftMouseDragged ? @selector(mouseDragged:) : t == NSEventTypeRightMouseDragged ? @selector(rightMouseDragged:) :
 		    @selector(mouseMoved:);
 		give(e, v ?: w.contentView, s);
-	} else if ([what isEqual:@"wheel"] || [what isEqual:@"pad"]) {
-		BOOL pad = [what isEqual:@"pad"];
+	} else if ([what isEqual:@"wheel"] || [what isEqual:@"pad"] || [what isEqual:@"post"]) {
+		BOOL pad = ![what isEqual:@"wheel"];
 		int k = pad ? 4 : 2;
 		CGEventRef c = CGEventCreateScrollWheelEvent(NULL, pad ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, p[1].intValue);
 		spot = NSMakePoint(p[k].doubleValue, high - p[k + 1].doubleValue);
@@ -101,8 +102,9 @@ static NSString *act(NSArray<NSString *> *p) {
 			CGEventSetIntegerValueField(c, kCGScrollWheelEventMomentumPhase, p[3].intValue);
 		}
 		NSEvent *e = [NSEvent eventWithCGEvent:c];
+		if ([what isEqual:@"post"]) CGEventPostToPid(getpid(), c);
+		else give(e, v, @selector(scrollWheel:));
 		CFRelease(c);
-		give(e, v, @selector(scrollWheel:));
 		return [NSString stringWithFormat:@"%.2f precise %d phase %lu momentum %lu window %d at %.0f,%.0f", e.scrollingDeltaY, e.hasPreciseScrollingDeltas,
 		    (unsigned long)e.phase, (unsigned long)e.momentumPhase, e.window == w, e.locationInWindow.x, high - e.locationInWindow.y];
 	} else if ([what isEqual:@"copy"] || [what isEqual:@"put"]) {
@@ -139,6 +141,11 @@ __attribute__((constructor)) static void begin(void) {
 		board = [NSPasteboard pasteboardWithName:[NSString stringWithFormat:@"st-app-test-%d", getpid()]];
 		oldnumber = (void *)method_setImplementation(class_getInstanceMethod(NSEvent.class, @selector(buttonNumber)), (IMP)number);
 		oldplace = (void *)method_setImplementation(class_getInstanceMethod(NSEvent.class, @selector(locationInWindow)), (IMP)place);
+		if (getenv("DRIVE_LOG")) [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^(NSEvent *e) {
+			fprintf(stderr, "DRIVE %.1f phase %lu momentum %lu window %s of %lu\n", e.scrollingDeltaY, (unsigned long)e.phase,
+			    (unsigned long)e.momentumPhase, e.window ? NSStringFromClass(e.window.class).UTF8String : "none", (unsigned long)NSApp.windows.count);
+			return e;
+		}];
 		method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), (IMP)testboard);
 	});
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{

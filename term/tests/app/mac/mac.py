@@ -127,7 +127,10 @@ select_ = [('a word', 'pick', [(DOWN, 60, 60, 0, 1), (UP, 60, 60, 0, 1), (DOWN, 
            ('a block with opt', 'pick', [(DOWN, 30, 30, OPT, 1), (DRAG, 150, 70, OPT, 1), (UP, 150, 90, OPT, 1)]),
            ('all, by cmd+a', 'pickkey', 0)]
 paste = [('cmd+v', 'key', 9, CMD), ('ctrl+shift+v', 'key', 9, CTRL | SHIFT), ('ctrl+v', 'key', 9, CTRL)]
+glide = [('%s %d %d %d' % (how, n, a, b), how, n, a, b, 200, 200, 0) for how in ('pad', 'post')
+         for n, a, b in ((5, 1, 0), (20, 2, 0), (9, 2, 0), (0, 4, 0), (14, 0, 1), (12, 0, 2), (3, 0, 2), (0, 0, 3))]
 groups = {
+    'glide': ('\x1b[?1002h\x1b[?1006h', glide),
     'keys': ('', keys), 'keys, full screen, application': ('\x1b[?1049h\x1b[?1h\x1b=', keys), 'keys, kitty': ('\x1b[?1049h\x1b[>3u', keys),
     'mouse, all motion': ('\x1b[?1003h\x1b[?1006h', mouse), 'mouse, old codes': ('\x1b[?1000h', mouse), 'mouse, buttons': ('\x1b[?1002h\x1b[?1006h', mouse),
     'paste event, pictures': ('\x1b[?5522h', [('png', 'picture', 'public.png'), ('tiff', 'picture', 'public.tiff'), ('jpeg', 'picture', 'public.jpeg'), ('gif', 'picture', 'com.compuserve.gif')]),
@@ -152,7 +155,7 @@ def step(t, s):
         if s[2] == DOWN:
             t.do('mouse', MOVE, *s[3:6], 0)
         t.do(*s[1:])
-    elif what in ('wheel', 'pad'):
+    elif what in ('wheel', 'pad', 'post'):
         t.hold(s[-1])
         t.do('mouse', MOVE, *s[-3:], 0)
         return t.do(*s[1:])
@@ -219,8 +222,8 @@ def one(name):
         t.end()
         time.sleep(0.5)
         log = open(t.d + '/log').read()
-        if 'rror' in log:
-            print(name, log[-1500:])
+        if 'rror' in log or 'DRIVE' in log:     # DRIVE_LOG=1: each wheel event as the terminal's process gets it
+            print(name, log[-6000:])
         shutil.rmtree(t.d)
 
 
