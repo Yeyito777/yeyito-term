@@ -2,7 +2,8 @@
 still there?
     migrate.py DIR OLD NEW [COLUMNS]
 OLD and NEW are program folders (each with its changeable/; NEW's may hold a
-migrate.cbang). Three terminals run OLD: one with a full history, one with a
+migrate.cbang, or MIGRATION names one: migrations/ has those of changes long
+made; packed_history.cbang is for an OLD up to 9b6cb43). Three terminals run OLD: one with a full history, one with a
 full-screen program over its history, one that is scrolled back. What they show
 at places all over the history, and all their text through the clipboard, is
 taken before `cbang apply` and after it. Images hang on some of the lines. CBANG names another cbang."""
@@ -66,6 +67,8 @@ try:
     before = dict(zip(KINDS, pool.map(begin, KINDS)))
     shutil.rmtree(prog + '/changeable')
     shutil.copytree(NEW + '/changeable', prog + '/changeable')
+    if 'MIGRATION' in os.environ:
+        shutil.copy(os.environ['MIGRATION'], prog + '/changeable/migrate.cbang')
     with tempfile.TemporaryFile() as out:
         t0, longest = time.time(), 0
         p = subprocess.Popen([pair.CBANG, 'apply', prog, '--quick'], stdout=out, stderr=out)

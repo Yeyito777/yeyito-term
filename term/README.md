@@ -23,6 +23,11 @@ started ahead, so the next window opens at once.
 shell. C! itself: `~/Workspace/active-development/cbang` (LANGUAGE.md first,
 then COLLECTIONS.md, GPU.md, LIVE.md).
 
+A change that needs a migration has `changeable/migrate.cbang` in its commit, is
+installed from that commit, and the next commit takes the file out again (to
+`tests/whole/migrations/` if worth keeping). It must do nothing in a terminal
+that already has the new layout: each apply runs it as long as it is there.
+
 ## Parts
 
 | Directory | What | In the C |
