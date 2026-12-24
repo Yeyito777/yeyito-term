@@ -44,9 +44,17 @@ SsCopies ss_list[SS_LISTS];
 // The slots of `glyphs` for them. Not more than NCOPY - 1 can be in use: a
 // list holds at most MAXROW, only one of the first two pairs is ever in use, and
 // a replaced rectangle's lists are empty before a new one's are filled.
+// Slots change hands with the screen (ss_take), so any slot can be on the list.
 int ss_free[NCOPY];
 int ss_nfree;
 int ss_high;                    // slots from here on have never been used
+
+// In a flood of output hardly any line that leaves is ever shown again, so it
+// is not copied. The screen gives its slot away for a free one, where the new
+// line is written; and a line that goes into the history is only noted, as
+// SS_NOTED - slot, until a frame shows it or the history is about to change it.
+const int SS_NOTED = -2;
+int ss_noted;                   // how many are
 const int SS_BLANK = 39168;     // SLOT_COPY + NCOPY - 1: a line of the background alone
 
 // The region that glides by itself: rows top..bot.
@@ -131,15 +139,32 @@ int ss_newslot() {
     return SLOT_COPY + ss_high - 1;
 }
 
+void ss_letgo(int slot) {
+    if (slot < 0) { ss_noted--; return; }
+    try graphics_recycle_line(slot);
+    try ss_free[ss_nfree] = slot;
+    ss_nfree++;
+}
+
 // Let copies `from` and on of a list go, with the images that went with them.
 void ss_drop(int l, int from) {
-    for (int i = from; i < try ss_list[l].n; i++) {
-        int slot = try ss_list[l].line[i];
-        try graphics_recycle_line(slot);
-        try ss_free[ss_nfree] = slot;
-        ss_nfree++;
-    }
+    for (int i = from; i < try ss_list[l].n; i++) { try ss_letgo(try ss_list[l].line[i]); }
     if (try ss_list[l].n > from) { try ss_list[l].n = from; }
+}
+
+// The first n cells of src into dst. Eight a step, and with the lengths said
+// first the compiler leaves out a check a cell: a flood comes through here.
+void ss_cells(Glyph[] dst, const Glyph[] src, int n) {
+    if (n > len(dst) || n > len(src)) { fail OutOfBounds; }
+    int x = 0;
+    while (x + 8 <= n) {
+        try dst[x] = try src[x]; try dst[x + 1] = try src[x + 1];
+        try dst[x + 2] = try src[x + 2]; try dst[x + 3] = try src[x + 3];
+        try dst[x + 4] = try src[x + 4]; try dst[x + 5] = try src[x + 5];
+        try dst[x + 6] = try src[x + 6]; try dst[x + 7] = try src[x + 7];
+        x += 8;
+    }
+    while (x < n) { try dst[x] = try src[x]; x++; }
 }
 
 int ss_copyline(int y, int cols) {
@@ -150,8 +175,58 @@ int ss_copyline(int y, int cols) {
         for (int x = 0; x < cols; x++) { try glyphs[slot].g[x] = none; }
         return slot;
     }
-    for (int x = 0; x < cols; x++) { try glyphs[slot].g[x] = glyphs[line].g[x]; }
+    try ss_cells(glyphs[slot].g, glyphs[line].g, cols);
     return slot;
+}
+
+// The line of row y, which is about to leave and be cleared; history: it goes
+// there. Images hang on slots, so with any of them about it is copied.
+int ss_take(int y, int cols, bool history) {
+    if (try graphics_placement_count() != 0) { return try ss_copyline(y, cols); }
+    if (history) { ss_noted++; return SS_NOTED - try tviewline(y); }
+    int slot = try ss_newslot();
+    int line = try tswapline(y, slot);
+    if (ss.top == line) { ss.top = slot; }
+    return line;
+}
+
+// Copy the lines that were only noted: they are about to be shown, or changed.
+void smoothscroll_keep() {
+    if (ss_noted == 0) { return; }
+    for (int l = SS_REG_ABOVE; l <= SS_REG_BELOW; l++) {
+        for (int i = 0; i < try ss_list[l].n; i++) {
+            int line = try ss_list[l].line[i];
+            if (line >= 0) { continue; }
+            int slot = try ss_newslot();
+            try ss_cells(glyphs[slot].g, glyphs[SS_NOTED - line].g, ss_reg.cols);
+            try ss_list[l].line[i] = slot;
+            ss_noted--;
+        }
+    }
+}
+
+// The history is about to use its line i again. If that is noted, the glide
+// keeps the slot, and the history gets another.
+void ss_histkeep(int i) {
+    int line = try term.hist[i];
+    if (line == NOLINE) { return; }
+    for (int l = SS_REG_ABOVE; l <= SS_REG_BELOW; l++) {
+        for (int k = 0; k < try ss_list[l].n; k++) {
+            if (try ss_list[l].line[k] != SS_NOTED - line) { continue; }
+            if (try graphics_placement_count() != 0) { try smoothscroll_keep(); return; }
+            try ss_list[l].line[k] = try thistswap(i, try ss_newslot());
+            ss_noted--;
+            return;
+        }
+    }
+}
+
+// All lines were made anew: no slot is in use.
+void smoothscroll_slots() {
+    for (int l = 0; l < SS_LISTS; l++) { try ss_list[l].n = 0; }
+    ss_nfree = 0;
+    ss_high = 0;
+    ss_noted = 0;
 }
 
 // The background of grid row y, without what is written there.
@@ -175,23 +250,7 @@ void ss_blankline(int slot, int y, int cols) {
 // before the rest, `cap` in all at most. A row outside [rtop, rbot] is another
 // part of the screen: the background of `fillrow` stands in for it.
 void ss_push(int l, int cap, int cols, int drop, int y0, int step, int n, int rtop, int rbot, int fillrow) {
-    int count = try ss_list[l].n;
-    drop = try imin(drop, count);
-    if (drop > 0) {
-        for (int i = 0; i < drop; i++) {
-            int slot = try ss_list[l].line[i];
-            try graphics_recycle_line(slot);
-            try ss_free[ss_nfree] = slot;
-            ss_nfree++;
-        }
-        count -= drop;
-        for (int i = 0; i < count; i++) { try ss_list[l].line[i] = ss_list[l].line[i + drop]; }
-        try ss_list[l].n = count;
-    }
-    if (n <= 0) { return; }
-    try ss_drop(l, try imax(0, try imin(count, cap - n)));
-    count = try ss_list[l].n;
-    for (int i = count - 1; i >= 0; i--) { try ss_list[l].line[i + n] = ss_list[l].line[i]; }
+    try ss_makeroom(l, cap, drop, n);
     for (int i = 0; i < n; i++) {
         int y = y0 + i * step;
         if (y >= rtop && y <= rbot) { try ss_list[l].line[i] = ss_copyline(y, cols); }
@@ -201,6 +260,22 @@ void ss_push(int l, int cap, int cols, int drop, int y0, int step, int n, int rt
             try ss_list[l].line[i] = slot;
         }
     }
+}
+
+// Drop the first `drop` copies and make room for n before the rest, `cap` in all.
+void ss_makeroom(int l, int cap, int drop, int n) {
+    int count = try ss_list[l].n;
+    drop = try imin(drop, count);
+    if (drop > 0) {
+        for (int i = 0; i < drop; i++) { try ss_letgo(try ss_list[l].line[i]); }
+        count -= drop;
+        for (int i = 0; i < count; i++) { try ss_list[l].line[i] = ss_list[l].line[i + drop]; }
+        try ss_list[l].n = count;
+    }
+    if (n <= 0) { return; }
+    try ss_drop(l, try imax(0, try imin(count, cap - n)));
+    count = try ss_list[l].n;
+    for (int i = count - 1; i >= 0; i--) { try ss_list[l].line[i + n] = ss_list[l].line[i]; }
     try ss_list[l].n = count + n;
 }
 
@@ -334,9 +409,12 @@ void smoothscroll_release() {
 // ---- Regions, and what the application's scrolls push out ----
 
 // tscrollup() and tscrolldown() call this before rows [orig, bot] of the region
-// [top, bot] move by n (positive: up).
-void smoothscroll_region(int top, int bot, int orig, int n) {
+// [top, bot] move by n (positive: up). history: by one, and the line that
+// leaves goes into the history, whose next line, or the one before, comes back
+// as the new one.
+void smoothscroll_region(int top, int bot, int orig, int n, bool history) {
     if (!ss.enabled || n == 0) { return; }
+    if (history && ss_noted > 0) { try ss_histkeep((term.histi + (n > 0 ? 1 : HISTSIZE - 1)) % HISTSIZE); }
     if (ss_app.on) { try ss_appcapture(top, bot, orig, n); return; }
     bool alt = try ss_isalt();
     if (!ss.decsclm && ss.regions < (alt ? 2 : 1)) { return; }
@@ -366,21 +444,23 @@ void smoothscroll_region(int top, int bot, int orig, int n) {
     if (!ss_reg.fresh) {
         for (int y = 0; y < height; y++) {
             int line = try tviewline(top + y);
+            if (line != NOLINE) { try ss_cells(ss_snap[y].g, glyphs[line].g, cols); continue; }
             Glyph none;
-            for (int x = 0; x < cols; x++) { try ss_snap[y].g[x] = line == NOLINE ? none : try glyphs[line].g[x]; }
+            for (int x = 0; x < cols; x++) { try ss_snap[y].g[x] = none; }
         }
         ss_reg.batchn = 0;
     }
     ss_reg.batchn += n;
     // Lines that come back in from the other side are the application's to
     // draw, so their copies go.
-    int last = try trow() - 1;
     if (n > 0) {
-        try ss_push(SS_REG_ABOVE, height, cols, 0, top + n - 1, -1, distance, 0, last, 0);
-        try ss_push(SS_REG_BELOW, height, cols, distance, 0, 0, 0, 0, last, 0);
+        try ss_makeroom(SS_REG_ABOVE, height, 0, distance);
+        for (int i = 0; i < distance; i++) { try ss_list[SS_REG_ABOVE].line[i] = try ss_take(top + n - 1 - i, cols, history); }
+        try ss_makeroom(SS_REG_BELOW, height, distance, 0);
     } else {
-        try ss_push(SS_REG_BELOW, height, cols, 0, bot - distance + 1, 1, distance, 0, last, 0);
-        try ss_push(SS_REG_ABOVE, height, cols, distance, 0, 0, 0, 0, last, 0);
+        try ss_makeroom(SS_REG_BELOW, height, 0, distance);
+        for (int i = 0; i < distance; i++) { try ss_list[SS_REG_BELOW].line[i] = try ss_take(bot - distance + 1 + i, cols, history); }
+        try ss_makeroom(SS_REG_ABOVE, height, distance, 0);
     }
     // Until a frame shows them, scrolls add up and the clock stands.
     double now = try ss_now();
@@ -444,7 +524,7 @@ void ss_appcapture(int top, int bot, int orig, int n) {
 
 // The row of the grid a copy is drawn as, its images too; NOROW for any other line.
 int smoothscroll_copy_row(int line) {
-    if (!ss_app.on || line < SLOT_COPY) { return NOROW; }
+    if (!ss_app.on) { return NOROW; }
     for (int k = 0; k < ss_list[SS_APP_ABOVE].n; k++) {
         if (try ss_list[SS_APP_ABOVE].line[k] == line) { return ss_app.gtop - 1 - k; }
     }
@@ -574,9 +654,6 @@ void smoothscroll_app_mode(int set) {
     try ss_regreset();
     try ss_appclear();
     ss_app.on = set != 0 && ss.enabled;
-    // No copy is left: start their slots anew, should an Error ever have lost one.
-    ss_nfree = 0;
-    ss_high = 0;
 }
 
 // For DECRQM: 1 set, 0 reset, -1 for good (smooth scrolling is off).
@@ -788,6 +865,7 @@ void smoothscroll_frame() {
     if (!ss.enabled || try xismode(MODE_SYNC)) { return; }
     double now = try ss_now();
     try ss_follow(now);
+    try smoothscroll_keep();
     if (try ss_settle_due(ss.glide, now)) {
         try ss_normalize(now);
         ss.glide.held = false;

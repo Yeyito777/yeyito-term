@@ -6,6 +6,8 @@ int t_len; int t_at;
 byte t_out[16777216];
 int t_n; int t_part;
 byte t_bytes[2097152];
+byte t_raw[8388608];
+int t_rawn; int t_rawat;
 
 void o(const byte[] s) { t_n = try sputs(t_out, t_n, s); }
 void oi(int v) { t_n = try sputs(t_out, t_n, " "); t_n = try sputi(t_out, t_n, v); }
@@ -75,6 +77,14 @@ void command(int at, int end) {
         case 'P': bool did = try smoothscroll_pixels(a[0] / 10.0d, 23.0d, a[1] != 0); try o("pixels"); try oi(try b2i(did)); try o("\n");
         case 'L': try smoothscroll_release();
         case 'R': try tresize(a[1], a[0]); try tfulldirt();
+        case 'G':           // data/raw as it is, a[0] bytes at a time; all of it, or the next a[1] pieces
+            if (t_rawn == 0) { t_rawn = try file_read("raw", t_raw); }
+            for (int k = 0; t_rawat < t_rawn && (a[1] == 0 || k < a[1]); k++) {
+                int n = try imin(a[0], t_rawn - t_rawat);
+                for (int i = 0; i < n; i++) { try t_bytes[i] = try t_raw[t_rawat + i]; }
+                try ttyparse(t_bytes, n);
+                t_rawat += n;
+            }
         case 'F':
             if (try xismode(MODE_SYNC)) { try o("held\n"); return; }
             try o("frame"); try oi(try nearest(clock_test)); try o(" scr"); try oi(term.scr); try o(" app"); try oi(try smoothscroll_app_state()); try o("\n");

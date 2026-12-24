@@ -50,6 +50,9 @@ void f_fresh(int l) {
     f_id++;
 }
 int f_row(int y) { return try tisaltscreen() != 0 ? try f_alt[y] : try f_lines[term.histn + y]; }
+int tswapline(int y, int slot) { int l = try f_row(y); try f_setrow(y, slot); return l; }
+int thistswap(int i, int slot) { return NOLINE; }
+int graphics_placement_count() { return t_nimages; }
 void f_setrow(int y, int l) {
     if (try tisaltscreen() != 0) { try f_alt[y] = l; } else { try f_lines[term.histn + y] = l; }
 }
@@ -62,10 +65,11 @@ void f_reset(int rows, int cols, int alt, bool enabled, int ms, int regions) {
     win.mode = 0;
     win.ch = 23;
     try smoothscroll_configure(enabled, ms, regions);
+    try smoothscroll_slots();
     f_dirts = 0; t_nrecycled = 0; t_recycledhash = 0; t_nimages = 0;
 }
 void f_scroll(int top, int bot, int orig, int n) {
-    try smoothscroll_region(top, bot, orig, n);
+    try smoothscroll_region(top, bot, orig, n, false);
     int d = try imin(abs(n), bot - orig + 1);
     for (int k = 0; k < d; k++) {
         int l = try f_row(n > 0 ? orig : bot);

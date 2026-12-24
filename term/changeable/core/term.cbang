@@ -17,6 +17,7 @@ void core_linesmake() {
     core_nfree = 0;
     for (int i = SLOT_COPY - 1; i >= 0; i--) { try core_free[core_nfree] = i; core_nfree++; }
     core_ready = true;
+    try smoothscroll_slots();
 }
 
 // Cells x1 to x2 (not included) of a line become g. Eight a step, so that a
@@ -68,6 +69,23 @@ void thistset(int i, int line) {
     try term.hist[i] = line;
     if (line != NOLINE) { try core_histpos[line] = i; }
     try ps_touched[i >> 10] = true;         // for the next save
+}
+
+// Smooth scrolling keeps a line that is about to be cleared, and gives a slot
+// for it: only what lies beyond the right edge is moved there. Returns the line.
+int core_swapcells(int line, int slot) {
+    for (int x = term.col; x < term.maxcol; x++) { try glyphs[slot].g[x] = try glyphs[line].g[x]; }
+    return line;
+}
+int tswapline(int y, int slot) {
+    int line = try core_swapcells(try term.line[y], slot);
+    try term.line[y] = slot;
+    return line;
+}
+int thistswap(int i, int slot) {
+    int line = try core_swapcells(try term.hist[i], slot);
+    try thistset(i, slot);
+    return line;
 }
 
 int tcol() { return term.col; }
@@ -296,7 +314,7 @@ void tscrolldown(int orig, int by, bool copyhist) {
     bool hadgraphics = try graphics_placement_count() != 0;
     int bot = term.bot;
     int n = try iclamp(by, 0, bot - orig + 1);
-    try smoothscroll_region(term.top, bot, orig, -n);
+    try smoothscroll_region(term.top, bot, orig, -n, copyhist);
 
     if (copyhist) {
         term.histi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
@@ -332,7 +350,7 @@ void tscrollup(int orig, int by, bool copyhist) {
     bool hadgraphics = try graphics_placement_count() != 0;
     int bot = term.bot;
     int n = try iclamp(by, 0, bot - orig + 1);
-    try smoothscroll_region(term.top, bot, orig, n);
+    try smoothscroll_region(term.top, bot, orig, n, copyhist);
 
     if (copyhist) {
         term.histi = (term.histi + 1) % HISTSIZE;

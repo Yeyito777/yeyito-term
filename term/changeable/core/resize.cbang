@@ -311,6 +311,7 @@ bool tresize_reflow(int newcol, int newrow) {
 void tresize(int cols, int rows) {
     int newcol = try imin(cols, MAXCOL);
     int row = try imin(rows, MAXROW);
+    try smoothscroll_keep();
     if (try tresize_reflow(newcol, row)) { return; }
 
     // The full-screen program's screen is up (or there is none yet): it will draw
