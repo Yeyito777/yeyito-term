@@ -3,10 +3,12 @@
 # how many are seen for an instant and how many passed over (not how many in all).
 # And where a program says another rate than its sound has, which is counted too:
 # the C plays and counts by what was said, too slow or too fast; the C! by the sound.
+# While a picture is not drawn yet the C! looks again every 10 ms (player_due), where
+# the C may wait longer: counted as well.
 import re, sys
 a, b = (open(x, errors='replace').read().splitlines() for x in sys.argv[1:3])
 waits = late = 0
-bad = 0; off = 0; loose = 0; said = 0
+bad = 0; off = 0; loose = 0; said = 0; held = 0
 RATES = 22050, 44100, 48000
 def misjudged(c, own): return c != own and any(abs(own * a / b - c) <= 30 for a in RATES for b in RATES if a != b)
 def read(s):
@@ -20,7 +22,9 @@ for n in range(max(len(a), len(b))):
     u, v = (re.fullmatch(r'(\d+) due (-?\d+)', s) for s in (x, y))
     if u and v and u[1] == v[1]:        # milliseconds until the next look, rounded up
         d = abs(int(u[2]) - int(v[2]))
-        waits += 1; late += d > 1       # a refresh sooner or later, at a boundary
+        waits += 1
+        if int(v[2]) == 10 and int(u[2]) > 11: held += 1; continue
+        late += d > 1                   # a refresh sooner or later, at a boundary
         if late <= 2 + waits // 20: continue
     if p and q and p[0] == q[0] and p[2] + p[3] == q[2] + q[3] and abs(p[2] - q[2]) <= 4:
         d = abs(p[1] - q[1])
@@ -32,5 +36,5 @@ for n in range(max(len(a), len(b))):
     elif x == y: continue
     bad += 1
     if bad <= 6: print('line', n, '\n  C  ', x, '\n  C! ', y)
-print("%d lines, %d differ; positions within %d us, %d by timing; %d waits, %d of them apart%s" % (len(a), bad, off, loose, waits, late, "; %d at a wrong rate that was stated" % said if said else ""))
+print("%d lines, %d differ; positions within %d us, %d by timing; %d waits, %d of them apart, %d sooner for a picture not drawn%s" % (len(a), bad, off, loose, waits, late, held, "; %d at a wrong rate that was stated" % said if said else ""))
 sys.exit(bad > 0)
