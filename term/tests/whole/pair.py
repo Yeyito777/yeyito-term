@@ -58,10 +58,10 @@ class Term:
         self.d = xdisplay.Display(dpy)
         self.root = self.d.screen().root
 
-    def start(self, inner=None, ready=None):
+    def start(self, inner=None, ready=None, geometry='40x10'):
         """ready: a file the inner command makes when it runs, where nothing calls back"""
         before = set(self.windows())
-        self.p = subprocess.Popen(self.command + ['-g', '40x10', '-e'] + (self.inner or inner), stdout=self.log, stderr=subprocess.STDOUT,
+        self.p = subprocess.Popen(self.command + ['-g', geometry, '-e'] + (self.inner or inner), stdout=self.log, stderr=subprocess.STDOUT,
                                   stdin=subprocess.DEVNULL, start_new_session=True, env=self.env)
         end = time.time() + 60
         self.win = None
