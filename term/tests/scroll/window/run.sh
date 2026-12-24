@@ -25,31 +25,31 @@ begin() {        # begin SCRIPT ARG...: in both; $W is each one's name
 	[ $i -lt 300 ] || { echo "no terminal came: C '$c', C! '$b'"; cat "$d/cb.out"; exit 1; }
 	sleep 1
 	eval "$(DISPLAY=$C xdotool getwindowgeometry --shell "$c" | grep 'WIDTH\|HEIGHT')"
-	DISPLAY=$B xdotool windowsize "$b" $WIDTH $HEIGHT windowmove "$b" 0 20
+	i=0; until DISPLAY=$B xdotool getwindowgeometry --shell "$b" | tr '\n' ' ' | grep -q " X=0 Y=20 WIDTH=$WIDTH HEIGHT=$HEIGHT "; do      # a busy machine takes a while, or loses the first
+		[ $i -lt 50 ] || { echo "the window does not take the C's size: $(DISPLAY=$B xdotool getwindowgeometry "$b")"; exit 1; }
+		[ $((i % 10)) = 0 ] && DISPLAY=$B xdotool windowsize "$b" $WIDTH $HEIGHT windowmove "$b" 0 20
+		i=$((i+1)); sleep .2
+	done
 	for x in $C $B; do DISPLAY=$x xdotool mousemove 1880 900; done
 	sleep .7
 }
 stills() {
-	echo 0 >"$d/step"; begin still.py "$d/step" WHO
-	for s in $(seq 0 17); do
-		echo $s >"$d/step"; sleep .3
-		"$d/grab" $C "$d/still_c$s.ppm" & g=$!; "$d/grab" $B "$d/still_cb$s.ppm"; wait $g
-	done
+	echo -1 >"$d/step"; begin still.py "$d/step" WHO
+	python3 "$here/compare.py" still "$d" 18 $C $B || rc=1
 	echo 99 >"$d/step"; sleep .7
-	python3 "$here/compare.py" still "$d" still 18 || rc=1
 }
 [ "$1" = move ] || stills
 [ "$1" = still ] && { [ $rc = 0 ]; exit; }
 rm -f "$term/data/smoothscroll.log"
 begin move.py WHO "$d"
 touch "$d/go"
-"$d/grab" $C 20 130 600 21 >"$d/c.col" & g1=$!
-"$d/grab" $B 20 131 600 21 >"$d/cb.col" & g2=$!
+"$d/grab" $C 20 130 600 26 >"$d/c.col" & g1=$!
+"$d/grab" $B 20 131 600 26 >"$d/cb.col" & g2=$!
 for k in c cb; do (
 	export DISPLAY=$([ $k = c ] && echo $C || echo $B)
 	i=0; while ! grep -q wheel "$d/phase_$k" 2>/dev/null && [ $i -lt 600 ]; do i=$((i+1)); sleep .02; done
-	sleep .5; xdotool click --repeat 5 --delay 250 4; sleep .5; xdotool click --repeat 10 --delay 50 4; sleep .5; xdotool click --repeat 12 --delay 60 5
-	sleep .4; xdotool key shift+Prior; sleep .5; xdotool key shift+Next; sleep .5; xdotool key shift+Next ) & done
+	sleep .5; xdotool click --repeat 5 --delay 250 4; sleep 1; xdotool click --repeat 10 --delay 50 4; sleep 1; xdotool click --repeat 12 --delay 60 5
+	sleep 1; xdotool key shift+Prior; sleep 1; xdotool key shift+Next; sleep 1; xdotool key shift+Next ) & done
 wait $g1 $g2
 sleep .8; cp "$term/data/smoothscroll.log" "$d/cb.log"; rm -f "$term/data/smoothscroll.log"
 python3 "$here/compare.py" move "$d" || rc=1

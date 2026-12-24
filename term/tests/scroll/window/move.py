@@ -24,7 +24,7 @@ flood=''.join(f'\x1b[{R-1};{1+i%60}H\x1b[3{i%8}m{i:9}' for i in range(12000))+'\
 for i in range(20): reg('\n\r'+row(n)); n+=1; out(flood); rest(.03)
 rest(.4)
 out('\x1b[?4l'); mark('wheel and pages'); 
-rest(7)
+rest(10)
 out('\x1b[?1049h\x1b[?2032h\x1b]2032;c\x07\x1b[2J\x1b[H'+'\r\n'.join(row(j) for j in range(R)))
 rest(.5); mark('app mode'); out(f'\x1b]2032;r;1,1,{R},100\x07')
 import math

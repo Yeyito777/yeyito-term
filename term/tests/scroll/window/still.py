@@ -25,7 +25,7 @@ open(sys.argv[1] + '_ready_' + sys.argv[2], 'w')
 seen = -1
 while True:
     try: s = int(open(sys.argv[1]).read())
-    except Exception: s = 0
+    except Exception: s = -1
     if s == 99: break
-    if s != seen: seen = s; steps[s]()
+    if s != seen: seen = s; steps[s](); open(sys.argv[1] + '_done_' + sys.argv[2], 'w').write(f'{s}\n')
     time.sleep(.02)
