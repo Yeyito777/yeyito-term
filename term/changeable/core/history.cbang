@@ -232,11 +232,29 @@ void core_pkline(HistLine h, int from, int n) {
     for (int x = to + chars; x < to + n; x++) { try core_pkch[x] = ' '; }
     int x = from;
     if (h.runs < 0) {
-        while (x < from + chars) {
-            int a = at + h.n + x;
-            try core_pkattr(to + x + 1 - from, try hist_blocks[block].v[a], try hist_blocks[block].v[a + h.n], try hist_blocks[block].v[a + 2 * h.n]);
-            x++;
+        // A colour for nearly every cell: the run so far is kept here, not looked up.
+        int stop = from + chars;
+        int modes = at + h.n; int fgs = modes + h.n; int bgs = fgs + h.n;
+        int runs = core_pkr;
+        HistRun run;
+        if (runs > 0) { runs--; run = try core_pkrun[runs]; }
+        else if (x < stop) {
+            run.mode = try hist_blocks[block].v[modes + x];
+            run.fg = try hist_blocks[block].v[fgs + x]; run.bg = try hist_blocks[block].v[bgs + x];
         }
+        while (x < stop) {
+            int mode = try hist_blocks[block].v[modes + x];
+            int fg = try hist_blocks[block].v[fgs + x];
+            int bg = try hist_blocks[block].v[bgs + x];
+            if (mode != run.mode || fg != run.fg || bg != run.bg) {
+                try core_pkrun[runs] = run;
+                runs++;
+                run.mode = mode; run.fg = fg; run.bg = bg;
+            }
+            x++;
+            run.end = to + x - from;
+        }
+        if (chars > 0 || core_pkr > 0) { try core_pkrun[runs] = run; core_pkr = runs + 1; }
     }
     for (int r = 0; r < h.runs && x < end; r++) {
         int a = at + h.n + 4 * r;
