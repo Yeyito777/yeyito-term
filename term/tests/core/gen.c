@@ -171,6 +171,50 @@ static void between(void) {
 	}
 }
 
+/* A line for the history: mostly short, some of every kind, now and then longer than the screen is wide. */
+static void line(void) {
+	switch (r(12)) {
+	case 0: break;
+	case 1: for (int k = 1 + r(9); k--;) { sgr(); word(); c(' '); } str("\033[m"); break;
+	case 2: for (int k = r(cols); k--;) utf(wide()); break;
+	case 3: for (int k = r(cols * 4); k--;) c(33 + r(94)); break;
+	case 4: str("\033[4"); c('0' + r(8)); c('m'); word(); str("\033[K\033[m"); break;
+	case 5: for (int k = r(cols + 1); k--;) { str("\033[3"); c('0' + r(8)); c('m'); c(33 + r(94)); } str("\033[m"); break;
+	default: for (int k = 1 + r(6); k--;) { word(); c(' '); }
+	}
+	if (images && chance(400)) image();
+	str("\r\n");
+}
+static void size(void) { op('C', 0, 0, 0, 0, 0); cols = 1 + r(chance(3) ? 250 : 100); rows = 1 + r(chance(4) ? 90 : 30); op('R', 2, cols, rows, 0, 0); }
+
+/* With the history full, or once around its ring: what happens to old lines. */
+static void full(long ops) {
+	for (int k = r(3) ? 33000 + r(3000) : r(33000); k--;) { line(); if (n > 5000) flush('W'); }
+	flush('W');
+	op('P', 0, 0, 0, 0, 0);
+	while (ops-- > 0) {
+		switch (r(16)) {
+		case 0: case 1: case 2: size(); if (chance(2)) size(); break;
+		case 3: case 4: op('U', 1, chance(2) ? r(33000) : r(200), 0, 0, 0); break;
+		case 5: op('D', 1, chance(2) ? r(33000) : r(200), 0, 0, 0); break;
+		case 6: case 7: str("\033[H"); for (int k = 1 + r(chance(3) ? 3000 : 60); k--;) { str("\033M"); if (chance(3)) { word(); c('\r'); } if (n > 5000) flush('W'); } break;
+		case 8: case 9: case 10: for (int k = 1 + r(chance(4) ? 9000 : 100); k--;) { line(); if (n > 5000) flush('W'); } break;
+		case 11: altscreen(); if (chance(2)) { flush('W'); size(); } break;
+		case 12: images = 1; image(); break;
+		case 13: piece(); break;
+		default:
+			flush('W');
+			op('S', 3, r(cols), r(rows), r(3), 0);
+			op('E', 4, r(cols), r(rows), 1 + chance(3), chance(2));
+			op('H', 0, 0, 0, 0, 0);
+			if (chance(2)) op('C', 0, 0, 0, 0, 0);
+		}
+		flush('W');
+		if (chance(8)) op('F', 0, 0, 0, 0, 0);
+		if (chance(12)) op('P', 0, 0, 0, 0, 0);
+	}
+}
+
 int main(int argc, char **argv) {
 	if (argc > 5 && !strcmp(argv[1], "file")) {
 		FILE *f = fopen(argv[2], "rb");
@@ -196,6 +240,7 @@ int main(int argc, char **argv) {
 	cols = 1 + r(chance(6) ? 200 : 60); rows = 1 + r(chance(6) ? 60 : 16);
 	echo = chance(6); images = chance(3);
 	op('I', 3, cols, rows, atoi(argv[3]), 0);
+	if (argc > 4) { full(atol(argv[2])); op('P', 0, 0, 0, 0, 0); return 0; }
 	if (echo) { str("\033[12l"); flush('W'); }
 	for (long k = atol(argv[2]); k-- > 0;) {
 		for (int j = 1 + r(12); j--;) piece();

@@ -203,6 +203,26 @@ int core_seltextappend(int at, int rowstart, int object) {
     return try graphics_object_text(try graphics_objects[object].serial, seltext, p == at ? rowstart : at);
 }
 
+// What getsel() does for a row without text objects, for one of the history.
+int core_selpacked(int y, int at) {
+    int i = (y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE;
+    HistLine h = try core_hist[i];
+    int linelen = h.wraps && (try core_histmode(h, term.col - 1) & ATTR_WRAP) != 0 ? term.col : try core_rftext(h, term.col);
+    if (linelen == 0) { try seltext[at] = '\n'; return at + 1; }
+    int firstx = 0; int lastx = term.col - 1;
+    if (sel.type == SEL_RECTANGULAR) { firstx = sel.nb.x; lastx = sel.ne.x; }
+    else {
+        if (sel.nb.y == y) { firstx = sel.nb.x; }
+        if (sel.ne.y == y) { lastx = sel.ne.x; }
+    }
+    int last = try imin(lastx, linelen - 1);
+    while (last >= firstx && (try core_histchar(h, last) & HIST_CHAR) == ' ') { last--; }
+    int end = try core_histtext(i, firstx, last + 1, seltext, at);
+    bool wraps = last >= 0 && (try core_histmode(h, last) & ATTR_WRAP) != 0;
+    if ((y < sel.ne.y || lastx >= linelen) && (!wraps || sel.type == SEL_RECTANGULAR)) { try seltext[end] = '\n'; end++; }
+    return end;
+}
+
 int getsel() {
     if (sel.ob.x == -1) { return -1; }
 
@@ -223,13 +243,15 @@ int getsel() {
 
     int at = 0;
     for (int y = sel.nb.y; y <= sel.ne.y; y++) {
-        int line = try tlineof(y);
-        int linelen = try core_linelen(line, term.col);
         bool objectrow = false;
         for (int i = 0; i < core_nselobj; i++) {
             GraphicsTextObject o = try graphics_objects[i];
             if (y >= o.row && y < o.row + o.rows) { objectrow = true; }
         }
+        // A line of the history is read as it is kept: there may be thousands.
+        if (!objectrow && y < term.scr && y >= term.scr - term.histn) { at = try core_selpacked(y, at); continue; }
+        int line = try tlineof(y);
+        int linelen = try core_linelen(line, term.col);
         if (line == NOLINE || (linelen == 0 && !objectrow)) { try seltext[at] = '\n'; at++; continue; }
 
         int firstx = 0; int lastx = term.col - 1;

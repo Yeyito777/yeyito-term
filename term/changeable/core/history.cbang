@@ -387,6 +387,34 @@ void thistcells(int i, Glyph[] dst, int cols) { try core_histcells(core_hist[i],
 int thistat(int i) { return try core_hist[i].at; }
 int thistchars(int i) { return try core_hist[i].n; }
 
+// Cells from to to (not included) of the line at place i, as UTF-8 behind
+// dst[at]; halves of wide characters are left out. Returns where it ends.
+int core_histtext(int i, int from, int to, byte[] dst, int at) {
+    HistLine h = try core_hist[i];
+    int block = h.at >> HB_SHIFT;
+    int base = h.at & (HB_INTS - 1);
+    int x = from;
+    int end = try imin(to, h.n);
+    while (x < end) {
+        while (x + 8 <= end) {
+            int a = try hist_blocks[block].v[base + x]; int b = try hist_blocks[block].v[base + x + 1];
+            int c = try hist_blocks[block].v[base + x + 2]; int d = try hist_blocks[block].v[base + x + 3];
+            int e = try hist_blocks[block].v[base + x + 4]; int f = try hist_blocks[block].v[base + x + 5];
+            int g = try hist_blocks[block].v[base + x + 6]; int j = try hist_blocks[block].v[base + x + 7];
+            if (((a | b | c | d | e | f | g | j) & ~127) != 0) { break; }
+            try dst[at] = (byte)a; try dst[at + 1] = (byte)b; try dst[at + 2] = (byte)c; try dst[at + 3] = (byte)d;
+            try dst[at + 4] = (byte)e; try dst[at + 5] = (byte)f; try dst[at + 6] = (byte)g; try dst[at + 7] = (byte)j;
+            at += 8; x += 8;
+        }
+        if (x >= end) { break; }
+        int c = try hist_blocks[block].v[base + x];
+        if ((c & HIST_WDUMMY) == 0) { at += try utf8encode(c & HIST_CHAR, dst, at); }
+        x++;
+    }
+    while (x < to) { try dst[at] = ' '; at++; x++; }
+    return at;
+}
+
 // Slots with lines that were read lately. A line that was asked for since the
 // last tview() keeps its slot, unless there are more than NVIEW of them.
 int core_viewof[HISTSIZE];                      // which has the line at this place, from 1; 0 none
@@ -394,6 +422,7 @@ int core_viewhas[NVIEW];                        // and the other way round, from
 int core_viewused[NVIEW];
 int core_viewnow;
 int core_viewlast;
+int core_viewfull = -1;                         // as core_viewnow when all of them were in use
 
 // The slot of `glyphs` with the line at place i of the ring, NOLINE if it has
 // none. Only to read. It is good until the next frame or reading of the pty.
@@ -404,9 +433,12 @@ int thistline(int i) {
         try core_viewused[k] = core_viewnow;
         return SLOT_VIEW + k;
     }
-    for (int n = 0; n < NVIEW; n++) {
+    int n = 0;
+    while (true) {
         core_viewlast = (core_viewlast + 1) % NVIEW;
-        if (try core_viewhas[core_viewlast] == 0 || try core_viewused[core_viewlast] != core_viewnow) { break; }
+        if (core_viewfull == core_viewnow || try core_viewhas[core_viewlast] == 0 || try core_viewused[core_viewlast] != core_viewnow) { break; }
+        n++;
+        if (n == NVIEW) { core_viewfull = core_viewnow; }
     }
     k = core_viewlast;
     int was = try core_viewhas[k] - 1;

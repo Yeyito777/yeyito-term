@@ -4,7 +4,8 @@
 #
 #   sh term/tests/core/run.sh             a minute of random scripts
 #   sh term/tests/core/run.sh FROM TO [OPS]    those seeds, on both platforms
-#   sh term/tests/core/run.sh show SEED PLATFORM [OPS]   the first difference of one
+#   sh term/tests/core/run.sh full FROM TO [OPS]         the same with a full history
+#   sh term/tests/core/run.sh show SEED PLATFORM [OPS]   the first difference of one; `full` after OPS: of one of those
 #   sh term/tests/core/run.sh file FILE COLS ROWS        a recording
 #   sh term/tests/core/run.sh bench FILE COLS ROWS       how long each takes for it
 set -eu
@@ -52,9 +53,10 @@ first() {       # script, platform: print what differs after the first bad step
 	diff a.txt b.txt | cut -c1-1500 | head -${LINES_SHOWN:-40}
 }
 case "${1:-}" in
-show) lane show$2; ../gen "$2" "${4:-3000}" "$3" >s; if both s "$3"; then echo same; else first s "$3"; fi; exit ;;
+show) lane show$2; ../gen "$2" "${4:-3000}" "$3" ${5:-} >s; if both s "$3"; then echo same; else first s "$3"; fi; exit ;;
 file) for v in $platforms; do (lane file$v; ../gen file "$2" "$3" "$4" $v >s; if both s $v; then echo "same ($2, platform $v)"; else first s $v; exit 1; fi); done; exit ;;
 esac
+full=''; if [ "${1:-}" = full ]; then full=full; shift; set -- "$1" "$2" "${3:-200}"; fi
 if [ "${1:-}" = bench ]; then
 	# As config.mk builds it.
 	cc -O3 -march=native -flto -w -I"$st" "$here/ref.c" "$st/macos/emoji.c" -o refb
@@ -80,8 +82,8 @@ work1() {
 	lane $1; rm -f bad; bad=0; i=$((from + $1))
 	while [ "$i" -le "$to" ]; do
 		for v in $platforms; do
-			../gen $i $ops $v >s
-			both s $v || { echo "seed $i platform $v: differs (run.sh show $i $v $ops)"; bad=$((bad + 1)); }
+			../gen $i $ops $v $full >s
+			both s $v || { echo "seed $i platform $v: differs (run.sh show $i $v $ops $full)"; bad=$((bad + 1)); }
 		done
 		i=$((i + lanes))
 	done
