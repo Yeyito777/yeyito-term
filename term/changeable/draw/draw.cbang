@@ -383,15 +383,15 @@ void draw_prepare() {
 bool draw_fontnews() { return draw_waiting && try font_version() != draw_fontversion; }
 
 // Whether a frame has to be made although nothing on the screen changed: the
-// last could not be shown, or a font was found. The loop asks every tick.
-bool xneedframe() { return draw_again || try draw_fontnews(); }
+// last could not be shown or not all of it, or a font was found. The loop asks every tick.
+bool xneedframe() { return draw_again || draw_late || try draw_fontnews(); }
 
 void xneedclear() { draw_needclear = true; }
 
 bool xstartdraw() {
     if ((win.mode & MODE_SYNC) != 0) { return false; }
     if (!gpu_ok() || win.w < 1 || win.h < 1 || term.row < 1 || draw_cellfont == 0) { return false; }
-    if ((win.mode & MODE_VISIBLE) == 0 || (win.mode & MODE_ONSCREEN) == 0) { draw_again = false; try graphics_hidden(); return false; }
+    if ((win.mode & MODE_VISIBLE) == 0 || (win.mode & MODE_ONSCREEN) == 0) { draw_again = false; draw_late = false; try graphics_hidden(); return false; }
     if (gpu_busy()) { draw_again = true; return false; }
     Point rows = try smoothscroll_rows();
     if (!try graphics_prepare(try tisaltscreen(), rows.x, rows.y)) { draw_again = true; return false; }
@@ -415,6 +415,7 @@ bool xstartdraw() {
     draw_matchon = try search_active();
     draw_dynn = 0; draw_opn = 0; draw_extran = 0;
     draw_curops = false;
+    draw_late = false; draw_latefrom = 0L; draw_pixkey = 0;
     fill(draw_lanen, 0);
     try draw_endcell();
     try video_begin_frame();
@@ -527,6 +528,7 @@ void xfinishdraw() {
     try draw_composed();
     try draw_addop(DRAW_OP_DYN, first, draw_dynn - first);
     draw_fontversion = try font_version();
+    if (draw_late) { draw_needclear = true; }                   // the rows are made again with what was left out
     if (draw_again) { draw_needclear = true; return; }          // the atlas was full: nothing of this can be shown
 
     int chunks = (draw_dynn + DRAW_CHUNK - 1) / DRAW_CHUNK;
