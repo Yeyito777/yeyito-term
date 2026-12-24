@@ -1,10 +1,14 @@
 # Whether two outputs of the video test say the same: C CB. One thing may differ
 # by when a decoder's thread got there, and is counted: of pictures that come late,
 # how many are seen for an instant and how many passed over (not how many in all).
+# And where a program says another rate than its sound has, which is counted too:
+# the C plays and counts by what was said, too slow or too fast; the C! by the sound.
 import re, sys
 a, b = (open(x, errors='replace').read().splitlines() for x in sys.argv[1:3])
 waits = late = 0
-bad = 0; off = 0; loose = 0
+bad = 0; off = 0; loose = 0; said = 0
+RATES = 22050, 44100, 48000
+def misjudged(c, own): return c != own and any(abs(own * a / b - c) <= 30 for a in RATES for b in RATES if a != b)
 def read(s):
     m = re.search(r' pos=(-?\d+)', s); n = re.search(r' shown=(\d+) dropped=(\d+)', s)
     if not m or not n: return None
@@ -24,8 +28,9 @@ for n in range(max(len(a), len(b))):
             off = max(off, d)
             loose += p[2] != q[2]
             continue
+        if p[2:] == q[2:] and p[1] > 0 and misjudged(p[1], q[1]): said += 1; continue
     elif x == y: continue
     bad += 1
     if bad <= 6: print('line', n, '\n  C  ', x, '\n  C! ', y)
-print("%d lines, %d differ; positions within %d us, %d by timing; %d waits, %d of them apart" % (len(a), bad, off, loose, waits, late))
+print("%d lines, %d differ; positions within %d us, %d by timing; %d waits, %d of them apart%s" % (len(a), bad, off, loose, waits, late, "; %d at a wrong rate that was stated" % said if said else ""))
 sys.exit(bad > 0)
