@@ -36,7 +36,11 @@ put_app() {                         # put_app NEW.app: in the place of the one t
 if [ -n "$back" ]; then
     if [ -n "$mac" ]; then [ -d "$home/before/st.app" ] || { echo "nothing kept"; exit 1; }; put_app "$home/before/st.app"
     else [ -f "$home/before/st" ] || { echo "nothing kept"; exit 1; }; root rm -f "$bin/st"; root cp -p "$home/before/st" "$bin/st"; fi
-    "$home/st" --cbang status "$home/term" 2>/dev/null | grep ' waits' | sed 's/: .*//' | while read -r copy; do "$home/st" --cbang quit "$copy"; done
+    # the copies that wait for a next start; a lone one is told of without its name
+    "$home/st" --cbang status "$home/term" 2>/dev/null | grep ' waits' | while read -r line; do
+        case $line in "running "*) copy=$home/term ;; *) copy=${line%%: *} ;; esac
+        "$home/st" --cbang quit "$copy"
+    done
     echo "back to what was there before; terminals that are open stay as they are"
     exit 0
 fi
