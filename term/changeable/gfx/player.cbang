@@ -15,11 +15,12 @@ const long VP_AUDIO_LATE = 20000L;          // sound that begins later than this
 const long VP_SLEW = 1000000L;              // the sound's clock steps a little: it is followed smoothly over this time
 const long VP_SNAP = 80000L;                // and at once if it is this far off
 
-struct VideoStatus { int state; long position; long video_end; long audio_end; long shown; long dropped; int wrong; }
+struct VideoStatus { int state; long position; long video_end; long audio_end; long shown; long dropped; int wrong; bool live; }
 
 struct VideoPlayer {
     bool used;
     bool video; bool audio;                 // which streams it has
+    bool live;                              // no clock: each picture is shown as soon as it is there
     int vdec; int adec;                     // their decoders
     double volume;
     long prebuffer; long audio_frame;
@@ -142,6 +143,7 @@ long player_slew(int p, long a, long now) {
 
 // What time of the video it is; VIDEO_NONE before the first picture.
 long player_position(int p, long now) {
+    if (try players[p].live) { return try players[p].current && !try players[p].stale ? try players[p].current_pts : VIDEO_NONE; }
     if (!try players[p].known) { return VIDEO_NONE; }
     if (try players[p].audio_clock && !try players[p].audio_wait) {
         long floor = try players[p].audio_floor;
@@ -197,7 +199,7 @@ long player_first_pts(int p) {
 }
 
 void player_run(int p, long now, bool running) {
-    if (running == try players[p].running) { return; }
+    if (running == try players[p].running || try players[p].live) { return; }
     if (running) {
         if (!try players[p].known) {
             long astart = try player_audio_start(p);
@@ -225,7 +227,8 @@ void player_select(int p, long pos) {
     int n = try player_pictures(p);
     if (n == 0) { return; }
     int due = -1;
-    if (try players[p].running) {
+    if (try players[p].live && !try players[p].paused) { due = n - 1; }
+    else if (try players[p].running) {
         if (pos == VIDEO_NONE) { return; }
         while (due + 1 < n && try player_picture_time(p, due + 1) <= pos) { due++; }
     } else if (!try players[p].current || try players[p].stale) { due = 0; }
@@ -319,6 +322,11 @@ void player_update(int p, long now) {
         try players[p].audio_clock = false;
     }
     int waiting = try player_pictures(p);
+    if (try players[p].live) {
+        if (try player_has_picture(p, 0)) { try players[p].state = eos && drained && waiting == 0 ? VS_ENDED : VS_PLAYING; }
+        else if (eos && drained) { try players[p].state = VS_ENDED; }
+        return;
+    }
     if (try players[p].state == VS_BUFFERING && !try players[p].paused && try player_ready(p, pos, waiting, drained)) {
         try player_run(p, now, true);
         try players[p].state = VS_PLAYING;
@@ -340,6 +348,10 @@ void player_update(int p, long now) {
 
 // How long until it is to be looked at again; -1: until something happens.
 long player_due(int p, long now) {
+    if (try players[p].live) {
+        if (try players[p].paused) { return -1L; }
+        return try player_pictures(p) > 0 ? 0L : try players[p].held ? 10000L : -1L;    // as below
+    }
     if (try players[p].state != VS_PLAYING || !try players[p].running) { return -1L; }
     long pos = try player_position(p, now);
     if (pos == VIDEO_NONE) { return VP_CHECK; }
@@ -368,12 +380,17 @@ int player_open() {
     v.used = true;
     v.video = video_config.video; v.audio = video_config.audio;
     v.volume = video_config.volume; v.paused = video_config.paused;
+    v.live = video_config.live && v.video && !v.audio;
     v.prebuffer = (long)video_config.prebuffer * 1000L;
     v.start = VIDEO_NONE;
     v.video_first = VIDEO_NONE; v.video_end = VIDEO_NONE; v.audio_first = VIDEO_NONE; v.audio_end = VIDEO_NONE;
     v.audio_clock = v.audio; v.audio_floor = VIDEO_NONE;
     if (v.video) {
-        v.vdec = decoder_open(DECODE_H264, video_config.setup, 0) catch (e) { return e == NotFound ? -VE_NO_H264 : -VE_MEMORY; }
+        // 3 is DECODE_H264_LIVE: none is held back to be put in order. A cbang before floor level 31 has only the other.
+        v.vdec = decoder_open(v.live ? 3 : DECODE_H264, video_config.setup, 0) catch (e) {
+            if (!v.live || e != NotFound) { return e == NotFound ? -VE_NO_H264 : -VE_MEMORY; }
+            v.vdec = decoder_open(DECODE_H264, video_config.setup, 0) catch (x) { return x == NotFound ? -VE_NO_H264 : -VE_MEMORY; }
+        }
     }
     if (v.audio) {
         v.audio_frame = try 1024000000L / (long)video_config.rate;
@@ -493,7 +510,7 @@ VideoStatus player_status(int p) {
     if (s.position == VIDEO_NONE && try players[p].current && !try players[p].stale) { s.position = try players[p].current_pts; }
     s.video_end = try players[p].video_end; s.audio_end = try players[p].audio_end;
     s.shown = try players[p].shown; s.dropped = try players[p].dropped;
-    s.wrong = try players[p].wrong;
+    s.wrong = try players[p].wrong; s.live = try players[p].live;
     return s;
 }
 

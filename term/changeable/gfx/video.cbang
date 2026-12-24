@@ -161,6 +161,7 @@ struct VideoConfig {
     byte setup[64]; int setup_n;            // the AudioSpecificConfig
     int prebuffer;                          // milliseconds
     bool paused; double volume;
+    bool live;                              // C! only: pictures are shown as they come
 }
 VideoConfig video_config;                   // the last one read
 
@@ -232,6 +233,9 @@ int video_config_fields(VideoField@ f) {
         } else if (try video_key(f, "pause")) {
             if (!try video_range(f, 0, 1)) { return VE_CONFIG; }
             video_config.paused = video_number != 0L;
+        } else if (try video_key(f, "live")) {
+            if (!try video_range(f, 0, 1)) { return VE_CONFIG; }
+            video_config.live = video_number != 0L;
         } else if (try video_key(f, "volume")) {
             if (!try video_unit(f)) { return VE_CONFIG; }
             video_config.volume = video_fraction;
@@ -327,6 +331,7 @@ void video_say_status(VideoStatus s, bool has_seq, long seq, long received) {
     at = try video_field_say(at, " shown=", s.shown);
     at = try video_field_say(at, " dropped=", s.dropped);
     at = try video_field_say(at, " rx=", received);
+    if (s.live) { at = try sputs(video_message, at, " live=1"); }
     if (s.wrong != VE_NONE) {
         at = try sputs(video_message, at, " error=");
         int end = try video_say(s.wrong, video_message, at);

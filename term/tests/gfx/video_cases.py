@@ -66,6 +66,7 @@ def open_one(i):
     t = []
     if p.v: t += ['video=h264', 'width=%d' % p.v[0], 'height=%d' % p.v[1]]
     if p.a: t += ['audio=aac', 'rate=%d' % p.a[0], 'channels=%d' % p.a[1]]
+    if p.a and rng.random() < .3: t.append('live=1')     # nothing to a video with sound, and unknown to the C
     p.pre = rng.choice([0, 100, 200, 300, 500, None])
     if p.pre is not None: t.append('prebuffer=%d' % p.pre)
     p.paused = rng.random() < .2
@@ -135,6 +136,30 @@ def sound():
                 t, key, data = A[a][2][n[i]]; n[i] += 1; cmd(i, 'd', struct.pack('>BBq', 1, 0, t) + data)
         wait(16667); now += 16667
         if now // 500000 != (now - 16667) // 500000: heard()
+def live():
+    # OUT.want: what each question is to be answered. The C has no such option.
+    want = open(out + '.want', 'w'); l = V[0][3]; other = video('v4', 96, 64, 30, 15, 0); n = 0
+    def give(l, shift=0): nonlocal n; put(1, 0, l, shift); n += len(l)
+    # shown and dropped are together one for each picture sent, though nothing is placed anywhere
+    def see(state, us): cmd(1, 'q', 'seq=1'); want.write('state=%s pos=%d count=%d live=1\n' % (state, us, n))
+    def picture(w, h, us): f.write(b'P'); want.write('picture there %d %d %d\n' % (w, h, us))
+    at = lambda k: l[k][0]
+    cmd(1, 'o', 'video=h264 width=64 height=48 prebuffer=5000 live=1'); see('buffering', -1)
+    for k in range(12): give(l[k:k + 1]); see('playing', at(k)); wait(33333)        # each at once
+    wait(3000000); see('playing', at(11))                                           # nothing comes for a while
+    give(l[12:14]); see('playing', at(13)); give(l[14:60]); see('playing', at(59))  # then much of it
+    # paused: the picture stays, and what waits is not counted yet
+    cmd(1, 's', 'pause=1'); put(1, 0, l[60:64]); see('paused', at(59)); wait(100000); see('paused', at(59))
+    n += 4; cmd(1, 's', 'pause=0'); see('playing', at(63))
+    # a flush keeps the picture until the next one, here from an earlier time
+    cmd(1, 'f'); see('buffering', -1); picture(64, 48, at(63)); wait(200000); picture(64, 48, at(63))
+    give(l[30:33]); see('playing', at(32)); picture(64, 48, at(32))
+    # another size, from a picture that needs no other, and back
+    give(other[:3], 2000000); see('playing', other[2][0] + 2000000); picture(96, 64, other[2][0] + 2000000)
+    give(l[45:47], 2000000); see('playing', at(46) + 2000000); picture(64, 48, at(46) + 2000000)
+    cmd(1, 'e'); see('ended', at(46) + 2000000)
+    n = 0; cmd(1, 'o', 'video=h264 width=64 height=48 live=1 pause=1'); put(1, 0, l[:3]); n = 1; see('paused', at(0)); n = 3; cmd(1, 's', 'pause=0'); see('playing', at(2))
+if len(sys.argv) > 5 and sys.argv[5] == 'live': live(); f.write(b'.'); sys.exit()
 if len(sys.argv) > 5 and sys.argv[5] == 'sound': sound(); f.write(b'.'); sys.exit()
 if len(sys.argv) > 5:
     HUGE = video('vhuge', 4160, 4112, 10, 1, 0, 1)[:2]

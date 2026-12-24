@@ -86,6 +86,9 @@ void tg_step() {
     if (kind != 'D' && tg_loose) { tg_loose = false; tg_apc = false; tg_n--; tg_settling = true; tg_since = time_us(); return; }
     tg_at++;
     if (kind == 'S') { print(tg_n, "step", vd_step, "peak", vd_peak); vd_step = 0.0; vd_peak = 0.0; tg_n++; return; }
+    if (kind == 'P') {                      // what the first player shows, or keeps on the screen
+        print(tg_n, "picture", try players[1].current ? "there" : "none", try players[1].width, try players[1].height, try players[1].current_pts); tg_n++; return;
+    }
     if (kind == '.') { tg_over = true; quit(); return; }
     int n = try get_int(tg_file, tg_at);
     tg_at += 4;

@@ -55,6 +55,13 @@ tones() { dir=$top/tones; mkdir -p "$dir"; python3 "$here/video_cases.py" "$dir/
     rm -rf "$dir/prog"; cp -r "$top/video.prog" "$dir/prog"; mkdir -p "$dir/prog/data"; cp "$dir/cases" "$dir/prog/data/"
     CBANG_PROFILE_CLOCK=1 nice timeout 60 "$cbang" --headless --fps 0 "$dir/prog" > "$dir/cb" 2>&1
     awk '$2 == "step" { n++; if ($3 > 0.0175) { print "a jump:", $0; bad = 1 } peak = $5 } END { print "tones: " n " half seconds, peak " peak; exit bad || n != 7 || peak < 0.2 }' "$dir/cb"; }
+# a stream that happens now: each picture at once, and the newest after a stall
+live() { dir=$top/live; mkdir -p "$dir"; python3 "$here/video_cases.py" "$dir/cases" 0 1 "$top/clips" live
+    rm -rf "$dir/prog"; cp -r "$top/video.prog" "$dir/prog"; mkdir -p "$dir/prog/data"; cp "$dir/cases" "$dir/prog/data/"
+    CBANG_PROFILE_CLOCK=1 nice timeout 60 "$cbang" --headless --fps 0 "$dir/prog" > "$dir/cb" 2>&1
+    sed -n 's/.* \(state=[a-z]* pos=[-0-9]*\) .*shown=\([0-9]*\) dropped=\([0-9]*\) rx=[0-9]*\( live=1\)*.*/\1 \2 \3\4/p; s/^[0-9]* \(picture .*\)/\1/p' "$dir/cb" |
+        awk '/^state/ { print $1, $2, "count=" $3 + $4, $5; next } { print }' | diff "$dir/cases.want" -
+    echo "live: $(wc -l < "$dir/cases.want") answers right"; }
 
 root=$here/../../..
 cc -O2 -w -o "$top/png_ref" "$here/png_ref.c" -lz -lm
@@ -75,6 +82,7 @@ start many gfx many 7000 $((seed * 2 + 1)) many
 start occ1 occ occ1 "$seed"
 start occ2 occ occ2 $((seed + 1000))
 start tones tones "$seed"
+start live live
 start edges video edges 0 "$seed" edges
 start video1 video video1 200 "$seed"
 start video2 video video2 200 $((seed + 1000))
