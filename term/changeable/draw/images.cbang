@@ -95,10 +95,12 @@ void xdrawimage(GraphicsPlacementView p) {
     VideoFrameView v;
     int bind = 0;
     if (p.video != 0) {
+        // Before there is a picture: on a Mac that never made them they take
+        // 0.1 s, and once pictures come the video's clock is running.
+        try draw_imagepipes(true);
         try video_drawn(p.video);
         v = try video_frame(p.video);
         if (!v.ok) { try draw_endcell(); return; }
-        try draw_imagepipes(true);
         bind = try draw_bindfor(v.y, v.cb, v.cr);
     } else {
         int tex = try graphics_texture(p.serial);
