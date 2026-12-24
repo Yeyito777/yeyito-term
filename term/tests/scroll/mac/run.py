@@ -34,7 +34,7 @@ elif os.environ.get('SWIPES'):     # few, all or mix. A trackpad's: fingers 120 
             a = t
             for i in range(n): T.append((round(t, 3), what[i // 5 % 2])); t += 250 + i * 3.7 % 8.33
             parts[name] = (a, t); t += 150
-        alone('notches alone', 40, ('up', 'down')); alone('pages alone', 20, ('pgup', 'pgdn'))
+        alone('notches alone', 20, ('up', 'down')); alone('pages alone', 40, ('pgup', 'pgdn'))
         part('wheel up', 20, 80, 'up'); t -= 400; part('wheel down', 20, 80, 'down'); t -= 400
 else:
     part('wheel up', 45, 80, 'up'); part('wheel down', 45, 80, 'down')
