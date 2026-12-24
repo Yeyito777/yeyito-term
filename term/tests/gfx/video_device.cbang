@@ -8,6 +8,7 @@ void vm_name() { }
 long vd_period; long vd_at;
 long player_display_period() { return vd_period; }
 long player_display_at() { return vd_at; }
+bool player_unsynced() { return false; }
 int vm_queued() {
     if (vd_queue > 0) {
         double n = (double)(tg_now - vd_last) * 0.048d + vd_carry;

@@ -519,10 +519,11 @@ VideoStatus player_status(int p) {
 double video_tick() {
     long now = try player_now();
     player_period = try player_display_period(); player_refresh = try player_display_at();
-    long next = -1L;
+    long next = -1L; bool soon = false;
     for (int p = 1; p < len(players); p++) {
         if (!try players[p].used) { continue; }
         try player_update(p, now);
+        if (try players[p].state == VS_BUFFERING) { soon = true; }
         if (try players[p].changed) {
             if (try players[p].drawn == player_epoch) { player_news = true; }
             try players[p].changed = false;
@@ -531,6 +532,7 @@ double video_tick() {
         if (due >= 0L && (next < 0L || due < next)) { next = due; }
     }
     try vm_fill();
+    if ((next > 0L || soon) && try player_unsynced()) { next = 0L; }     // comes back at the next refresh
     double sound = try vm_due();
     double wait = next < 0L ? -1.0d : (double)((next + 999L) / 1000L);
     return sound >= 0.0d && (wait < 0.0d || sound < wait) ? sound : wait;

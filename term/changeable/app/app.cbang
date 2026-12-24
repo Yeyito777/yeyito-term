@@ -384,7 +384,7 @@ void frame_wait(bool more) {
         if (try ttywaiting()) { break; }        // this tick can do no more
     }
     app_inframe = true;
-    tick_wait_frame();
+    try video_wait_frame();
 }
 
 void app_tick() {
@@ -524,7 +524,7 @@ void app_tick() {
         if (glide < 1.0d) { try frame_wait(more); return; }
         try sleep_atmost(glide);
     }
-    if (videowait >= 0.0d && videowait < 1.0d) { tick_wait_frame(); return; }
+    if (videowait >= 0.0d && videowait < 1.0d) { try video_wait_frame(); return; }
     if (try xneedframe()) { try sleep_atmost(1.0d); }
     if (more) { app_sleep = 0; }
     tick_wait(app_sleep);

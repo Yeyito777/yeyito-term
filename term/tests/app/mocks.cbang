@@ -75,6 +75,7 @@ void vimnav_paste_done() { t_navpaste = false; }
 bool vimnav_handle_key(int ksym, int state) { try say("nav"); try sayi(ksym); try sayi(state); try saye(); return t_navtakes; }
 int graphics_video_count() { return 0; }
 double video_tick() { return -1.0d; }
+void video_wait_frame() { tick_wait_frame(); }
 bool video_changed() { return false; }
 void smoothscroll_configure(bool enabled, double duration_ms, int regions) { }
 double smoothscroll_view_shift() { return t_shift; }
