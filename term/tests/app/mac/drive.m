@@ -10,6 +10,7 @@
 //   wheel LINES X Y FLAGS       a wheel that clicks
 //   pad POINTS PHASE MOMENTUM X Y FLAGS
 //   copy HEX                    put a text on the pasteboard
+//   put UTI HEX                 the same with something of another type, beside what is there
 //   copied                      the text on it, in hex
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
@@ -88,14 +89,18 @@ static NSString *act(NSArray<NSString *> *p) {
 		give(e, v, @selector(scrollWheel:));
 		return [NSString stringWithFormat:@"%.2f precise %d phase %lu momentum %lu window %d at %.0f,%.0f", e.scrollingDeltaY, e.hasPreciseScrollingDeltas,
 		    (unsigned long)e.phase, (unsigned long)e.momentumPhase, e.window == w, e.locationInWindow.x, high - e.locationInWindow.y];
-	} else if ([what isEqual:@"copy"]) {
+	} else if ([what isEqual:@"copy"] || [what isEqual:@"put"]) {
+		BOOL put = [what isEqual:@"put"];
+		const char *hex = p[put ? 2 : 1].UTF8String;
 		NSMutableData *d = [NSMutableData data];
-		for (NSUInteger i = 0; i + 1 < p[1].length; i += 2) {
-			unsigned char b = strtoul([p[1] substringWithRange:NSMakeRange(i, 2)].UTF8String, NULL, 16);
+		for (; hex[0] && hex[1]; hex += 2) {
+			unsigned v = 0;
+			sscanf(hex, "%2x", &v);
+			unsigned char b = v;
 			[d appendBytes:&b length:1];
 		}
-		[board clearContents];
-		[board setData:d forType:NSPasteboardTypeString];
+		if (!put) [board clearContents];
+		[board setData:d forType:put ? p[1] : NSPasteboardTypeString];
 	} else if ([what isEqual:@"copied"]) {
 		NSData *d = [[board stringForType:NSPasteboardTypeString] ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
 		NSMutableString *s = [NSMutableString string];

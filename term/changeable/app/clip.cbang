@@ -423,14 +423,22 @@ void c55_targets(bool any) {
     byte types[32768];
     int n = any ? clip_read(0, types) : 0;
     byte found[32768];
-    for (int pass = 0; pass < 2; pass++) {
+    // On macOS these five, in this order: what the clipboard has besides is left out.
+    for (int pass = 0; pass < (app_mac ? 5 : 1); pass++) {
         int i = 0;
         while (i < n) {
             int to = i;
             while (to < n && try types[to] != '\n') { to++; }
-            bool text = try sis(types, i, to - i, "text/plain");
-            // macOS tells pictures first, and nothing but them and text
-            bool wanted = app_mac ? (pass == 0 ? try sbegins(types, i, to - i, "image/") : text) : pass == 0;
+            bool wanted = true;
+            if (app_mac) {
+                switch (pass) {
+                    case 0: wanted = try sis(types, i, to - i, "image/png");
+                    case 1: wanted = try sis(types, i, to - i, "image/jpeg");
+                    case 2: wanted = try sis(types, i, to - i, "image/gif");
+                    case 3: wanted = try sis(types, i, to - i, "image/webp");
+                    default: wanted = try sis(types, i, to - i, "text/plain");
+                }
+            }
             if (wanted && try c55_mimeok(types, i, to - i)) { try c55_add(types, i, to - i, 128); }
             i = to + 1;
         }
