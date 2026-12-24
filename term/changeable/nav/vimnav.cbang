@@ -482,6 +482,27 @@ void vimnav_move_bottom() {
     try vimnav_update_selection();
 }
 
+// The same of the number-th line, the oldest of the history first. The history's
+// are looked at as they are kept, which changes nothing: parallel jobs ask this.
+bool vimnav_number_has_prompt(int number) {
+    if (number >= term.histn) { return try vimnav_line_has_prompt(try term.line[number - term.histn]); }
+    int i = try thistplace(number);
+    int from = try thistat(i);
+    int block = from >> HB_SHIFT;
+    int p = from & (HB_INTS - 1);
+    int kept = try thistchars(i);
+    int n = try imin(kept, try imin(term.col, MAXCOL) - 1);
+    for (int x = 0; x < n; x++) {
+        int c = try hist_blocks[block].v[p + x] & HIST_CHAR;
+        if (c > '%' || c < '#') { continue; }
+        if (x + 1 < kept && (try hist_blocks[block].v[p + x + 1] & HIST_CHAR) != ' ') { continue; }
+        if (c != '%') { return true; }
+        if (x == 0) { return true; }
+        if ((try hist_blocks[block].v[p + x - 1] & HIST_CHAR) == ']') { return true; }
+    }
+    return false;
+}
+
 // The first line with a prompt from line `from` (0: the oldest of the history) to
 // line `last`, or -1. A few near ones are looked at here; the rest on all cores,
 // as there may be 32768 of them.
@@ -492,7 +513,7 @@ int vimnav_prompt_from(int from, int last) {
     int n = abs(last - from) + 1;
     int near = try imin(n, 128);
     for (int i = 0; i < near; i++) {
-        if (try vimnav_line_has_prompt(try search_line(from + dir * i))) { return from + dir * i; }
+        if (try vimnav_number_has_prompt(from + dir * i)) { return from + dir * i; }
     }
     for (int begin = near; begin < n; begin += VIMNAV_CHUNK * 32) {
         parallel for (int j = 0; j < 32; j++) {
@@ -500,7 +521,7 @@ int vimnav_prompt_from(int from, int last) {
             for (int k = 0; k < VIMNAV_CHUNK; k++) {
                 int i = begin + j * VIMNAV_CHUNK + k;
                 if (i >= n) { break; }
-                if (try vimnav_line_has_prompt(try search_line(from + dir * i))) {
+                if (try vimnav_number_has_prompt(from + dir * i)) {
                     try vimnav_chunk_found[j] = from + dir * i;
                     break;
                 }

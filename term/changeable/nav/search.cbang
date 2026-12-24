@@ -37,10 +37,10 @@ bool search_matched(int x, int y) {
         int row = try tlineof(y);
         int cols = try search_cols();
         if (rx_ok && row != NOLINE) {
-            if (!rx_table || try rx_line_may(row, cols)) {
+            if (!rx_table || try rx_line_may(glyphs[row].g, cols)) {
                 int at = 0;
                 for (int n = 0; n < 64 && at < cols; n++) {
-                    RxHit h = try rx_find(row, cols, at);
+                    RxHit h = try rx_find(glyphs[row].g, cols, at);
                     if (h.start < 0) { break; }
                     for (int i = h.start; i < h.end; i++) { try search_hit[i] = true; }
                     at = h.end;
@@ -75,7 +75,7 @@ int search_first_on(int row, int least) {
     int cols = try search_cols();
     int at = least > 0 && least < cols ? least : 0;
     while (at < cols) {
-        RxHit h = try rx_find(row, cols, at);
+        RxHit h = try rx_find(glyphs[row].g, cols, at);
         if (h.start < 0) { return -1; }
         if (h.start >= least) { return h.start; }
         at = h.end;
@@ -90,7 +90,7 @@ int search_last_on(int row, int end) {
     int cols = try search_cols();
     int at = 0;
     while (at < cols) {
-        RxHit h = try rx_find(row, cols, at);
+        RxHit h = try rx_find(glyphs[row].g, cols, at);
         if (h.start < 0 || h.start >= end) { break; }
         found = h.start;
         at = h.end;
@@ -98,13 +98,28 @@ int search_last_on(int row, int end) {
     return found;
 }
 
-bool search_line_has(int row, int cols) {
+// Whether the number-th line has a match, the oldest of the history first. It
+// changes nothing: the jobs of a parallel loop ask it.
+bool search_has(int number, int cols) {
+    if (number < term.histn) { return try search_history_has(try thistplace(number), cols); }
+    int row = try term.line[number - term.histn];
     if (row == NOLINE) { return false; }
     if (rx_table) {
-        if (!try rx_line_may(row, cols)) { return false; }
+        if (!try rx_line_may(glyphs[row].g, cols)) { return false; }
         if (rx_exact) { return true; }
     }
-    RxHit h = try rx_find(row, cols, 0);
+    RxHit h = try rx_find(glyphs[row].g, cols, 0);
+    return h.start >= 0;
+}
+
+bool search_history_has(int i, int cols) {
+    if (rx_table) {
+        if (!try rx_history_may(i, cols)) { return false; }
+        if (rx_exact) { return true; }
+    }
+    Glyph line[MAXCOL];
+    try thistcells(i, line, cols);
+    RxHit h = try rx_find(line, cols, 0);
     return h.start >= 0;
 }
 
@@ -121,7 +136,7 @@ int search_scan(int from, int dir) {
     int near = try imin(SEARCH_NEAR, total);
     for (int i = 1; i < near; i++) {
         int number = try (from + dir * i + total) % total;
-        if (try search_line_has(try search_line(number), cols)) { return number; }
+        if (try search_has(number, cols)) { return number; }
     }
     for (int begin = near; begin < total; begin += SEARCH_JOBS * SEARCH_CHUNK) {
         // An odd pattern on a wide screen: rather give up than lose the tick.
@@ -132,7 +147,7 @@ int search_scan(int from, int dir) {
                 int i = begin + j * SEARCH_CHUNK + k;
                 if (i >= total || budget_left() < 1000000) { break; }
                 int number = try (from + dir * i + total) % total;
-                if (try search_line_has(try search_line(number), cols)) { try search_found[j] = number; break; }
+                if (try search_has(number, cols)) { try search_found[j] = number; break; }
             }
         }
         for (int j = 0; j < SEARCH_JOBS; j++) { if (try search_found[j] >= 0) { return try search_found[j]; } }
