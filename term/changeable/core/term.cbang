@@ -148,6 +148,12 @@ int core_linelen(int line, int col) {
     if (line == NOLINE || col <= 0) { return 0; }
     if ((try glyphs[line].g[col - 1].mode & ATTR_WRAP) != 0) { return col; }
     int i = col;
+    if (i > MAXCOL) { return 0; }
+    // Eight a step: a wide window's history is mostly the blanks after its lines.
+    while (i >= 8 && ((try glyphs[line].g[i - 1].u ^ ' ') | (try glyphs[line].g[i - 2].u ^ ' ')
+        | (try glyphs[line].g[i - 3].u ^ ' ') | (try glyphs[line].g[i - 4].u ^ ' ')
+        | (try glyphs[line].g[i - 5].u ^ ' ') | (try glyphs[line].g[i - 6].u ^ ' ')
+        | (try glyphs[line].g[i - 7].u ^ ' ') | (try glyphs[line].g[i - 8].u ^ ' ')) == 0) { i -= 8; }
     while (i > 0 && try glyphs[line].g[i - 1].u == ' ') { i--; }
     return i;
 }

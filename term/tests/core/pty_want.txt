@@ -8,6 +8,6 @@ red ─ box 日x
 abcd?
 60
 st-256color
- 033   [   1   2   ;   1   R
+E[12;1R
 
 cursor 0 11 history 14 status 0

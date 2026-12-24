@@ -76,10 +76,11 @@ void cg_fit_font(int face, double px, double top) {
     if (c.small <= 0.0d || c.caps <= c.small) { return; }
     double unit = px / f.upem; double thick = 2.0d * fabs(cg_turn);
     int size = (int)px;
-    // Small letters: the font's height for them, rounded up unless that is much.
-    double low = (f.xheight > 0 ? (double)f.xheight : c.small) * unit;
-    double small = c.small * unit + thick; double small_to = ceil(low);
-    if (small_to > low * 1.17d) { small_to = floor(low); }
+    // Small letters go up to a whole pixel from 0.7045 over one, thickening
+    // counted; from a little less at 8 pixels. The height a font states for
+    // them is not asked: PingFang's is wrong.
+    double small = c.small * unit + thick;
+    double small_to = floor(small + (size == 8 ? 0.39d : 0.2955d));
     double caps = c.caps * unit + thick; double caps_to = caps;
     try cg_fit_add(0.0d, 0.0d);
     if (f.kind != FACE_CFF || f.upem != 2048 || f.capheight != 1443) {

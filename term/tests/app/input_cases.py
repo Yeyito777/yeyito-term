@@ -88,6 +88,8 @@ for i in range(count):
             rnd.randint(0xa0, 0xff) if r < 0.92 else 0x01000000 | rnd.choice([0x416, 0x20ac, 0x1f600, 0x3042])
         if mac and state & 64 and key == 97:
             key = 98            # command+a is a menu's
+        if mac and mode & 4 and key == 0xff8d:
+            key = 0xff0d        # in application keypad mode the C for macOS loses the keypad's Enter; the C! sends Return as on Linux
         text = (mac_text if mac else text_of)(key, state)
         if not mac and what == 2 and rnd.random() < 0.7:
             text = b''

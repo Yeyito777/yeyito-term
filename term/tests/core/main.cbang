@@ -137,7 +137,7 @@ void t_do() {
     if (op == 'W' || op == 'T') { try sput(t_text, 0, t_script, t_at, a); t_at += a; }
     if (t_step == t_want) { t_verbose = true; }
     switch (op) {
-        case 'I': core_platform = t_arg[2]; core_tapped = true; win.cw = 9; win.ch = 19; win.tw = 803; win.th = 611; win.cursor = 2; try tnew(a, b);
+        case 'I': if (t_arg[2] != 2 || !try on_mac()) { core_platform = t_arg[2]; } core_tapped = true; win.cw = 9; win.ch = 19; win.tw = 803; win.th = 611; win.cursor = 2; try tnew(a, b);
         case 'W': try ttyparse(t_text, a);
         case 'R': try tresize(a, b);
         case 'S': try selstart(a, b, t_arg[2]);
@@ -178,6 +178,7 @@ void t_bench(int cols, int rows, int times) {
 }
 
 void init() {
+    if (arg_count() > 1) { core_tapped = true; try tnew(80, 24); return; }
     if (arg_count() > 0) { try t_ptystart(); return; }
     t_size = try file_read("script", t_script);
     byte s[16];
@@ -192,6 +193,7 @@ void init() {
 }
 
 void tick() {
+    if (arg_count() > 1) { try t_worsttick(); return; }
     if (arg_count() > 0) { try t_ptytick(); return; }
     while (t_at < t_size && budget_left() > 12000000) {
         t_do() catch (e) { print("step", t_step, "failed:", e); quit(); t_at = t_size; fail e; }

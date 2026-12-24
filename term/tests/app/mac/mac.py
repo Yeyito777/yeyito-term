@@ -1,10 +1,10 @@
 """The C st and the C! one on macOS, given the same events (drive.m), and what a
 program in them receives compared.
-    python3 mac.py CST CBANG TERM [WORD in the name of a group [START [SECONDS]]]
+    python3 mac.py CST CBANG TERM [WORDS in the names of groups, commas between [START [SECONDS]]]
 CST is st.app's program, CBANG the cbang to run TERM with. The windows open on
 workspace cbtest, which nobody looks at, and never take the keyboard. It stops
 after SECONDS (30) and compares what there is; START is the step to begin with."""
-import os, re, select, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import atexit, os, re, select, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 os.environ['PATH'] = '/opt/homebrew/bin:' + os.environ['PATH']
@@ -15,11 +15,24 @@ lib = tempfile.gettempdir() + '/st-drive-%d.dylib' % os.getpid()
 subprocess.run(['clang', '-dynamiclib', '-fobjc-arc', '-w', '-framework', 'AppKit', here + '/drive.m', '-o', lib], check=True)
 
 
+zero = time.time()
+
+
+def note(*a):
+    print('%5.1f' % (time.time() - zero), *a, flush=True)
+
+
+@atexit.register
+def leave():
+    if os.path.exists(lib):
+        os.unlink(lib)
+
+
 def listen(path):
     s = socket.socket(socket.AF_UNIX)
     s.bind(path)
     s.listen(1)
-    s.settimeout(30)
+    s.settimeout(8)
     return s
 
 
@@ -30,14 +43,22 @@ class Term:
         inside, drive = listen(self.d + '/i'), listen(self.d + '/d')
         run = 'echo $$ > %s/pid; exec env DYLD_INSERT_LIBRARIES=%s DRIVE=%s/d SDL_AUDIODRIVER=dummy %s python3 %s/../desk_child.py %s/i > %s/log 2>&1' % (
             self.d, lib, self.d, command, here, self.d, self.d)
-        subprocess.run(['aerospace', 'spawn', '--workspace', 'cbtest', '--', '/bin/sh', '-c', run], stdout=subprocess.DEVNULL)
-        try:
-            self.drive = drive.accept()[0].makefile('rw')
-            self.s = inside.accept()[0]
-        except TimeoutError:
-            sys.exit('%s did not start:\n%s' % (name, open(self.d + '/log').read()))
+        subprocess.Popen(['aerospace', 'spawn', '--workspace', 'cbtest', '--', '/bin/sh', '-c', run], stdout=subprocess.DEVNULL)    # it stays until the terminal ends
         self.held = 0
+        self.drive = self.s = None
+        try:
+            c = drive.accept()[0]
+            c.settimeout(5)
+            self.drive = c.makefile('rw')
+            note(name, 'has the library')
+            self.s = inside.accept()[0]
+            note(name, 'runs its program')
+        except TimeoutError:
+            note(name, 'did not start:', open(self.d + '/log').read())
+            self.end()
+            raise
         time.sleep(1)
+        note(name, 'first command:', self.do('mod', 56, 0))
 
     def do(self, *a):
         self.drive.write(' '.join(map(str, a)) + '\n')
@@ -95,8 +116,8 @@ mouse = [('%s%s at %d,%d' % (m, 'click', x, y), 'click', DOWN, UP, x, y, f) for 
         [('right click', 'click', RDOWN, RUP, 200, 200, 0), ('move', 'mouse', MOVE, 220, 200, 0, 0), ('opt+move', 'mouse', MOVE, 320, 200, OPT, 0)] + \
         [('press', 'mouse', DOWN, 100, 100, 0, 1), ('drag', 'mouse', DRAG, 180, 130, 0, 1), ('drag', 'mouse', DRAG, 260, 130, SHIFT, 1), ('let go', 'mouse', UP, 260, 130, 0, 1)] + \
         [('%swheel %d' % (m, n), 'wheel', n, 200, 200, f) for m, f in [('', 0), ('shift+', SHIFT), ('opt+', OPT)] for n in (1, -1, 3, -12)] + \
-        [('pad %d' % n, 'pad', n, 2, 0, 200, 200, 0) for n in (1, 5, 8, 9, 30, 100, -3, -20)] + \
-        [('pad lifted', 'pad', 0, 4, 0, 200, 200, 0), ('pad glides', 'pad', 12, 0, 2, 200, 200, 0), ('pad stops', 'pad', 0, 0, 3, 200, 200, 0)]
+        [('pad touched', 'pad', 5, 1, 0, 200, 200, 0)] + [('pad %d' % n, 'pad', n, 2, 0, 200, 200, 0) for n in (1, 5, 8, 9, 30, 100, -3, -20)] + \
+        [('pad lifted', 'pad', 0, 4, 0, 200, 200, 0), ('pad lets go', 'pad', 14, 0, 1, 200, 200, 0), ('pad glides', 'pad', 12, 0, 2, 200, 200, 0), ('pad stops', 'pad', 0, 0, 3, 200, 200, 0)]
 TEXT = '\x1b[H' + ''.join('row %d some-words here/and there  \u00e9\u4e2d end\r\n' % i for i in range(12))
 select_ = [('a word', 'pick', [(DOWN, 60, 60, 0, 1), (UP, 60, 60, 0, 1), (DOWN, 60, 60, 0, 2), (UP, 60, 60, 0, 2)]),
            ('a line', 'pick', [(DOWN, 60, 60, 0, 1), (UP, 60, 60, 0, 1), (DOWN, 60, 60, 0, 2), (UP, 60, 60, 0, 2), (DOWN, 60, 60, 0, 3), (UP, 60, 60, 0, 3)]),
@@ -123,13 +144,17 @@ def step(t, s):
         t.do('mod', s[2], 0)
     elif what == 'click':
         t.hold(s[6] & 0xffffff)
+        t.do('mouse', MOVE, s[4], s[5], s[6], 0)        # the pointer goes there first
         for kind in s[2:4]:
             t.do('mouse', kind, s[4], s[5], s[6], 1)
     elif what == 'mouse':
         t.hold(s[5])
+        if s[2] == DOWN:
+            t.do('mouse', MOVE, *s[3:6], 0)
         t.do(*s[1:])
     elif what in ('wheel', 'pad'):
         t.hold(s[-1])
+        t.do('mouse', MOVE, *s[-3:], 0)
         return t.do(*s[1:])
     elif what == 'picture':
         t.do('put', s[2], '00')
@@ -142,6 +167,8 @@ def step(t, s):
         else:
             for kind, x, y, f, clicks in s[2]:
                 t.hold(f)
+                if kind == DOWN:
+                    t.do('mouse', MOVE, x, y, f, 0)
                 t.do('mouse', kind, x, y, f, clicks)
             time.sleep(0.05)
             t.key(8, CMD)
@@ -154,10 +181,11 @@ def run(t, only, res):
     begun = time.time()
     at = 0
     for name, (setup, steps) in groups.items():
-        if only not in name:
+        if not any(w in name for w in only.split(',')):
             continue
         t.hold(0)
         t.mode(setup)
+        note(t.name, name)
         took.append('%s: %s from %.0f s' % (t.name, name, time.time() - begun))
         for s in steps:
             at += 1
@@ -169,7 +197,7 @@ def run(t, only, res):
             if 'paste' in name:
                 t.do('copy', 'copied\nt\u00e9\n'.encode().hex())
             said = step(t, s)
-            heard = re.sub(rb':pw=[A-Za-z0-9+/=]+', b':pw=SECRET', t.read(0.15 if 'paste' in name else 0.05))
+            heard = re.sub(rb':pw=[A-Za-z0-9+/=]+', b':pw=SECRET', t.read(0.15 if 'paste' in name else 0.035))
             res.append((name + ': ' + s[0], heard.replace(b'\x1b[200~\x1b[201~', b''), said if s[1].startswith('pick') else None, said))
 
 
@@ -201,12 +229,11 @@ for t in threads:
     t.start()
 for t in threads:
     t.join()
-os.unlink(lib)
 print('\n'.join(sorted(took)))
 bad = 0
 for c, n in zip(got['c'], got['cbang']):
     if c[1:3] != n[1:3]:
         bad += 1
         print('%s\n    C   %r %r\n    C!  %r %r' % (c[0], c[1][:200], c[3], n[1][:200], n[3]))
-print('%d of %d steps differ (%d and %d run)' % (bad, min(map(len, got.values())), len(got['c']), len(got['cbang'])))
+print('%d of %d steps differ (%d and %d run, %d of the C with an answer)' % (bad, min(map(len, got.values())), len(got['c']), len(got['cbang']), sum(bool(c[1] or c[2]) for c in got['c'])))
 sys.exit(bad > 0)

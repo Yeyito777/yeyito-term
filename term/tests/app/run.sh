@@ -123,8 +123,13 @@ persist() {
     "$cbang" build "$top/persist"
     touch "$top/persist/built"
 }
-start persist; start input "$seed"; start input $((seed + 1000)); start clip "$seed"; start mac "$seed"
-finish
-start csave "$seed"; start csave $((seed * 4)); start own "$seed"; start own $((seed + 1))
+# The saves need the program that persist makes; the rest runs meanwhile.
+saves() {
+    persist
+    start csave "$seed"; start csave $((seed * 4)); start own "$seed"; start own $((seed + 1))
+    finish
+    return $bad
+}
+start saves; start input "$seed"; start input $((seed + 1000)); start clip "$seed"; start mac "$seed"
 finish
 exit $bad

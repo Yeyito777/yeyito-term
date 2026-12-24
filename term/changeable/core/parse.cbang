@@ -115,64 +115,102 @@ int core_write(const byte[] buf, int from, int end, int reserve) {
     return at;
 }
 
-// A run of characters one column wide, written at the cursor and on over the
-// next lines: what tputc() would do for each, without asking everything again
-// for each. Returns where the run ends, or `from` if it is not that simple.
+// A run of characters written at the cursor and on over the next lines: what
+// tputc() would do for each, without asking everything again for each. Returns
+// where the run ends: at a control code, at what combines with the character
+// before it, at bytes that are no UTF-8 or not all there; or `from` if nothing
+// is that simple.
 int core_run(const byte[] buf, int from, int end, int reserve) {
     if ((term.mode & (MODE_PRINT | MODE_INSERT)) != 0 || sel.ob.x != -1 || try term.trantbl[term.charset] != CS_USA) { return from; }
-    int at = from;
-    int ch = try buf[at];
-    if (ch >= 0x80) { ch = try core_narrow(buf, at, end); }
     int col = term.col;
-    if (col > MAXCOL) { return from; }          // with this said, the compiler leaves out a check a cell
-    while (ch != 0) {
-        if ((term.c.state & CURSOR_WRAPNEXT) != 0 && (term.mode & MODE_WRAP) != 0) {
-            try glyphs[term.line[term.c.y]].g[term.c.x].mode |= ATTR_WRAP;
+    int x = term.c.x;
+    if (col > MAXCOL || x < 0 || x >= col) { return from; }     // with this said, the compiler leaves out checks
+    bool wraps = (term.mode & MODE_WRAP) != 0;
+    bool utf8 = (term.mode & MODE_UTF8) != 0 && core_widthver % 100 == CORE_WIDTHS;
+    bool full = (term.c.state & CURSOR_WRAPNEXT) != 0;          // the next one goes on the next line
+    int line = try term.line[term.c.y];
+    Glyph g = term.c.attr;
+    int at = from;
+    while (at < end) {
+        int u = try buf[at];
+        int n = 1;
+        int width = 1;
+        if (u < 0x20 || u >= 0x7f) {
+            if (u < 0xc2 || !utf8) { break; }
+            if (u < 0xe0) {
+                if (at + 2 > end) { break; }
+                int b = try buf[at + 1];
+                if ((b & 0xc0) != 0x80) { break; }
+                u = (u & 0x1f) << 6 | (b & 0x3f);
+                if (u < 0xa0) { break; }
+                n = 2;
+            } else if (u < 0xf0) {
+                if (at + 3 > end) { break; }
+                int b = try buf[at + 1]; int c = try buf[at + 2];
+                if ((b & 0xc0) != 0x80 || (c & 0xc0) != 0x80) { break; }
+                u = (u & 0x0f) << 12 | (b & 0x3f) << 6 | (c & 0x3f);
+                if (u < 0x800 || (u & 0xf800) == 0xd800) { break; }
+                n = 3;
+            } else {
+                if (u != 0xf0 || at + 4 > end) { break; }
+                int b = try buf[at + 1]; int c = try buf[at + 2]; int d = try buf[at + 3];
+                if ((b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 || (d & 0xc0) != 0x80) { break; }
+                u = (b & 0x3f) << 12 | (c & 0x3f) << 6 | (d & 0x3f);
+                if (u < 0x10000 || u >= 0x20000) { break; }
+                n = 4;
+            }
+            width = try core_width[u];
+            if (width == 0) { break; }
+        }
+        if (full || x + width > col) {
+            if (!wraps || width > col || budget_left() < reserve) { break; }
+            if (at > from) { try term.dirty[term.c.y] = true; term.lastc = g.u; }
+            core_pos = at;
+            term.c.x = x;
+            if (full) { try glyphs[line].g[x].mode |= ATTR_WRAP; }
             try tnewline(true);
+            full = false;
+            x = 0;
+            line = try term.line[term.c.y];
         }
-        int line = try term.line[term.c.y];
-        int x = term.c.x;
-        if (x < 0) { return at; }
-        try term.dirty[term.c.y] = true;
-        Glyph g = term.c.attr;
-        while (true) {
-            int old = try glyphs[line].g[x].mode;
-            if ((old & (ATTR_WIDE | ATTR_WDUMMY)) != 0) { try core_unwide(line, x, old); }
-            g.u = ch;
-            try glyphs[line].g[x] = g;
-            x++;
-            at += ch < 0x80 ? 1 : ch < 0x800 ? 2 : 3;
-            if (at >= end) { ch = 0; break; }
-            ch = try buf[at];
-            if (ch < 0x20 || ch == 0x7f) { ch = 0; break; }
-            if (ch >= 0x80) { ch = try core_narrow(buf, at, end); if (ch == 0) { break; } }
-            if (x >= col) { break; }
+        if (n == 1) {
+            // ASCII, as most of it is, up to the end of the line
+            while (true) {
+                int was = try glyphs[line].g[x].mode;
+                if ((was & (ATTR_WIDE | ATTR_WDUMMY)) != 0) { try core_unwide(line, x, was); }
+                g.u = u;
+                try glyphs[line].g[x] = g;
+                x++; at++;
+                if (x >= col) { x = col - 1; full = true; break; }
+                if (at >= end) { break; }
+                u = try buf[at];
+                if (u < 0x20 || u >= 0x7f) { break; }
+            }
+            continue;
         }
-        term.lastc = g.u;
-        core_pos = at;
-        if (x < col) { term.c.x = x; term.c.state &= ~CURSOR_WRAPNEXT; }
-        else { term.c.x = col - 1; term.c.state |= CURSOR_WRAPNEXT; }
-        if (budget_left() < reserve) { return at; }
+        int old = try glyphs[line].g[x].mode;
+        if ((old & (ATTR_WIDE | ATTR_WDUMMY)) != 0) { try core_unwide(line, x, old); }
+        g.u = u;
+        try glyphs[line].g[x] = g;
+        if (width == 2) {
+            try glyphs[line].g[x].mode = g.mode | ATTR_WIDE;
+            if (try glyphs[line].g[x + 1].mode == ATTR_WIDE && x + 2 < col) {
+                try glyphs[line].g[x + 2].u = ' ';
+                try glyphs[line].g[x + 2].mode &= ~ATTR_WDUMMY;
+            }
+            try glyphs[line].g[x + 1].u = 0;
+            try glyphs[line].g[x + 1].mode = ATTR_WDUMMY;
+        }
+        at += n;
+        if (x + width < col) { x += width; } else { full = true; }
     }
+    if (at == from) { return from; }
+    try term.dirty[term.c.y] = true;
+    term.lastc = g.u;
+    core_pos = at;
+    term.c.x = x;
+    if (full) { term.c.state |= CURSOR_WRAPNEXT; } else { term.c.state &= ~CURSOR_WRAPNEXT; }
     return at;
-}
-
-// The character of two or three bytes at buf[at], if it is an ordinary one, one
-// column wide; 0 if tputc() is to look at it.
-int core_narrow(const byte[] buf, int at, int end) {
-    if ((term.mode & MODE_UTF8) == 0 || at + 3 > end || core_widthver % 100 != CORE_WIDTHS) { return 0; }
-    int a = try buf[at];
-    int b = try buf[at + 1];
-    if ((b & 0xC0) != 0x80) { return 0; }
-    int u = 0;
-    if ((a & 0xE0) == 0xC0) { u = (a & 0x1F) << 6 | (b & 0x3F); }
-    else if ((a & 0xF0) == 0xE0) {
-        int c = try buf[at + 2];
-        if ((c & 0xC0) != 0x80) { return 0; }
-        u = (a & 0x0F) << 12 | (b & 0x3F) << 6 | (c & 0x3F);
-        if (u < 0x800 || (u >= 0xD800 && u <= 0xDFFF)) { return 0; }
-    }
-    return u >= 0xA0 && try core_width[u] == 1 ? u : 0;
 }
 
 // The cell at x is written over and was half of a wide character: the other
