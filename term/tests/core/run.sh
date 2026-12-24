@@ -20,10 +20,18 @@ if old gen "$here/gen.c"; then cc -O2 -w -o gen.new "$here/gen.c"; mv gen.new ge
 for v in 1 2; do
 	old ref$v "$here/ref.c" "$st"/*.c "$st"/*.h "$st"/macos/emoji.c "$st"/render || continue
 	f=; [ $v = 2 ] && f=-DST_NATIVE_MACOS
-	# getsel() looks at the cell before a line when a wrapped row is all blanks:
-	# what is there depends on the heap, so here it is said to be no wrapped one.
-	sed 's/(!(last->mode & ATTR_WRAP) ||/(last < TLINE(y) || !(last->mode \& ATTR_WRAP) ||/' "$st/st.c" >st.c
-	grep -q 'last < TLINE(y)' st.c || { echo "core tests: st.c has another getsel()"; exit 1; }
+	# Five slips of the C, put right here since the C! does not have them:
+	# getsel() looks at the cell before a line when a wrapped row is all blanks,
+	# draw() at the one before column 0, cursor moves are not printed, and lines
+	# deleted while scrolled up can move the view above the oldest line, a crash.
+	# And a character whose low byte is 0 is a charset from beyond the table.
+	sed -e 's/(!(last->mode & ATTR_WRAP) ||/(last < TLINE(y) || !(last->mode \& ATTR_WRAP) ||/' \
+	    -e 's/if (term.line\[term.ocy\]\[term.ocx\].mode & ATTR_WDUMMY)/if (term.ocx > 0 \&\& term.line[term.ocy][term.ocx].mode \& ATTR_WDUMMY)/' \
+	    -e 's/if (term.line\[term.c.y\]\[cx\].mode & ATTR_WDUMMY)/if (cx > 0 \&\& term.line[term.c.y][cx].mode \& ATTR_WDUMMY)/' \
+	    -e 's/MIN(term.scr + n, HISTSIZE-1)/MIN(term.scr + n, MIN(term.histn, HISTSIZE-1))/' \
+	    -e 's/(p = strchr(cs, ascii)) == NULL/!ascii || (p = strchr(cs, ascii)) == NULL/' \
+	    -e 's/^\t\t    tfastcsi(buf/\t\t    !IS_SET(MODE_PRINT) \&\& tfastcsi(buf/' "$st/st.c" >st.c
+	[ "$(diff "$st/st.c" st.c | grep -c '^>')" = 6 ] || { echo "core tests: st.c is another here, look at its slips again"; exit 1; }
 	cc -O2 -fwrapv -w -I. -I"$st" $f "$here/ref.c" "$st/macos/emoji.c" -o ref$v.new; mv ref$v.new ref$v
 done
 rm -rf p/changeable; mkdir p/changeable
@@ -72,7 +80,7 @@ lane pty; rm -f "printed $$"
 rm -f "printed $$"; cd ..
 from=${1:-1}; to=${2:-24}; ops=${3:-3000}; lanes=${CBANG_JOBS:-4}
 work1() {
-	lane $1; bad=0; i=$((from + $1))
+	lane $1; rm -f bad; bad=0; i=$((from + $1))
 	while [ "$i" -le "$to" ]; do
 		for v in 1 2; do
 			../gen $i $ops $v >s
@@ -83,6 +91,6 @@ work1() {
 	echo $bad >bad
 }
 n=0; while [ $n -lt $lanes ]; do (work1 $n) & n=$((n + 1)); done; wait
-bad=$(( $(cat l0/bad) + $(cat l1/bad) + $(cat l2/bad) + $(cat l3/bad) ))
+bad=0; n=0; while [ $n -lt $lanes ]; do bad=$((bad + $(cat l$n/bad))); n=$((n + 1)); done
 echo "core: $(( (to - from + 1) * 2 )) scripts of $ops steps, $bad differ"
 [ $bad = 0 ]

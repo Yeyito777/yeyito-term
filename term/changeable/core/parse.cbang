@@ -38,7 +38,7 @@ const int CORE_APC_MAX = 89480538;  // GRAPHICS_APC_MAX of graphics.h
 // Whatever goes back to the program: ESC and some text.
 byte core_reply[128];
 int core_nreply;
-byte core_text[1024];               // an argument by itself
+byte core_text[65536];              // an argument by itself
 
 void core_replybegin(const byte[] s) { core_reply[0] = 27; core_nreply = try sputs(core_reply, 1, s); }
 void core_replytext(const byte[] s) { core_nreply = try sputs(core_reply, core_nreply, s); }

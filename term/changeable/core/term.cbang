@@ -346,7 +346,9 @@ void tscrollup(int orig, int by, bool copyhist) {
         for (int i = orig; i < orig + n; i++) { try graphics_recycle_line(try term.line[i]); }
     }
 
-    if (term.scr > 0 && term.scr < HISTSIZE) { term.scr = try imin(term.scr + n, HISTSIZE - 1); }
+    // Not above the oldest line, though the C goes there (and crashes) when lines
+    // are deleted without going into the history.
+    if (term.scr > 0 && term.scr < HISTSIZE) { term.scr = try imin(term.scr + n, try imin(term.histn, HISTSIZE - 1)); }
 
     try tclearregion(0, orig, term.col - 1, orig + n - 1);
     try tsetdirt(orig + n, bot);

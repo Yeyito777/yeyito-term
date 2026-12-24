@@ -274,7 +274,11 @@ void core_prnbyte(int b) {
 }
 
 void core_print(int u) {
-    if (u < 127 || (term.mode & MODE_UTF8) == 0) { try core_prnbyte(u & 255); return; }
+    if ((term.mode & MODE_UTF8) == 0) { try core_prnbyte(u & 255); return; }
+    try core_prnrune(u);
+}
+
+void core_prnrune(int u) {
     byte one[4];
     int n = try utf8encode(u, one, 0);
     for (int i = 0; i < n; i++) { try core_prnbyte(try one[i]); }
@@ -293,7 +297,7 @@ void tdumpline(int y) {
     int line = try term.line[y];
     int n = try imin(try tlinelen(y), term.col);
     if (n == 1 && try glyphs[line].g[0].u == ' ') { n = 0; }
-    for (int x = 0; x < n; x++) { try core_print(try glyphs[line].g[x].u); }
+    for (int x = 0; x < n; x++) { try core_prnrune(try glyphs[line].g[x].u); }
     try core_prnbyte(10);
 }
 
