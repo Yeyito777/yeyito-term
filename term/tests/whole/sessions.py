@@ -16,12 +16,12 @@ SESSIONS = {
     'nvim': dict(run='nvim -n -i NONE st.c', live=True, steps=[
         'p 0.5', 'k j j j j', 'k ctrl+e ctrl+e ctrl+e', DOWN, DOWN, UP, 'k 5 0 G', 'k z t', 'k V j j', 'k Escape', 'k v e e e', 'k Escape',
         't /term', 'k Return', 'k n', 'k N', 't :vsplit x.c', 'k Return', DOWN, 'k ctrl+w l', 'k G', 'k ctrl+w h', 't :split config.def.h', 'k Return', DOWN,
-        't :only', 'k Return', 'k g g', 't onew line é 日本 👍', 'k Escape', 'k u', 'c 1 300 200', 'c 5 300 200', 'c 5 300 200', 'c 4 300 200', 'd 200 200 420 300', 'k Escape',
+        't :only', 'k Return', 'k g g', 't onew line é 日本 👍', 'k Escape', 'k u colon Escape', 'c 1 300 200', 'c 5 300 200', 'c 5 300 200', 'c 4 300 200', 'd 200 200 420 300', 'k Escape',
         't :set nowrap', 'k Return', 't :help', 'k Return', DOWN, 's 780 560', 's 964 804', 'k ctrl+v j j l l', 'k Escape', 't :qa!', 'k Return']),
     'nvim_mouse': dict(run='nvim -n -i NONE config.def.h', live=True, steps=['p 1'] + [
         'c 1 300 200', 'c 5 300 200', 'c 5 300 200', 'c 4 300 200', 'd 200 200 420 300', 'k Escape', 'c 1 500 400', 'd 420 300 100 100', 'k Escape'] * 4 + ['t :qa!', 'k Return']),
     'less': dict(run='sh -c "git log --stat -40 | less -R; exec less -R st.c"', live=True, steps=[
-        'p 0.5', 'k space', 'k space', 'k b', 'k j', 'k j j j j j', 'k k', 'k d', 'k u', 't /macos', 'k Return', 'k n', 'k n', 'k N', 'k G', 'k g',
+        'p 0.5', 'k space', 'k space', 'k b', 'k j', 'k j j j j j', 'k k', 'k d', 'k u colon Escape', 't /macos', 'k Return', 'k n', 'k n', 'k N', 'k G', 'k g',
         'c 5 200 200', 'c 5 200 200', 'c 4 200 200', 's 700 500', 'k space', 's 964 804', 'k q', 'p 0.3', 'k space', 'k space', 'k b', 'k G', 'k q']),
     'diff': dict(run='sh -c "git log -p -12 | less -R"', live=True, steps=[
         'p 0.5'] + ['k space'] * 12 + ['k b', 'k Right', 'k Left', 'k k', 'k k', 'k k', 't /Shift', 'k Return', 'k n', 'k G', 'k q']),
@@ -42,14 +42,14 @@ SESSIONS = {
     'zoom': dict(run='sh -c "ls -la; exec cat"', live=True, steps=[
         'p 0.5', 'k ctrl+shift+plus', 'k ctrl+shift+plus', 'k ctrl+shift+underscore', 't typed', 'k ctrl+shift+parenright', 'k Return', 'k ctrl+shift+underscore', 'k ctrl+shift+parenright']),
     'htop': dict(run='unshare -rpf --mount-proc sh -c "sleep 100 & sleep 200 & sh -c \'while :; do :; done\' & exec htop -d 5"', steps=[
-        'p 1.5', 'k Down', 'k Down', 'k F5', 'p 0.6', 'k F6', 'k Down', 'k Escape', 'k F2', 'k Down', 'k Down', 'k Escape', 'k F1', 'k Escape', 'k u', 'k Escape', 'c 1 200 300', 'k q']),
+        'p 1.5', 'k Down', 'k Down', 'k F5', 'p 0.6', 'k F6', 'k Down', 'k Escape', 'k F2', 'k Down', 'k Down', 'k Escape', 'k F1', 'k Escape', 'k u colon Escape', 'k Escape', 'c 1 200 300', 'k q']),
     'vttest': dict(run='VTTEST', steps=[
         'p 0.5', 't 1', 'k Return'] + ['k Return'] * 6 + ['t 2', 'k Return'] + ['k Return'] * 15 + ['t 3', 'k Return', 't 8', 'k Return', 'k Return', 'k Return', 't 0', 'k Return',
         't 8', 'k Return'] + ['k Return'] * 14 + ['t 11', 'k Return', 't 6', 'k Return', 't 2', 'k Return', 'k Return', 't 3', 'k Return', 'k Return', 't 0', 'k Return', 't 0', 'k Return',
         't 0', 'k Return']),
     # A browser of its own (VBT_HOME), on the page beside this file.
     'browser': dict(run='BROWSER', steps=[
-        'p 6', 'k j j j', 'k j j j', 'k d', 'k d', 'k u', 'k G', 'k g g', 'k f', 'k Escape', 'k slash', 't village', 'k Return', 'k n', 'k n', 'k N', 'k Escape',
+        'p 6', 'k j j j', 'k j j j', 'k d', 'k d', 'k u colon Escape', 'k G', 'k g g', 'k f', 'k Escape', 'k slash', 't village', 'k Return', 'k n', 'k n', 'k N', 'k Escape',
         'c 5 400 400', 'c 5 400 400', 'c 4 400 400', 'k colon', 't set', 'k Escape', 'k o', 't abc', 'k Escape', 's 700 500', 's 964 804', 'k g g', 'k v', 'k j j', 'k Escape']),
 }
 

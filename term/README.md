@@ -62,8 +62,14 @@ the same; if it isn't, it is a mistake.
   characters in brackets work, and so do `^` and `$` in repeated groups.
 - A cursor or selection outside a screen that became smaller is no longer read
   outside its line; a cancelled search doesn't leave the view past the history.
-- On macOS the keypad's Enter does nothing in application keypad mode in the C
-  (and is ^C with Option or Ctrl held). Here it is Return, as on Linux.
+- With Caps Lock on, F1 to F12 send nothing in the C, shortcuts and Shift+wheel
+  do not work, and on macOS Backspace does nothing. Here Caps Lock does not
+  matter to them.
+- On macOS, F1 to F13 with Ctrl+Shift, Option+Shift or Ctrl+Option, and Tab with
+  Ctrl+Shift or Option+Shift, send nothing. The C sends a character from macOS'
+  private area (U+F704 and on) or byte 0x19.
+- Half of a wide character whose other half was overwritten is empty here. The C
+  doesn't paint it, so old colours can show there.
 - Selecting over a row that is blank but wrapped always copies a line break.
 
 **Limits**
@@ -79,8 +85,10 @@ the same; if it isn't, it is a mistake.
 **Letters**
 
 - The first time a character needs another font it shows a moment later; the
-  answer is remembered. Which font stands in for a few private-use symbols can
-  differ.
+  answer is remembered.
+- In fonts without hinting programs (Adwaita Sans) small raised, lowered and
+  other special forms can differ slightly in shape, because the font's
+  substitution table is not read.
 - In overlays ª, № and some private-use symbols are hinted slightly differently.
 - On macOS stand-in fonts come from a table of what macOS 15.6 answers, so own
   installed fonts and newer systems are not considered. Colour emoji differ by

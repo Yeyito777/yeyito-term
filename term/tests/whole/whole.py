@@ -70,11 +70,11 @@ def step(t, s):
     elif kind == 'd':
         # With pauses: nvim selects nothing when a whole drag comes to it in one piece.
         t.x('mousemove', '--window', t.win, a[0], a[1], 'mousedown', 1)
-        time.sleep(0.04)
+        time.sleep(0.04 * pair.SLOW)
         t.x('mousemove', '--window', t.win, (int(a[0]) + int(a[2])) // 2, a[3])
-        time.sleep(0.04)
+        time.sleep(0.04 * pair.SLOW)
         t.x('mousemove', '--window', t.win, a[2], a[3])
-        time.sleep(0.04)
+        time.sleep(0.04 * pair.SLOW)
         t.x('mouseup', 1)
     elif kind == 's':
         t.size = (int(a[0]), int(a[1]))
@@ -91,6 +91,11 @@ bad = left = 0
 def compare(name, i, s):
     global bad, left
     time.sleep(0.06)
+    for t in terms:
+        g = t.w.get_geometry()
+        if (g.width, g.height) != tuple(t.size):
+            print(f'{name} {i}: the window of {t.which} had become {g.width}x{g.height}, put right')
+            t.place()
     r = pair.same(*terms, few=FEW)
     if not r:
         return True
@@ -101,7 +106,7 @@ def compare(name, i, s):
     for t in terms:
         t.uncover()
     time.sleep(0.3)
-    again = pair.same(*terms, few=FEW, most=1.5)
+    again = pair.same(*terms, few=FEW, most=2.5)
     still = any((pair.off(p, q) > pair.TOL).sum() <= FEW for p in before for q in pair.last[1])
     if not again and still:
         left += 1
@@ -127,12 +132,33 @@ def compare(name, i, s):
     return False
 
 
+def known(t):
+    """The first time ever a style needs another font, this one asks for its fonts beside the drawing: waits until it knows them all."""
+    t.ask(''.join(f'\x1b[{s}m\u65e5\U0001f44d\x1b[m' for s in ('0', '1', '3', '1;3')).encode())
+    last, since, end = None, time.time(), time.time() + 20
+    while time.time() - since < 1 * pair.SLOW and time.time() < end:
+        p = t.shot()
+        if last is None or (p != last).any():
+            last, since = p, time.time()
+        time.sleep(0.05)
+    t.ask(b'\x1bc')
+
+
 def play(name, steps, size):
     """steps: (what it is, bytes)"""
     global terms, bad
     terms = [opened(w, ['play'], size) for w in 'cn']
     try:
         ok = 0
+        cells = b'\x1b[%d;%dR' % ((size[1] - 2 * pair.BORDER) // pair.CH, (size[0] - 2 * pair.BORDER) // pair.CW)
+        for t in terms:         # it has to have heard of its window's size
+            end = time.time() + 10 * pair.SLOW
+            while (got := t.ask(b'\x1b[999;999H\x1b[6n\x1b[H')) != cells:
+                if time.time() > end:
+                    raise SystemExit(f'{name}: the window of {t.which} has its size, but its screen is {got!r}, not {cells!r}')
+                time.sleep(0.1)
+        if name.startswith(('letters', 'emoji', 'random', 'boxes', 'colours')):
+            both(known)         # (both: fonts that were needed before are looked at first)
         for i, (s, d) in enumerate(steps):
             a, b = both(lambda t: t.ask(d))
             if a != b:

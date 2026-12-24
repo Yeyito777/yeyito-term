@@ -10,7 +10,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 TOL = 2         # levels of a colour: the C draws through software GL there, which rounds
 CW, CH, BORDER = 8, 20, 2       # a cell and the border, at the usual size
 CBANG = os.environ.get('CBANG', os.path.expanduser('~/Workspace/active-development/cbang/cbang'))
-SLOW = float(os.environ.get('SLOW', 1))         # wait this many times longer: for a busy machine
+SLOW = float(os.environ.get('SLOW', 0)) or max(1.0, os.getloadavg()[0] / os.cpu_count() / 2)     # wait this many times longer: on a busy machine
 
 
 def desktop(name):
@@ -163,23 +163,25 @@ def off(a, b):
 last = [[], []]          # the last pictures same() saw of each
 
 
-def same(c, n, few=0, most=3.0):
+def same(c, n, few=0, most=4.0):
     """Waits until both show the same: the two may blink in turns, so any of the
     last pictures of the one may be like any of the other's. The nearest
     pictures and how they differ, None if they don't."""
     end = time.time() + most * SLOW
     seen = last[:] = [], []
+    news = time.time()          # when one of them last showed something it had not before
     while True:
         for t, l in zip((c, n), seen):
             p = t.shot()
             if not any((p == q).all() for q in l):
                 l.append(p)
                 del l[:-3]
+                news = time.time()
         for a in seen[0]:
             for b in seen[1]:
                 if (off(a, b) > TOL).sum() <= few:
                     return None
-        if time.time() > end:
+        if time.time() > min(end, news + 1.5 + 0.7 * SLOW):
             ends = [(int((off(a, b) > TOL).sum()), i, j) for i, a in enumerate(seen[0]) for j, b in enumerate(seen[1])]
             _, i, j = min(ends)
             a, b = seen[0][i], seen[1][j]

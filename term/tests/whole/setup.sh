@@ -1,6 +1,6 @@
 #!/bin/sh
 # What the tests need, made once and again only when something changed:
-#   setup.sh DIR    DIR/st (the C), DIR/stref (the C, three bugs of its picture
+#   setup.sh DIR    DIR/st (the C), DIR/stref (the C, four bugs of its picture
 #                   corrected), DIR/term (this one, compiled), DIR/demo and
 #                   DIR/homec, DIR/homen (homes with the owner's shell, without his secrets)
 set -eu
@@ -19,10 +19,12 @@ the_c() {
     # 2. The store of glyphs was emptied in the middle of a picture when it was full.
     # 3. With the colours reversed (ESC[?5h), painting the whole window left out
     # backgrounds of the usual background colour, though the window was then of the other.
+    # 4. Such a half left alone was not painted at all: what was there before stayed.
     sed -i 's/} else if (gpucoloreq(runbg, bg)) {/} else if (runx + runw == cellx \&\& gpucoloreq(runbg, bg)) {/
             s/gpu\.atlas\([wh]\) = 1024;/gpu.atlas\1 = 4096;/
-            s/gpucolor(defaultbg, dbg);/gpucolor(IS_SET(MODE_REVERSE) ? defaultfg : defaultbg, dbg);/' "$d/csrc/render/gpu.c"
-    [ "$(grep -c 'runx + runw == cellx\|= 4096;\|defaultfg : defaultbg, dbg' "$d/csrc/render/gpu.c")" = 4 ] || { echo 'setup.sh: gpu.c is another one now'; exit 1; }
+            s/gpucolor(defaultbg, dbg);/gpucolor(IS_SET(MODE_REVERSE) ? defaultfg : defaultbg, dbg);/
+            /^gpudrawline(/,/^}/s/^\t\tif (g\.mode == ATTR_WDUMMY)$/\t\tif (g.mode == ATTR_WDUMMY \&\& (x == 0 || !(line[x-1].mode \& ATTR_WIDE)))\n\t\t\tgpubatchrect(\&gpu.bg, gpucellx(x), basey, gpucellx(x + 1) - gpucellx(x), rowh, dbg);\n&/' "$d/csrc/render/gpu.c"
+    [ "$(grep -c 'runx + runw == cellx\|= 4096;\|defaultfg : defaultbg, dbg\|line\[x-1\]\.mode & ATTR_WIDE)))' "$d/csrc/render/gpu.c")" = 5 ] || { echo 'setup.sh: gpu.c is another one now'; exit 1; }
     make -C "$d/csrc" -j3 st >> "$d/make.log" 2>&1 || { tail -20 "$d/make.log"; exit 1; }
     cp "$d/csrc/st" "$d/stref"; echo "$made" > "$d/st.commit"
 }

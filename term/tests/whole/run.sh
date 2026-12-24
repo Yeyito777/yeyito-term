@@ -11,7 +11,7 @@
 #   fast.py, windows.py, narrow.py, starts.py    see their first lines
 #   speed.py DIR                       how fast both are, for a quiet machine
 # CONTROL=1 whole.py ... compares the C with itself: what differs then is the
-# programs' own doing. SLOW=3 waits longer, for a very busy machine. CBANG names
+# programs' own doing. SLOW=3 waits longer (it already does on a busy machine). CBANG names
 # another cbang. To record: vttest as DIR/vttest, and for the browser a
 # vimbrowser-tuid with VBT_HOME=DIR/browser.
 set -u
@@ -21,7 +21,7 @@ nice sh "$here/setup.sh" "$d" || exit 1
 bad=0
 try() {                         # try SECONDS NAME COMMAND...: beside the others, a few seconds later than the last
     sleep "$1"; n=$2; x=$3; shift 3
-    nice timeout 200 python3 -B "$here/$x" "$d" "$@" > "$d/out/$n.log" 2>&1 || { echo "== $n"; cat "$d/out/$n.log"; return 1; }
+    nice timeout 280 python3 -B "$here/$x" "$d" "$@" > "$d/out/$n.log" 2>&1 || { echo "== $n"; cat "$d/out/$n.log"; return 1; }
     grep -h 'the same' "$d/out/$n.log" | grep -v '^the whole'
 }
 group() { for p in $jobs; do wait "$p" || bad=1; done; jobs=; }
@@ -32,7 +32,7 @@ try 8 pagers whole.py live less diff fzf & jobs="$jobs $!"
 try 12 nav whole.py live vim_nav nvim_mouse & jobs="$jobs $!"
 group
 try 0 tables whole.py play boxes colours answers pictures & jobs="$jobs $!"
-try 4 letters whole.py play letters-20 letters-250 letters-3041 emoji-1f300 emoji-1f680 & jobs="$jobs $!"
+try 4 letters whole.py play letters-20 letters-250 letters-2010 letters-2460 letters-3041 emoji-1f300 emoji-1f680 emoji-joined-ones & jobs="$jobs $!"
 try 8 recorded whole.py play exocortex browser htop vttest & jobs="$jobs $!"
 try 12 random whole.py play random1 & jobs="$jobs $!"
 group
