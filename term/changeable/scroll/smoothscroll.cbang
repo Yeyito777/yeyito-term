@@ -52,10 +52,10 @@ int ss_high;                    // slots from here on have never been used
 // In a flood of output hardly any line that leaves is ever shown again, so it
 // is not copied. The screen gives its slot away for a free one, where the new
 // line is written; and a line that goes into the history is only noted, as
-// SS_NOTED - slot, until a frame shows it or the history is about to change it.
+// SS_NOTED - its place there, until a frame shows it or the history is about to change it.
 const int SS_NOTED = -2;
 int ss_noted;                   // how many are
-const int SS_BLANK = 39168;     // SLOT_COPY + NCOPY - 1: a line of the background alone
+const int SS_BLANK = 7488;     // SLOT_COPY + NCOPY - 1: a line of the background alone
 
 // The region that glides by itself: rows top..bot.
 struct SsRegion {
@@ -164,15 +164,13 @@ int ss_copyline(int y, int cols) {
     return slot;
 }
 
-// The line of row y, which is about to leave and be cleared; history: it goes
-// there. Images hang on slots, so with any of them about it is copied.
-int ss_take(int y, int cols, bool history) {
+// The line of row y, which is about to leave and be cleared; place: where in the
+// ring of the history it goes, -1 if it does not. Images hang on slots, so with any of them about it is copied.
+int ss_take(int y, int cols, int place) {
     if (try graphics_placement_count() != 0) { return try ss_copyline(y, cols); }
-    if (history) { ss_noted++; return SS_NOTED - try tviewline(y); }
+    if (place >= 0) { ss_noted++; return SS_NOTED - place; }
     int slot = try ss_newslot();
-    int line = try tswapline(y, slot);
-    if (ss.top == line) { ss.top = slot; }
-    return line;
+    return try tswapline(y, slot);
 }
 
 // Copy the lines that were only noted: they are about to be shown, or changed.
@@ -183,7 +181,7 @@ void smoothscroll_keep() {
             int line = try ss_list[l].line[i];
             if (line >= 0) { continue; }
             int slot = try ss_newslot();
-            try copy(glyphs[slot].g, 0, glyphs[SS_NOTED - line].g, 0, ss_reg.cols);
+            try thistcells(SS_NOTED - line, glyphs[slot].g, ss_reg.cols);
             try ss_list[l].line[i] = slot;
             ss_noted--;
         }
@@ -191,15 +189,14 @@ void smoothscroll_keep() {
 }
 
 // The history is about to use its line i again. If that is noted, the glide
-// keeps the slot, and the history gets another.
+// copies it.
 void ss_histkeep(int i) {
-    int line = try term.hist[i];
-    if (line == NOLINE) { return; }
     for (int l = SS_REG_ABOVE; l <= SS_REG_BELOW; l++) {
         for (int k = 0; k < try ss_list[l].n; k++) {
-            if (try ss_list[l].line[k] != SS_NOTED - line) { continue; }
-            if (try graphics_placement_count() != 0) { try smoothscroll_keep(); return; }
-            try ss_list[l].line[k] = try thistswap(i, try ss_newslot());
+            if (try ss_list[l].line[k] != SS_NOTED - i) { continue; }
+            int slot = try ss_newslot();
+            try thistcells(i, glyphs[slot].g, ss_reg.cols);
+            try ss_list[l].line[k] = slot;
             ss_noted--;
             return;
         }
@@ -327,14 +324,14 @@ void ss_remember(bool alt, int rows, int cols, int scr) {
     ss.rows = rows;
     ss.cols = cols;
     ss.scr = scr;
-    ss.top = try tviewline(0);
+    ss.top = try tviewnumber(0);
 }
 
 // On which row is the line now that was on row 0 at the last frame? NOROW if on none.
 int ss_findtop(int delta, int rows) {
     if (ss.top == NOLINE) { return NOROW; }
-    if (try tviewline(delta) == ss.top) { return delta; }
-    for (int y = -rows; y <= rows; y++) { if (try tviewline(y) == ss.top) { return y; } }
+    if (try tviewnumber(delta) == ss.top) { return delta; }
+    for (int y = -rows; y <= rows; y++) { if (try tviewnumber(y) == ss.top) { return y; } }
     return NOROW;
 }
 
@@ -399,7 +396,8 @@ void smoothscroll_release() {
 // as the new one.
 void smoothscroll_region(int top, int bot, int orig, int n, bool history) {
     if (!ss.enabled || n == 0) { return; }
-    if (history && ss_noted > 0) { try ss_histkeep((term.histi + (n > 0 ? 1 : HISTSIZE - 1)) % HISTSIZE); }
+    int place = history ? (term.histi + (n > 0 ? 1 : HISTSIZE - 1)) % HISTSIZE : -1;
+    if (history && ss_noted > 0) { try ss_histkeep(place); }
     if (ss_app.on) { try ss_appcapture(top, bot, orig, n); return; }
     bool alt = try ss_isalt();
     if (!ss.decsclm && ss.regions < (alt ? 2 : 1)) { return; }
@@ -440,11 +438,11 @@ void smoothscroll_region(int top, int bot, int orig, int n, bool history) {
     // draw, so their copies go.
     if (n > 0) {
         try ss_makeroom(SS_REG_ABOVE, height, 0, distance);
-        for (int i = 0; i < distance; i++) { try ss_list[SS_REG_ABOVE].line[i] = try ss_take(top + n - 1 - i, cols, history); }
+        for (int i = 0; i < distance; i++) { try ss_list[SS_REG_ABOVE].line[i] = try ss_take(top + n - 1 - i, cols, place); }
         try ss_makeroom(SS_REG_BELOW, height, distance, 0);
     } else {
         try ss_makeroom(SS_REG_BELOW, height, 0, distance);
-        for (int i = 0; i < distance; i++) { try ss_list[SS_REG_BELOW].line[i] = try ss_take(bot - distance + 1 + i, cols, history); }
+        for (int i = 0; i < distance; i++) { try ss_list[SS_REG_BELOW].line[i] = try ss_take(bot - distance + 1 + i, cols, place); }
         try ss_makeroom(SS_REG_ABOVE, height, distance, 0);
     }
     // Until a frame shows them, scrolls add up and the clock stands.
@@ -502,8 +500,8 @@ void ss_appcapture(int top, int bot, int orig, int n) {
     // Over the top only the rows that left do: the rest of the image is still on
     // the grid, where the application places it.
     for (int i = 0; i < distance; i++) {
-        if (n > 0) { try graphics_detach_line(tviewline(top + n - 1 - i), ss_list[SS_APP_ABOVE].line[i], i + 1); }
-        else { try graphics_detach_line(tviewline(bot - distance + 1 + i), ss_list[SS_APP_BELOW].line[i], 0); }
+        if (n > 0) { try graphics_detach_line(tviewnumber(top + n - 1 - i), ss_list[SS_APP_ABOVE].line[i], i + 1); }
+        else { try graphics_detach_line(tviewnumber(bot - distance + 1 + i), ss_list[SS_APP_BELOW].line[i], 0); }
     }
 }
 

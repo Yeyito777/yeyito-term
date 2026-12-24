@@ -21,7 +21,7 @@ byte ps_altcmd[4096]; int ps_altcmdn;
 byte ps_savecmd[4096]; int ps_savecmdn;
 bool ps_ephemeral;
 
-bool ps_touched[PS_BLOCKS];         // blocks changed since they were written, says thistset(); a block never touched has no file
+bool ps_touched[PS_BLOCKS];         // blocks changed since they were written, says core_histset(); a block never touched has no file
 byte ps_buf[16777216]; int ps_bufn;
 bool ps_saving;                     // blocks first, then NAME.save
 
@@ -148,7 +148,7 @@ bool ps_valid(int i) {              // whether the history has a line at i
 void ps_writeblock(int block) {
     ps_bufn = 0;
     for (int i = block * PS_BLOCK; i < (block + 1) * PS_BLOCK; i++) {
-        try ps_putline(try ps_valid(i) ? try term.hist[i] : NOLINE, term.col);
+        try ps_putline(try ps_valid(i) ? try thistline(i) : NOLINE, term.col);
     }
     try ps_file(ps_name, ps_namen, block);
     file_write(ps_path, ps_buf, ps_bufn) catch { }
@@ -262,7 +262,8 @@ bool persist_load() {
             if (!try ps_valid(i)) { if (good) { try ps_skipline(); } continue; }
             int line = try tnewslot(term.maxcol);
             if (good) { ps_getline(line) catch { good = false; } }
-            try thistset(i, line);
+            try thistput(i, line);
+            try tfreeslot(line);
         }
     }
     return true;
@@ -349,7 +350,7 @@ bool ps_loadc() {
                     at += 16;
                 }
             }
-            if (history) { try thistset(ps_next, line); }
+            if (history) { try thistput(ps_next, line); try tfreeslot(line); }
             ps_next++;
         }
     }

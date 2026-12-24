@@ -1011,7 +1011,7 @@ bool core_setcolor(int j, int i) {
 bool core_busy;
 
 void core_graphics() {
-    int line = try term.line[term.c.y];
+    int line = try core_number[try term.line[term.c.y]];
     int alt = try tisaltscreen();
     bool available = try xgraphicsavailable();
     bool more = core_busy;

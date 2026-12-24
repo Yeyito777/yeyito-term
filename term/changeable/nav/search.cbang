@@ -66,7 +66,7 @@ void search_noh() {
 
 int search_line(int number) {
     if (number >= term.histn) { return try term.line[number - term.histn]; }
-    return try term.hist[(term.histi - term.histn + 1 + number + HISTSIZE) & (HISTSIZE - 1)];
+    return try thistline(try thistplace(number));
 }
 
 // The first match on a line that begins at column `least` or later; -1 for none.

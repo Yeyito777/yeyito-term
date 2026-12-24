@@ -71,9 +71,43 @@ void t_tail(int line) {
     }
 }
 
+// The store of the history: what is said to be taken is, no two lines share
+// room, and the slots shown are what is in it.
+int t_taken[HB_MAX];
+void t_store() {
+    fill(t_taken, 0);
+    int all = 0;
+    for (int i = 0; i < HISTSIZE; i++) {
+        HistLine h = try core_hist[i];
+        int size = try core_histsize(h);
+        if (size == 0) { continue; }
+        if (try term.hist[i] == NOLINE) { print("step", t_step, "failed: a line without a number", i); quit(); }
+        if ((h.at & (HB_INTS - 1)) + size > HB_INTS) { print("step", t_step, "failed: line over the end of a block", i); quit(); }
+        try t_taken[h.at >> HB_SHIFT] += size;
+        all += size;
+    }
+    for (int b = 0; b < HB_MAX; b++) {
+        if (try t_taken[b] != try core_hblive[b]) { print("step", t_step, "failed: block", b, "has", try t_taken[b], "not", try core_hblive[b]); quit(); }
+        if (try t_taken[b] != 0 && b >= core_hbtop && b != 0) { print("step", t_step, "failed: block past the top", b); quit(); }
+    }
+    if (all != core_hball) { print("step", t_step, "failed: all lines take", all, "not", core_hball); quit(); }
+    for (int k = 0; k < NVIEW; k++) {
+        int i = try core_viewhas[k] - 1;
+        if (i < 0) { continue; }
+        if (try core_viewof[i] != k + 1) { print("step", t_step, "failed: view", k); quit(); }
+        try thistcells(i, t_cells, term.maxcol);
+        for (int x = 0; x < term.maxcol; x++) {
+            Glyph a = try t_cells[x]; Glyph b = try glyphs[SLOT_VIEW + k].g[x];
+            if (a.u != b.u || a.mode != b.mode || a.fg != b.fg || a.bg != b.bg) { print("step", t_step, "failed: view", k, "is old at", x); quit(); break; }
+        }
+    }
+}
+Glyph t_cells[MAXCOL];
+
 void t_state(bool full) {
+    if (full || t_step % 50 == 0) { try t_store(); }
+    try tview();
     for (int y = 0; y < term.row; y++) { try t_tail(try term.line[y]); try t_tail(try term.alt[y]); }
-    for (int i = 0; i < 8; i++) { try t_tail(try term.hist[(t_step * 8 + i) % HISTSIZE]); }
     t_hash = -2128831035;
     for (int i = 0; i < core_ntap; i++) { if (t_verbose) { print("  send", (int)try core_tap[i]); } t_sent = try t_mixed(t_sent, try core_tap[i]); }
     for (int i = 0; i < core_ntapprn; i++) { if (t_verbose) { print("  print", (int)try core_tapprn[i]); } t_printed = try t_mixed(t_printed, try core_tapprn[i]); }
@@ -97,7 +131,7 @@ void t_state(bool full) {
     for (int i = 0; i < term.row; i++) { try t_row("line", i, try term.line[i], term.maxcol); }
     for (int i = 0; i < term.row; i++) { try t_row("alt", i, try term.alt[i], term.maxcol); }
     int shown = full ? term.histn : try imin(term.histn, 2);
-    for (int i = 0; i < shown; i++) { try t_row("hist", i, try term.hist[(term.histi - i + HISTSIZE) % HISTSIZE], term.maxcol); }
+    for (int i = 0; i < shown; i++) { try t_row("hist", i, try thistline((term.histi - i + HISTSIZE) % HISTSIZE), term.maxcol); }
     try t_int("calls", t_calls); try t_int("sent", t_sent); try t_int("printed", t_printed);
     for (int i = 0; i < T_NPLACE; i++) {
         TPlace p = try t_place[i];
@@ -111,9 +145,10 @@ void t_state(bool full) {
     }
     // No line may be lost, or be in two places.
     if (full) {
-        int held = core_nfree + 2 * term.row;
+        if (core_nfree + 2 * term.row != SLOT_VIEW) { print("slots lost at step", t_step, SLOT_VIEW - core_nfree - 2 * term.row); }
+        int held = core_nfreenum + 2 * term.row;
         for (int i = 0; i < HISTSIZE; i++) { if (try term.hist[i] != NOLINE) { held++; } }
-        if (held != SLOT_COPY) { print("lines lost at step", t_step, SLOT_COPY - held); }
+        if (held != NLINE) { print("lines lost at step", t_step, NLINE - held); }
     }
 }
 
@@ -208,7 +243,7 @@ void init() {
 void tick() {
     if (arg_count() > 1) { try t_worsttick(); return; }
     if (arg_count() > 0) { try t_ptytick(); return; }
-    while (t_at < t_size && budget_left() > 12000000) {
+    while (t_at < t_size && budget_left() > 50000000) {
         t_do() catch (e) { print("step", t_step, "failed:", e); quit(); t_at = t_size; fail e; }
     }
     if (t_at >= t_size && t_want < 0) { try file_write("out", t_out, t_step * 4); quit(); }

@@ -39,7 +39,7 @@ lane() {        # number
 both() {        # script, platform
 	../ref$2 "$1" ref.out "$(widths $2)"
 	cp "$1" p/data/script; rm -f p/data/step p/data/out
-	"$cbang" p --headless --fps 0 >run.log 2>&1 || true
+	CBANG_BUDGET=100000000 "$cbang" p --headless --fps 0 >run.log 2>&1 || true
 	grep -E "failed|lost|differs" run.log && return 1
 	cmp -s ref.out p/data/out
 }
@@ -48,7 +48,7 @@ first() {       # script, platform: print what differs after the first bad step
 	k=$(( (n - 1) / 4 )); echo "step $k differs"
 	../ref$2 "$1" - "$(widths $2)" $k | tr -d ':' | sed 's/  */ /g' >a.txt
 	echo $k >p/data/step
-	"$cbang" p --headless --fps 0 2>&1 | grep -v '^cbang' | tr -d ':' | sed 's/  */ /g' >b.txt
+	CBANG_BUDGET=100000000 "$cbang" p --headless --fps 0 2>&1 | grep -v '^cbang' | tr -d ':' | sed 's/  */ /g' >b.txt
 	diff a.txt b.txt | cut -c1-1500 | head -${LINES_SHOWN:-40}
 }
 case "${1:-}" in

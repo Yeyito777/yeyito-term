@@ -18,7 +18,8 @@ void t_ptystart() {
 
 void t_ptytick() {
     try ttyread();
-    if (!try ttyended() && time_ms() - t_began < 30000) { return; }
+    // How it ended can be known a moment after that it did, as in app.cbang.
+    if ((!try ttyended() || try ttystatus() < 0) && time_ms() - t_began < 30000) { return; }
     for (int y = 0; y < term.row; y++) {
         int at = 0;
         fill(t_shown, 0);

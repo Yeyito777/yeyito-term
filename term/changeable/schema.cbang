@@ -3,7 +3,8 @@
 //
 // A C `Line` (pointer to a row of Glyphs) is an int here: a slot in `glyphs`.
 // Scrolling and swapping screens moves slot numbers about, never cells, as
-// the C moved pointers. NOLINE is the null Line.
+// the C moved pointers. NOLINE is the null Line. The history's lines are kept
+// packed (core/history.cbang); thistline() gives a slot with one.
 
 //
 // Rows are 8 KB apart, so one of up to 256 columns takes a single page of
@@ -12,9 +13,11 @@
 const int MAXCOL = 512;             // a wider window has blank columns at the right
 const int MAXROW = 320;
 const int HISTSIZE = 32768;
-const int SLOT_COPY = 33408;        // HISTSIZE + 2 * MAXROW: slots from here on are smooth scrolling's
+const int NVIEW = 1024;
+const int SLOT_VIEW = 704;          // 2 * MAXROW and some: slots from here on show lines of the history (thistline)
+const int SLOT_COPY = 1728;         // SLOT_VIEW + NVIEW: from here on they are smooth scrolling's
 const int NCOPY = 5761;             // 9 pairs of lists of at most MAXROW lines, and one blank line
-const int NSLOT = 39169;
+const int NSLOT = 7489;
 const int NOLINE = -1;
 const int NOROW = -2147483648;      // INT_MIN: "not in view"
 
@@ -61,7 +64,7 @@ struct Term {
     int row; int col; int maxcol;
     int line[MAXROW];               // screen: slots
     int alt[MAXROW];                // the other screen: slots
-    int hist[HISTSIZE];             // history ring: slots, NOLINE where none yet
+    int hist[HISTSIZE];             // history ring: the lines' numbers, NOLINE where none yet
     int histi; int scr; int histn;
     bool dirty[MAXROW];
     TCursor c;

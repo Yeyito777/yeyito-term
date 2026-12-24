@@ -3,25 +3,34 @@
 // in resize.cbang, the selection in select.cbang, the pty in tty.cbang.
 
 // Lines ---------------------------------------------------------------------
-// The C's malloc()ed rows are slots 0 to SLOT_COPY - 1 of `glyphs`: the two
-// screens and the history hold them, the rest are on this list.
-int core_free[SLOT_COPY];
+// The two screens' lines are slots 0 to SLOT_VIEW - 1 of `glyphs`; those not in
+// use are on this list.
+int core_free[SLOT_VIEW];
 int core_nfree;
-bool core_ready;                    // the list was made
 
-// Where in term.hist a slot was put last. It is there still if
-// term.hist[core_histpos[slot]] says so (tlineviewrow).
-int core_histpos[NSLOT];
+// A line of the screens or the history also has a number, which stands for the
+// C's pointer to it: it stays the same while the line moves, also out of the
+// screen. Images hang on it, and smooth scrolling finds lines again by it.
+// Numbers begin after the slots, so that no slot is mistaken for one.
+const int NLINE = 33408;            // HISTSIZE + 2 * MAXROW
+int core_number[NSLOT];             // of the line in a slot
+int core_freenum[NLINE];
+int core_nfreenum;
+// Where in term.hist a number was put last. It is there still if term.hist says so.
+int core_histpos[NLINE];
+
+int core_newnumber() { core_nfreenum--; return try core_freenum[core_nfreenum]; }
+void core_freenumber(int number) { try core_freenum[core_nfreenum] = number; core_nfreenum++; }
 
 void core_linesmake() {
     core_nfree = 0;
-    for (int i = SLOT_COPY - 1; i >= 0; i--) { try core_free[core_nfree] = i; core_nfree++; }
-    core_ready = true;
+    for (int i = SLOT_VIEW - 1; i >= 0; i--) { try core_free[core_nfree] = i; core_nfree++; }
+    core_nfreenum = 0;
+    for (int i = NLINE - 1; i >= 0; i--) { try core_freenumber(NSLOT + i); }
     try smoothscroll_slots();
 }
 
-// Most lines are short, and a line that scrolls in was one of the oldest of the
-// history, far from any cache. So for each line it is known from where to where
+// Most lines are short. So for each slot it is known from where to where
 // it is blank already, in one colour: cells `end` to `lim` (not included; none
 // if lim <= end). Whoever writes a cell says so with core_wrote or core_forget.
 struct CoreTail { int end; int lim; int fg; int bg; }
@@ -79,51 +88,30 @@ Glyph blankglyph() {
     return g;
 }
 
-// A new line of `col` blank cells (the C's newlineblank). If ever none is free,
-// the oldest line of the history goes.
+// A new line of `col` blank cells (the C's newlineblank).
 int tnewslot(int col) {
-    if (core_nfree <= 0 && term.histn > 0) {
-        int oldest = try (term.histi - term.histn + 1 + HISTSIZE) % HISTSIZE;
-        int old = try term.hist[oldest];
-        try term.hist[oldest] = NOLINE;
-        term.histn--;
-        term.scr = try imin(term.scr, term.histn);
-        if (old != NOLINE) { try graphics_recycle_line(old); try tfreeslot(old); }
-    }
     core_nfree--;
     int line = try core_free[core_nfree];
+    try core_number[line] = try core_newnumber();
     try core_blank(line, 0, col, defaultfg, defaultbg);
     return line;
 }
 
 void tfreeslot(int line) {
     if (line == NOLINE) { return; }
+    try core_freenumber(core_number[line]);
     try core_free[core_nfree] = line;
     core_nfree++;
 }
 
-// Put a line in the history ring. Whoever writes term.hist has to use this.
-void thistset(int i, int line) {
-    try term.hist[i] = line;
-    if (line != NOLINE) { try core_histpos[line] = i; }
-    try ps_touched[i >> 10] = true;         // for the next save
-}
-
 // Smooth scrolling keeps a line that is about to be cleared, and gives a slot
 // for it: only what lies beyond the right edge is moved there. Returns the line.
-int core_swapcells(int line, int slot) {
+int tswapline(int y, int slot) {
+    int line = try term.line[y];
     try core_forget(slot);
     for (int x = term.col; x < term.maxcol; x++) { try glyphs[slot].g[x] = try glyphs[line].g[x]; }
-    return line;
-}
-int tswapline(int y, int slot) {
-    int line = try core_swapcells(try term.line[y], slot);
+    try core_number[slot] = try core_number[line];
     try term.line[y] = slot;
-    return line;
-}
-int thistswap(int i, int slot) {
-    int line = try core_swapcells(try term.hist[i], slot);
-    try thistset(i, slot);
     return line;
 }
 
@@ -137,7 +125,7 @@ int thistlen() { return term.histn; }
 // scrolled (a selection can begin there); NOLINE past either end of the buffer.
 int tlineof(int y) {
     if (y < term.scr - term.histn || y >= term.scr + term.row) { return NOLINE; }
-    if (y < term.scr) { return try term.hist[(y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE]; }
+    if (y < term.scr) { return try thistline((y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE); }
     return try term.line[y - term.scr];
 }
 
@@ -146,17 +134,26 @@ int tlineof(int y) {
 int tviewline(int y) {
     if ((term.mode & MODE_ALTSCREEN) != 0) { return y >= 0 && y < term.row ? try term.line[y] : NOLINE; }
     if (y < term.scr - term.histn || y >= term.scr + term.row) { return NOLINE; }
-    if (y < term.scr) { return try term.hist[(y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE]; }
+    if (y < term.scr) { return try thistline((y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE); }
     return try term.line[y - term.scr];
 }
 
 int tlineviewline(int row) { return try tlineof(row); }
 
+// The number of the line tviewline(y) gives a slot of.
+int tviewnumber(int y) {
+    bool alt = (term.mode & MODE_ALTSCREEN) != 0;
+    int scr = alt ? 0 : term.scr;
+    if (y < (alt ? 0 : scr - term.histn) || y >= scr + term.row) { return NOLINE; }
+    if (y < scr) { return try term.hist[(y + term.histi - scr + HISTSIZE + 1) % HISTSIZE]; }
+    return try core_number[try term.line[y - scr]];
+}
+
 // Which row shows a line. Images hang on lines and ask this for every one of
 // them, every frame. The C builds a hash of all lines once a frame; here a
 // line knows its place in the history, and the screen's few rows are noted.
-int core_rowof[NSLOT];
-int core_rowstamp[NSLOT];
+int core_rowof[NLINE];
+int core_rowstamp[NLINE];
 int core_stamp;
 int core_viewalt = -1;
 
@@ -164,16 +161,15 @@ void tlineviewprepare() {
     core_stamp++;
     core_viewalt = try tisaltscreen();
     for (int i = 0; i < term.row; i++) {
-        int line = try term.line[i];
-        if (line == NOLINE) { continue; }
-        try core_rowstamp[line] = core_stamp;
-        try core_rowof[line] = i;
+        int k = try core_number[try term.line[i]] - NSLOT;
+        try core_rowstamp[k] = core_stamp;
+        try core_rowof[k] = i;
     }
 }
 
 // The row of a line in the history, NOROW if it is not in it.
 int core_histrow(int line) {
-    int at = try core_histpos[line];
+    int at = try core_histpos[line - NSLOT];
     if (try term.hist[at] != line) { return NOROW; }
     int i = (at - (term.histi - term.histn + 1) + 2 * HISTSIZE) % HISTSIZE;
     return i < term.histn ? i - (term.histn - term.scr) : NOROW;
@@ -181,8 +177,8 @@ int core_histrow(int line) {
 
 int tlineviewrow(int line, int alt) {
     if (line == NOLINE || alt != core_viewalt || alt != try tisaltscreen()) { return NOROW; }
-    if (line >= 0 && line < NSLOT) {
-        if (try core_rowstamp[line] == core_stamp) { return try core_rowof[line] + (alt != 0 ? 0 : term.scr); }
+    if (line >= NSLOT && line < NSLOT + NLINE) {
+        if (try core_rowstamp[line - NSLOT] == core_stamp) { return try core_rowof[line - NSLOT] + (alt != 0 ? 0 : term.scr); }
         int row = alt != 0 ? NOROW : try core_histrow(line);
         if (row != NOROW) { return row; }
     }
@@ -193,9 +189,9 @@ int tlineviewrow(int line, int alt) {
 int tlineviewrowslow(int line, int alt) {
     if (line == NOLINE || alt != try tisaltscreen()) { return NOROW; }
     for (int i = 0; i < term.row; i++) {
-        if (try term.line[i] == line) { return alt != 0 ? i : i + term.scr; }
+        if (try core_number[try term.line[i]] == line) { return alt != 0 ? i : i + term.scr; }
     }
-    if (alt != 0 || line < 0 || line >= NSLOT) { return NOROW; }
+    if (alt != 0 || line < NSLOT || line >= NSLOT + NLINE) { return NOROW; }
     return try core_histrow(line);
 }
 
@@ -372,19 +368,16 @@ void tscrolldown(int orig, int by, bool copyhist) {
 
     if (copyhist) {
         term.histi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
-        int line = try term.hist[term.histi];
-        if (hadgraphics) { try graphics_recycle_line(line); }
-        if (line == NOLINE) { line = try tnewslot(term.maxcol); }
-        try thistset(term.histi, try term.line[bot]);
-        try term.line[bot] = line;
+        if (hadgraphics) { try graphics_recycle_line(try term.hist[term.histi]); }
+        try core_histswap(term.histi, try term.line[bot]);
         // The valid part of the ring moves back by one, so its oldest row may be
         // one that never was.
         if (term.histn > 0) {
             int oldest = (term.histi - term.histn + 1 + HISTSIZE) % HISTSIZE;
-            if (try term.hist[oldest] == NOLINE) { try thistset(oldest, try tnewslot(term.maxcol)); }
+            if (try term.hist[oldest] == NOLINE) { try core_histblank(oldest); }
         }
     } else if (hadgraphics) {
-        for (int i = bot - n + 1; i <= bot; i++) { try graphics_recycle_line(try term.line[i]); }
+        for (int i = bot - n + 1; i <= bot; i++) { try graphics_recycle_line(try core_number[try term.line[i]]); }
     }
 
     try tsetdirt(orig, bot - n);
@@ -408,14 +401,11 @@ void tscrollup(int orig, int by, bool copyhist) {
 
     if (copyhist) {
         term.histi = (term.histi + 1) % HISTSIZE;
-        int line = try term.hist[term.histi];
-        if (hadgraphics) { try graphics_recycle_line(line); }
-        if (line == NOLINE) { line = try tnewslot(term.maxcol); }
-        try thistset(term.histi, try term.line[orig]);
-        try term.line[orig] = line;
+        if (hadgraphics) { try graphics_recycle_line(try term.hist[term.histi]); }
+        try core_histswap(term.histi, try term.line[orig]);
         if (term.histn < HISTSIZE) { term.histn++; }
     } else if (hadgraphics) {
-        for (int i = orig; i < orig + n; i++) { try graphics_recycle_line(try term.line[i]); }
+        for (int i = orig; i < orig + n; i++) { try graphics_recycle_line(try core_number[try term.line[i]]); }
     }
 
     // Not above the oldest line, though the C goes there (and crashes) when lines
@@ -522,6 +512,7 @@ Glyph core_viewcell(int x, int y) {
 
 void draw() {
     int cx = term.c.x; int ocx = term.ocx; int ocy = term.ocy;
+    try tview();
 
     try smoothscroll_frame();
     if (!(try xstartdraw())) { return; }
