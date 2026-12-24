@@ -3,6 +3,7 @@
 # Two questions: does every refresh get one frame, and does each frame move as
 # far as the ones around it. The second only for the gentle swipes: the log has
 # what is left of a row, so half a row or more in a frame cannot be told.
+# Before a swipe settles nothing moves for 60 ms: the C draws that picture again and again, this one does not.
 import sys, json
 R = float(sys.argv[1]); parts = [k for k in json.load(open(sys.argv[2])) if k != 'still']
 q = lambda v, p: sorted(v)[min(len(v) - 1, int(p * len(v)))]

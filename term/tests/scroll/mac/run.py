@@ -15,7 +15,7 @@ def part(name, n, every, what):
     t += 700
 if os.environ.get('STARTS'):       # beginnings of glides: each notch and page alone
     for k in range(5): part(f'notches up {k}', 5, 250, 'up'); t -= 700; part(f'notches down {k}', 5, 250, 'down'); t -= 700; part(f'pages up {k}', 5, 250, 'pgup'); t -= 700; part(f'pages down {k}', 5, 250, 'pgdn'); t -= 700
-elif os.environ.get('SWIPES'):     # a trackpad's: fingers 120 times a second, then the system's momentum. Gentle ones first: under half a line an event
+elif os.environ.get('SWIPES'):     # a trackpad's: fingers 120 times a second, then the system's momentum. Gentle ones first: an event moves less than half a line, 14 points high or more
     def swipe(name, most, way):
         global t
         a = t; u = 0
@@ -26,7 +26,7 @@ elif os.environ.get('SWIPES'):     # a trackpad's: fingers 120 times a second, t
         e(0, 4, 0); v = most * .97; first = 1
         while v >= .6: e(max(1, round(v)), 0, first); first = 2; v *= .96
         e(0, 0, 3); parts[name] = (a, t); t += 350
-    for k, most in enumerate((7, 5, 7, 40, 90)): swipe(f'{most} points up {k}', most, 1); swipe(f'{most} points down {k}', most, -1)
+    for k, most in enumerate((6, 5, 6, 40, 90)): swipe(f'{most} points up {k}', most, 1); swipe(f'{most} points down {k}', most, -1)
 else:
     part('wheel up', 45, 80, 'up'); part('wheel down', 45, 80, 'down')
     part('pages up', 12, 250, 'pgup'); part('pages down', 12, 250, 'pgdn')
