@@ -6,10 +6,13 @@
 #   install.sh --back     put back what was there before
 #   install.sh --try DIR  install below DIR instead, and touch nothing else
 #
-# CBANG is the cbang to install with it (default: the one of the checkout).
+# CBANG is the cbang to install with it (default: the one of its checkout, or on the PATH).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-cbang=${CBANG:-$HOME/Workspace/active-development/cbang/cbang}
+cbang=${CBANG:-}
+for c in "$HOME/Workspace/active-development/cbang/cbang" "$HOME/Desktop/cbang/cbang" "$(command -v cbang || true)"; do
+    [ -n "$cbang" ] || [ ! -x "$c" ] || cbang=$c
+done
 home=$HOME/.local/share/st          # the program, its command, what was there before
 app=$HOME/Applications/st.app
 bin=/usr/local/bin
@@ -46,7 +49,7 @@ if [ -n "$back" ]; then
     exit 0
 fi
 
-[ -x "$cbang" ] || { echo "no cbang at $cbang"; exit 1; }
+[ -x "$cbang" ] || { echo "no cbang${cbang:+ at $cbang}: see README.md"; exit 1; }
 "$cbang" check "$here" >/dev/null || { "$cbang" check "$here"; exit 1; }
 
 # What was there before, once.

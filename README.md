@@ -12,7 +12,8 @@ and what differs from the C one.
 ## Installing
 
 It needs `cbang` with level 31 or later: clone and `make` it in
-`~/Workspace/active-development/cbang`, or name one with `CBANG`.
+`~/Workspace/active-development/cbang` or `~/Desktop/cbang`, have it on the
+`PATH`, or name one with `CBANG`.
 
 ```sh
 ./install.sh             # install, or update: open windows change to the new code
