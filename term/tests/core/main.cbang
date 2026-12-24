@@ -137,7 +137,7 @@ void t_do() {
     if (op == 'W' || op == 'T') { try sput(t_text, 0, t_script, t_at, a); t_at += a; }
     if (t_step == t_want) { t_verbose = true; }
     switch (op) {
-        case 'I': core_platform = t_arg[2]; core_tapped = true; win.cw = 9; win.ch = 19; win.tw = 803; win.th = 611; win.cursor = 2; try tnew(a, b);
+        case 'I': if (t_arg[2] != 2 || !try on_mac()) { core_platform = t_arg[2]; } core_tapped = true; win.cw = 9; win.ch = 19; win.tw = 803; win.th = 611; win.cursor = 2; try tnew(a, b);
         case 'W': try ttyparse(t_text, a);
         case 'R': try tresize(a, b);
         case 'S': try selstart(a, b, t_arg[2]);

@@ -11,7 +11,7 @@ void t_ptystart() {
     byte a[1024];
     int k = try sputs(a, 0, "/bin/sh");
     k = try sputs(a, k + 1, "-c");
-    k = try sputs(a, k + 1, "stty -echo -icanon; seq 1 20; printf '\\033[31mred \\342\\224\\200 box\\033[0m \\346\\227\\245x\\n'; printf 'a\\004b\\003c\\000d\\021\\023\\032\\r\\n'; tput cols; echo $TERM; printf '\\033[6n'; dd bs=1 count=7 2>/dev/null | od -An -c");
+    k = try sputs(a, k + 1, "stty -echo -icanon; seq 1 20; printf '\\033[31mred \\342\\224\\200 box\\033[0m \\346\\227\\245x\\n'; printf 'a\\004b\\003c\\000d\\021\\023\\032\\r\\n'; tput cols; echo $TERM; printf '\\033[6n'; dd bs=1 count=7 2>/dev/null | tr '\\033' E; echo");
     try ttynew(a, k, "", 0, "/tmp");
 }
 
@@ -30,5 +30,7 @@ void t_ptytick() {
         print(t_shown);
     }
     print("cursor", term.c.x, term.c.y, "history", term.histn, "status", try ttystatus());
+    try on_mac();
+    print("platform", core_platform);
     quit();
 }

@@ -2,13 +2,19 @@
  * says (gen.c writes them) and gives a number for its whole state after each.
  * main.cbang does the same with the C! one. Needs -I to the C sources.
  *
- *   ref SCRIPT OUT WIDTHS [STEP]     with STEP, that state is printed instead
+ *   ref SCRIPT OUT WIDTHS [STEP]     with STEP, that state is printed instead;
+ *                                    WIDTHS "-" asks the system's wcwidth()
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <pwd.h>
+#ifdef __APPLE__
+#include <util.h>
+#else
 #include <pty.h>
+#endif
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +73,11 @@ static signed char widths[0x110000];
 static int mockwidth(wchar_t u) { return u < 0 || u >= 0x110000 ? -1 : widths[u]; }
 static void loadwidths(const char *name) {
 	char l[200]; unsigned a, b; int w;
+	if (!strcmp(name, "-")) {
+		if (!setlocale(LC_CTYPE, "en_US.UTF-8")) { fputs("no UTF-8 locale\n", stderr); exit(2); }
+		for (a = 0; a < 0x110000; a++) widths[a] = (signed char)wcwidth((wchar_t)a);
+		return;
+	}
 	FILE *f = fopen(name, "r");
 	if (!f) { perror(name); exit(2); }
 	while (fgets(l, sizeof l, f)) if (sscanf(l, "%x %x %d", &a, &b, &w) == 3) for (; a <= b && a < 0x110000; a++) widths[a] = w;
