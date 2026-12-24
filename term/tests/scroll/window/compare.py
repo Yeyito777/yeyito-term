@@ -1,4 +1,4 @@
-# compare.py still DIR N DISPLAY DISPLAY | move DIR: what the C st and this one showed
+# compare.py still DIR N DISPLAY DISPLAY Y Y | move DIR: what the C st and this one showed
 import sys, collections
 import numpy as np
 what, D = sys.argv[1:3]
@@ -8,7 +8,7 @@ if what == 'still':
     # busy machine takes: the pair is taken again until it matches, five seconds at most.
     import subprocess as sp, time
     from PIL import Image
-    n = int(sys.argv[3]); on = {'c': sys.argv[4], 'cb': sys.argv[5]}
+    n = int(sys.argv[3]); on = {'c': sys.argv[4], 'cb': sys.argv[5]}; ya, yb = int(sys.argv[6]) + 2, int(sys.argv[7]) + 2
     def read(f):
         try: return open(f).read().strip()
         except OSError: return ''
@@ -19,14 +19,14 @@ if what == 'still':
         while True:
             for p in [sp.Popen([f'{D}/grab', x, f'{D}/still_{k}{s}.ppm']) for k, x in on.items()]: p.wait()
             a, b = (np.asarray(Image.open(f'{D}/still_{k}{s}.ppm').convert('RGB')) for k in on)
-            # one row of pixels apart: the bar of one window manager's tiling. The pointer rests at the right edge.
-            a, b = a[21:1055, 2:1850], b[22:1056, 2:1850]; d = np.maximum(a, b) - np.minimum(a, b)
+            # each where its window is. The pointer rests at the right edge.
+            a, b = a[ya:ya + 1034, 2:1850], b[yb:yb + 1034, 2:1850]; d = np.maximum(a, b) - np.minimum(a, b)
             # the C never clears what glyphs leave on the window's first row of pixels: it gets stronger with each frame
             d[0][a[0] > b[0]] = 0
             if d.max() <= 1 or time.monotonic() > t + 5: break
             time.sleep(.3)
         if d.max() > 1:
-            bad += 1; ys, xs, _ = np.nonzero(d > 1); print(f'still {s}: {len(ys)} values differ, x {xs.min()+2}-{xs.max()+2} y {ys.min()+21}-{ys.max()+21}, by up to {d.max()}')
+            bad += 1; ys, xs, _ = np.nonzero(d > 1); print(f'still {s}: {len(ys)} values differ, x {xs.min()+2}-{xs.max()+2} y {ys.min()+ya}-{ys.max()+ya}, by up to {d.max()}')
     print(f'still: {n - bad} of {n} pictures the same')
 else:
     rests, seen = {}, {}

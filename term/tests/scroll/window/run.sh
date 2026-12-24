@@ -24,10 +24,12 @@ begin() {        # begin SCRIPT ARG...: in both; $W is each one's name
 	done
 	[ $i -lt 300 ] || { echo "no terminal came: C '$c', C! '$b'"; cat "$d/cb.out"; exit 1; }
 	sleep 1
-	eval "$(DISPLAY=$C xdotool getwindowgeometry --shell "$c" | grep 'WIDTH\|HEIGHT')"
-	i=0; until DISPLAY=$B xdotool getwindowgeometry --shell "$b" | tr '\n' ' ' | grep -q " X=0 Y=20 WIDTH=$WIDTH HEIGHT=$HEIGHT "; do      # a busy machine takes a while, or loses the first
-		[ $i -lt 50 ] || { echo "the window does not take the C's size: $(DISPLAY=$B xdotool getwindowgeometry "$b")"; exit 1; }
-		[ $((i % 10)) = 0 ] && DISPLAY=$B xdotool windowsize "$b" $WIDTH $HEIGHT windowmove "$b" 0 20
+	geometry() { DISPLAY=$1 xdotool getwindowgeometry --shell "$2" | sed -n 's/^\(X\|Y\|WIDTH\|HEIGHT\)=//p' | tr '\n' ' '; }
+	i=0; while :; do      # the same place and size, or a row lower where a window manager tiles only one of them; a busy machine takes a while
+		set -- $(geometry $C "$c") $(geometry $B "$b"); CY=$2 BY=$6
+		[ "$1 $3 $4" = "$5 $7 $8" ] && [ $((BY - CY)) -ge 0 ] && [ $((BY - CY)) -le 1 ] && break
+		[ $i -lt 50 ] || { echo "the windows are not alike (x y width height, the C's and this one's): $*"; exit 1; }
+		[ $((i % 10)) = 0 ] && DISPLAY=$B xdotool windowsize "$b" $3 $4 windowmove "$b" $1 $2
 		i=$((i+1)); sleep .2
 	done
 	for x in $C $B; do DISPLAY=$x xdotool mousemove 1880 900; done
@@ -35,7 +37,7 @@ begin() {        # begin SCRIPT ARG...: in both; $W is each one's name
 }
 stills() {
 	echo -1 >"$d/step"; begin still.py "$d/step" WHO
-	python3 "$here/compare.py" still "$d" 18 $C $B || rc=1
+	python3 "$here/compare.py" still "$d" 18 $C $B $CY $BY || rc=1
 	echo 99 >"$d/step"; sleep .7
 }
 [ "$1" = move ] || stills
@@ -43,8 +45,8 @@ stills() {
 rm -f "$term/data/smoothscroll.log"
 begin move.py WHO "$d"
 touch "$d/go"
-"$d/grab" $C 20 130 600 26 >"$d/c.col" & g1=$!
-"$d/grab" $B 20 131 600 26 >"$d/cb.col" & g2=$!
+"$d/grab" $C 20 $((CY + 111)) 600 26 >"$d/c.col" & g1=$!
+"$d/grab" $B 20 $((BY + 111)) 600 26 >"$d/cb.col" & g2=$!
 for k in c cb; do (
 	export DISPLAY=$([ $k = c ] && echo $C || echo $B)
 	i=0; while ! grep -q wheel "$d/phase_$k" 2>/dev/null && [ $i -lt 600 ]; do i=$((i+1)); sleep .02; done
