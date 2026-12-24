@@ -20,6 +20,17 @@
 static NSPasteboard *board;
 static id testboard(id self, SEL sel) { (void)self; (void)sel; return board; }
 
+// Events made here lack what the system's have: the right button's number, and
+// where a wheel's pointer is.
+static NSPoint spot;
+static NSInteger (*oldnumber)(id, SEL);
+static NSPoint (*oldplace)(id, SEL);
+static NSInteger number(id self, SEL sel) {
+	NSEventType t = ((NSEvent *)self).type;
+	return t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged ? 1 : oldnumber(self, sel);
+}
+static NSPoint place(id self, SEL sel) { return ((NSEvent *)self).type == NSEventTypeScrollWheel ? spot : oldplace(self, sel); }
+
 static NSView *metal(NSView *v) {
 	if ([v isKindOfClass:NSClassFromString(@"MTKView")]) return v;
 	for (NSView *s in v.subviews) { NSView *f = metal(s); if (f) return f; }
@@ -34,7 +45,9 @@ static NSWindow *window(NSView **view) {
 	return nil;
 }
 
-// The C's view gets its events directly, cbang's window through the queue.
+// The C's view gets its events directly, cbang's window through the queue. The
+// mouse is given to both directly: a window without the keyboard would take the
+// first click for itself.
 static void give(NSEvent *e, NSView *v, SEL sel) {
 	if (!v) { [NSApp postEvent:e atStart:NO]; return; }
 	((void (*)(id, SEL, id))[v methodForSelector:sel])(v, sel, e);
@@ -55,7 +68,9 @@ static NSString *act(NSArray<NSString *> *p) {
 		    timestamp:now windowNumber:w.windowNumber context:nil characters:e.characters
 		    charactersIgnoringModifiers:e.charactersIgnoringModifiers isARepeat:type == 3 keyCode:e.keyCode];
 		CFRelease(c);
-		give(e, v, type == 2 ? @selector(keyUp:) : @selector(keyDown:));
+		if (v && p[1].intValue == 0 && (e.modifierFlags & NSEventModifierFlagCommand)) {	// the C has it in its menu
+			if (type == 1) [NSApp sendAction:@selector(selectAll:) to:v from:nil];
+		} else give(e, v, type == 2 ? @selector(keyUp:) : @selector(keyDown:));
 	} else if ([what isEqual:@"mod"]) {
 		give([NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:p[2].longLongValue timestamp:now
 		    windowNumber:w.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:p[1].intValue],
@@ -68,12 +83,13 @@ static NSString *act(NSArray<NSString *> *p) {
 		    t == NSEventTypeRightMouseDown ? @selector(rightMouseDown:) : t == NSEventTypeRightMouseUp ? @selector(rightMouseUp:) :
 		    t == NSEventTypeLeftMouseDragged ? @selector(mouseDragged:) : t == NSEventTypeRightMouseDragged ? @selector(rightMouseDragged:) :
 		    @selector(mouseMoved:);
-		give(e, v, s);
+		give(e, v ?: w.contentView, s);
 	} else if ([what isEqual:@"wheel"] || [what isEqual:@"pad"]) {
 		BOOL pad = [what isEqual:@"pad"];
 		int k = pad ? 4 : 2;
 		CGEventRef c = CGEventCreateScrollWheelEvent(NULL, pad ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, p[1].intValue);
-		NSPoint at = [w convertPointToScreen:NSMakePoint(p[k].doubleValue, high - p[k + 1].doubleValue)];
+		spot = NSMakePoint(p[k].doubleValue, high - p[k + 1].doubleValue);
+		NSPoint at = [w convertPointToScreen:spot];
 		CGEventSetLocation(c, CGPointMake(at.x, NSMaxY(NSScreen.screens[0].frame) - at.y));
 		CGEventSetFlags(c, p[k + 2].longLongValue);
 		CGEventSetIntegerValueField(c, 51, w.windowNumber);	// which window it is for
@@ -121,6 +137,8 @@ __attribute__((constructor)) static void begin(void) {
 	unsetenv("DRIVE");
 	dispatch_async(dispatch_get_main_queue(), ^{
 		board = [NSPasteboard pasteboardWithName:[NSString stringWithFormat:@"st-app-test-%d", getpid()]];
+		oldnumber = (void *)method_setImplementation(class_getInstanceMethod(NSEvent.class, @selector(buttonNumber)), (IMP)number);
+		oldplace = (void *)method_setImplementation(class_getInstanceMethod(NSEvent.class, @selector(locationInWindow)), (IMP)place);
 		method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), (IMP)testboard);
 	});
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{

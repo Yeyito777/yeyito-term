@@ -116,8 +116,8 @@ mouse = [('%s%s at %d,%d' % (m, 'click', x, y), 'click', DOWN, UP, x, y, f) for 
         [('right click', 'click', RDOWN, RUP, 200, 200, 0), ('move', 'mouse', MOVE, 220, 200, 0, 0), ('opt+move', 'mouse', MOVE, 320, 200, OPT, 0)] + \
         [('press', 'mouse', DOWN, 100, 100, 0, 1), ('drag', 'mouse', DRAG, 180, 130, 0, 1), ('drag', 'mouse', DRAG, 260, 130, SHIFT, 1), ('let go', 'mouse', UP, 260, 130, 0, 1)] + \
         [('%swheel %d' % (m, n), 'wheel', n, 200, 200, f) for m, f in [('', 0), ('shift+', SHIFT), ('opt+', OPT)] for n in (1, -1, 3, -12)] + \
-        [('pad %d' % n, 'pad', n, 2, 0, 200, 200, 0) for n in (1, 5, 8, 9, 30, 100, -3, -20)] + \
-        [('pad lifted', 'pad', 0, 4, 0, 200, 200, 0), ('pad glides', 'pad', 12, 0, 2, 200, 200, 0), ('pad stops', 'pad', 0, 0, 3, 200, 200, 0)]
+        [('pad touched', 'pad', 5, 1, 0, 200, 200, 0)] + [('pad %d' % n, 'pad', n, 2, 0, 200, 200, 0) for n in (1, 5, 8, 9, 30, 100, -3, -20)] + \
+        [('pad lifted', 'pad', 0, 4, 0, 200, 200, 0), ('pad lets go', 'pad', 14, 0, 1, 200, 200, 0), ('pad glides', 'pad', 12, 0, 2, 200, 200, 0), ('pad stops', 'pad', 0, 0, 3, 200, 200, 0)]
 TEXT = '\x1b[H' + ''.join('row %d some-words here/and there  \u00e9\u4e2d end\r\n' % i for i in range(12))
 select_ = [('a word', 'pick', [(DOWN, 60, 60, 0, 1), (UP, 60, 60, 0, 1), (DOWN, 60, 60, 0, 2), (UP, 60, 60, 0, 2)]),
            ('a line', 'pick', [(DOWN, 60, 60, 0, 1), (UP, 60, 60, 0, 1), (DOWN, 60, 60, 0, 2), (UP, 60, 60, 0, 2), (DOWN, 60, 60, 0, 3), (UP, 60, 60, 0, 3)]),
@@ -144,13 +144,17 @@ def step(t, s):
         t.do('mod', s[2], 0)
     elif what == 'click':
         t.hold(s[6] & 0xffffff)
+        t.do('mouse', MOVE, s[4], s[5], s[6], 0)        # the pointer goes there first
         for kind in s[2:4]:
             t.do('mouse', kind, s[4], s[5], s[6], 1)
     elif what == 'mouse':
         t.hold(s[5])
+        if s[2] == DOWN:
+            t.do('mouse', MOVE, *s[3:6], 0)
         t.do(*s[1:])
     elif what in ('wheel', 'pad'):
         t.hold(s[-1])
+        t.do('mouse', MOVE, *s[-3:], 0)
         return t.do(*s[1:])
     elif what == 'picture':
         t.do('put', s[2], '00')
@@ -163,6 +167,8 @@ def step(t, s):
         else:
             for kind, x, y, f, clicks in s[2]:
                 t.hold(f)
+                if kind == DOWN:
+                    t.do('mouse', MOVE, x, y, f, 0)
                 t.do('mouse', kind, x, y, f, clicks)
             time.sleep(0.05)
             t.key(8, CMD)
