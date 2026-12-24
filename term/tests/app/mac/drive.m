@@ -59,13 +59,20 @@ static NSString *act(NSArray<NSString *> *p) {
 	NSWindow *w = window(&v);
 	if (!w) return @"no window";
 	NSString *what = p[0];
+	static BOOL told;
+	if (!v && !told) {		// SDL gives text only to a window that has the keyboard: this one believes it has
+		told = YES;
+		[(id<NSWindowDelegate>)w.delegate windowDidBecomeKey:[NSNotification notificationWithName:NSWindowDidBecomeKeyNotification object:w]];
+	}
 	double now = NSProcessInfo.processInfo.systemUptime, high = w.contentView.bounds.size.height;
 	if ([what isEqual:@"key"]) {
 		int type = p[3].intValue;
 		CGEventRef c = CGEventCreateKeyboardEvent(NULL, p[1].intValue, type != 2);
 		CGEventSetFlags(c, p[2].longLongValue);
+		CGEventSetIntegerValueField(c, kCGKeyboardEventAutorepeat, type == 3);
+		for (int f = 0; f < 3; f++) CGEventSetIntegerValueField(c, (int[]){51, 91, 92}[f], w.windowNumber);	// which window it is for
 		NSEvent *e = [NSEvent eventWithCGEvent:c];
-		e = [NSEvent keyEventWithType:type == 2 ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:e.modifierFlags
+		if (v) e = [NSEvent keyEventWithType:type == 2 ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:e.modifierFlags
 		    timestamp:now windowNumber:w.windowNumber context:nil characters:e.characters
 		    charactersIgnoringModifiers:e.charactersIgnoringModifiers isARepeat:type == 3 keyCode:e.keyCode];
 		CFRelease(c);

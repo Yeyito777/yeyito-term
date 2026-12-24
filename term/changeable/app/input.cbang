@@ -97,9 +97,10 @@ int keysymof(int k, int typed, int state) {
         case KEY_RALT: return XK_Alt_R;
         case KEY_LCMD: return XK_Super_L;
         case KEY_RCMD: return XK_Super_R;
-        case KEY_PRINTSCREEN: return XK_Print;
-        case KEY_SCROLLLOCK: return XK_Scroll_Lock;
-        case KEY_PAUSE: return (state & ControlMask) != 0 ? XK_Break : XK_Pause;
+        // where these three are elsewhere, a keyboard for macOS has F13 to F15
+        case KEY_PRINTSCREEN: return app_mac ? XK_F1 + 12 : XK_Print;
+        case KEY_SCROLLLOCK: return app_mac ? XK_F1 + 13 : XK_Scroll_Lock;
+        case KEY_PAUSE: return app_mac ? XK_F1 + 14 : (state & ControlMask) != 0 ? XK_Break : XK_Pause;
         case KEY_MENU: return XK_Menu;
         case KEY_NUMLOCK: return XK_Num_Lock;
         default:
