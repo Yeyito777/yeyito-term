@@ -152,21 +152,6 @@ void ss_drop(int l, int from) {
     if (try ss_list[l].n > from) { try ss_list[l].n = from; }
 }
 
-// The first n cells of src into dst. Eight a step, and with the lengths said
-// first the compiler leaves out a check a cell: a flood comes through here.
-void ss_cells(Glyph[] dst, const Glyph[] src, int n) {
-    if (n > len(dst) || n > len(src)) { fail OutOfBounds; }
-    int x = 0;
-    while (x + 8 <= n) {
-        try dst[x] = try src[x]; try dst[x + 1] = try src[x + 1];
-        try dst[x + 2] = try src[x + 2]; try dst[x + 3] = try src[x + 3];
-        try dst[x + 4] = try src[x + 4]; try dst[x + 5] = try src[x + 5];
-        try dst[x + 6] = try src[x + 6]; try dst[x + 7] = try src[x + 7];
-        x += 8;
-    }
-    while (x < n) { try dst[x] = try src[x]; x++; }
-}
-
 int ss_copyline(int y, int cols) {
     int line = try tviewline(y);
     int slot = try ss_newslot();
@@ -175,7 +160,7 @@ int ss_copyline(int y, int cols) {
         for (int x = 0; x < cols; x++) { try glyphs[slot].g[x] = none; }
         return slot;
     }
-    try ss_cells(glyphs[slot].g, glyphs[line].g, cols);
+    try copy(glyphs[slot].g, 0, glyphs[line].g, 0, cols);
     return slot;
 }
 
@@ -198,7 +183,7 @@ void smoothscroll_keep() {
             int line = try ss_list[l].line[i];
             if (line >= 0) { continue; }
             int slot = try ss_newslot();
-            try ss_cells(glyphs[slot].g, glyphs[SS_NOTED - line].g, ss_reg.cols);
+            try copy(glyphs[slot].g, 0, glyphs[SS_NOTED - line].g, 0, ss_reg.cols);
             try ss_list[l].line[i] = slot;
             ss_noted--;
         }
@@ -444,7 +429,7 @@ void smoothscroll_region(int top, int bot, int orig, int n, bool history) {
     if (!ss_reg.fresh) {
         for (int y = 0; y < height; y++) {
             int line = try tviewline(top + y);
-            if (line != NOLINE) { try ss_cells(ss_snap[y].g, glyphs[line].g, cols); continue; }
+            if (line != NOLINE) { try copy(ss_snap[y].g, 0, glyphs[line].g, 0, cols); continue; }
             Glyph none;
             for (int x = 0; x < cols; x++) { try ss_snap[y].g[x] = none; }
         }

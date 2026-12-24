@@ -162,6 +162,7 @@ static void engine(void)
 	}
 	for (int al = 0; al < 2; al++) for (int t = 0; t < 9; t++) for (int b = t; b < 9; b++) for (int o = t; o <= b; o++)
 		for (int n = -10; n <= 10; n++) mix(ss_region_animates(al, 9, t, b, o, n));
+	mix(ss_snap_rows(0.49999999999999994)); mix(ss_snap_rows(-0.49999999999999994));	/* the last numbers below a half */
 	printf("engine %d\n", hash);
 }
 int main(void)

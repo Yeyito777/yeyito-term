@@ -94,6 +94,7 @@ void engine() {
     for (int al = 0; al < 2; al++) { for (int t = 0; t < 9; t++) { for (int b = t; b < 9; b++) { for (int g = t; g <= b; g++) {
         for (int n = -10; n <= 10; n++) { try mix(try b2i(try ss_region_animates(al == 1, 9, t, b, g, n))); }
     } } } }
+    try mix(try ss_snap_rows(0.49999999999999994d)); try mix(try ss_snap_rows(-0.49999999999999994d));  // the last numbers below a half
     try o("engine"); try oi(t_hash); try o("\n");
 }
 

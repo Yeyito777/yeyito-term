@@ -45,7 +45,10 @@ Point ss_visible_rows(double offset, int rows) {
 
 // Whole rows to scroll so that at most half a row is left (C's lround).
 int ss_snap_rows(double offset) {
-    return offset < 0.0d ? -(int)floor(0.5d - offset) : (int)floor(offset + 0.5d);
+    double far = offset < 0.0d ? -offset : offset;
+    int rows = (int)floor(far);
+    if (far - floor(far) >= 0.5d) { rows++; }   // adding 0.5 first would itself round up just below a half
+    return offset < 0.0d ? -rows : rows;
 }
 
 // An offset in whole pixels, so that letters stay sharp.
