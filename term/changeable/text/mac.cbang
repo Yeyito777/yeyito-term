@@ -2,7 +2,8 @@
 // with the thickening it calls font smoothing. Worked out by measuring what
 // CoreText draws; at 19 pixels and more it is the same to 1 part in 255.
 
-const double CG_THICKER = 0.3d;             // how far smoothing moves an edge out
+const double CG_THICKER = 0.3d;             // how far smoothing moves an edge out, at most
+const double CG_THICKER_SMALL = 0.0158d;   // and of the size, below 19 pixels
 const double CG_FLAT = 0.266666666666667d;  // a curve bent less than this is a line
 const int CG_PAD = 2;                       // empty pixels the C st keeps around a glyph
 
@@ -12,6 +13,110 @@ int cg_w; int cg_h;
 CgPoint cg_first; CgPoint cg_last; bool cg_begun;       // the contour being filled
 double cg_ox; double cg_oy; double cg_scale;
 double cg_turn;                             // CG_THICKER for outlines with ink on their left (CFF), less than 0 on their right (TrueType)
+
+// Below 19 pixels (whole sizes only) macOS moves heights so that small letters
+// and most capitals end on whole pixels. It does so to the thickened outline,
+// by one map for all of a font's glyphs: straight between a few heights, stems
+// giving way less than what is between them. How much less, and which capitals
+// are left as they are, was measured from SF Mono; in other fonts only the
+// small letters are fitted.
+double cg_from[8]; double cg_onto[8];       // a height, and where it goes
+int cg_fits;                                // how many of them; 0: heights stay
+double cg_base;                             // where the baseline is
+struct CgFace { bool known; double small; double caps; }        // where its o and H end, in font units
+CgFace cg_faces[*];
+
+// How tall SF Mono's capitals come out, in whole pixels; 0 where they are left as they are.
+int cg_caps(int size, bool heavy) {
+    switch (size) {
+        case 11: return heavy ? 0 : 8;
+        case 12: return 9;
+        case 13: return heavy ? 9 : 0;
+        case 14: return 10;
+        case 16: return heavy ? 0 : 12;
+        case 17: return heavy ? 0 : 12;
+        case 18: return 13;
+        default: return 0;
+    }
+}
+// The outline of a glyph into ft_x, ft_y, in eighths of font units: finer than any font is made.
+void cg_outline(int face, int glyph) {
+    ft_np = 0; ft_nc = 0;
+    int kind = try font_faces[face].kind;
+    if (kind == FACE_CFF) { try cff_glyph(face, glyph, 8 * 65536, false); }
+    else if (kind == FACE_TRUETYPE) {
+        glyf_face = face; glyf_scale = 8 * 65536; glyf_hint = false;
+        try glyf_add(glyph);
+    } else { fail FontError; }
+}
+double cg_top(int face, int rune) {
+    int glyph = try font_glyph_of(face, rune);
+    if (glyph == 0) { return 0.0d; }
+    try cg_outline(face, glyph);
+    int top = 0;
+    for (int i = 0; i < ft_np; i++) { top = try imax(top, try ft_y[i]); }
+    return top / 8.0d;
+}
+bool cg_fitted(double px) { return px >= 8.0d && px <= 18.0d && px == floor(px); }
+// Before the glyph's outline is there: this uses its place.
+void cg_know(int face) {
+    if (len(cg_faces) <= face) { try resize(cg_faces, face + 1); }
+    if (try cg_faces[face].known) { return; }
+    CgFace c;
+    c.known = true;
+    c.small = cg_top(face, 'o') catch 0.0d;
+    c.caps = cg_top(face, 'H') catch 0.0d;
+    try cg_faces[face] = c;
+}
+// top: where the glyph ends, in font units.
+void cg_fit_font(int face, double px, double top) {
+    cg_fits = 0;
+    if (!try cg_fitted(px)) { return; }
+    FontFace f = try font_faces[face]; CgFace c = try cg_faces[face];
+    if (c.small <= 0.0d || c.caps <= c.small) { return; }
+    double unit = px / f.upem; double thick = 2.0d * fabs(cg_turn);
+    int size = (int)px;
+    // Small letters: the font's height for them, rounded up unless that is much.
+    double low = (f.xheight > 0 ? (double)f.xheight : c.small) * unit;
+    double small = c.small * unit + thick; double small_to = ceil(low);
+    if (small_to > low * 1.17d) { small_to = floor(low); }
+    double caps = c.caps * unit + thick; double caps_to = caps;
+    try cg_fit_add(0.0d, 0.0d);
+    if (f.kind != FACE_CFF || f.upem != 2048 || f.capheight != 1443) {
+        try cg_fit_add(small, small_to);
+        try cg_fit_add(caps, caps);
+        return;
+    }
+    bool heavy = f.xheight == 1100;
+    double stem = (heavy ? 245.0d : 162.0d) * unit + thick;
+    int whole = try cg_caps(size, heavy);
+    if (whole > 0) { caps_to = (double)whole; }
+    double moved = small_to - small; double rest = caps_to - caps - moved;
+    try cg_fit_add(stem, stem + moved * (heavy ? 0.185d : 0.155d));
+    try cg_fit_add(small, small_to);
+    // Capitals have a stem at their top, which gives way less. Taller glyphs
+    // and those that end lower move there as the top itself does.
+    bool capital = top > 1442.0d && top < 1481.0d || top < 1190.0d;
+    if (!heavy || capital) { try cg_fit_add(caps - stem, caps_to - stem - rest * (heavy ? 0.745d : 0.37d)); }
+    else { try cg_fit_add(caps - stem, caps_to - stem); }
+    if (!heavy && !capital) {
+        double at = 1370.0d * unit + thick;                     // the lower side of an l's serif
+        try cg_fit_add(at, at + caps_to - caps);
+    }
+    try cg_fit_add(caps, caps_to);
+    try cg_fit_add(caps + 861.0d * unit, caps + 861.0d * unit);
+}
+void cg_fit_add(double from, double onto) {
+    try cg_from[cg_fits] = from; try cg_onto[cg_fits] = onto;
+    cg_fits++;
+}
+double cg_fit(double y) {
+    if (y <= 0.0d || y >= try cg_from[cg_fits - 1]) { return y; }
+    int i = 1;
+    while (y > try cg_from[i]) { i++; }
+    double t = (y - try cg_from[i - 1]) / (try cg_from[i] - try cg_from[i - 1]);
+    return try cg_onto[i - 1] + (try cg_onto[i] - try cg_onto[i - 1]) * t;
+}
 
 // One edge of what is filled; y up. Cover is counted by its sign, so what is
 // covered twice counts twice.
@@ -58,23 +163,31 @@ void cg_to(double x, double y) {
 // its y, y against the sign of its x.
 double cg_sign(double d) { return d > 1.0e-9d ? cg_turn : d < -1.0e-9d ? -cg_turn : 0.0d; }
 
+// A point where thickening and the fitting of heights put it.
+CgPoint cg_moved(CgPoint p, double mx, double my) {
+    p.x += mx; p.y += my;
+    if (cg_fits > 0) { p.y = cg_base + try cg_fit(p.y - cg_base); }
+    return p;
+}
+
 // A straight piece of outline.
 void cg_line(CgPoint a, CgPoint b) {
     double mx = try cg_sign(b.y - a.y); double my = -try cg_sign(b.x - a.x);
-    try cg_to(a.x + mx, a.y + my);
-    try cg_to(b.x + mx, b.y + my);
+    a = try cg_moved(a, mx, my); b = try cg_moved(b, mx, my);
+    try cg_to(a.x, a.y);
+    try cg_to(b.x, b.y);
 }
 
 double cg_bend(CgPoint a, CgPoint b, CgPoint c) { return fmax(fabs(a.x - 2.0d * b.x + c.x), fabs(a.y - 2.0d * b.y + c.y)); }
 CgPoint cg_mix(CgPoint a, CgPoint b, double t) { a.x += (b.x - a.x) * t; a.y += (b.y - a.y) * t; return a; }
 
-// The points of a curve after its first, moved by (mx, my).
-depth(12) void cg_flatten(CgPoint a, CgPoint b, CgPoint c, CgPoint d, double mx, double my, int deep) {
-    if (deep >= 10 || fmax(try cg_bend(a, b, c), try cg_bend(b, c, d)) <= CG_FLAT) { try cg_to(d.x + mx, d.y + my); return; }
+// The points of a curve after its first.
+depth(12) void cg_flatten(CgPoint a, CgPoint b, CgPoint c, CgPoint d, int deep) {
+    if (deep >= 10 || fmax(try cg_bend(a, b, c), try cg_bend(b, c, d)) <= CG_FLAT) { try cg_to(d.x, d.y); return; }
     CgPoint q = try cg_mix(a, b, 0.5d); CgPoint r = try cg_mix(b, c, 0.5d); CgPoint u = try cg_mix(c, d, 0.5d);
     CgPoint v = try cg_mix(q, r, 0.5d); CgPoint w = try cg_mix(r, u, 0.5d); CgPoint m = try cg_mix(v, w, 0.5d);
-    try cg_flatten(a, q, v, m, mx, my, deep + 1);
-    try cg_flatten(m, w, u, d, mx, my, deep + 1);
+    try cg_flatten(a, q, v, m, deep + 1);
+    try cg_flatten(m, w, u, d, deep + 1);
 }
 
 // Where a curve is cut before it is moved: at its extremes, so that each part
@@ -115,8 +228,9 @@ void cg_curve(CgPoint a, CgPoint b, CgPoint c, CgPoint d) {
             q = try cg_mix(p, r, t); r = try cg_mix(r, s, t); e = try cg_mix(q, r, t);
         }
         double mx = try cg_sign(e.y - a.y); double my = -try cg_sign(e.x - a.x);
-        try cg_to(a.x + mx, a.y + my);
-        try cg_flatten(a, p, q, e, mx, my, 0);
+        CgPoint from = try cg_moved(a, mx, my);
+        try cg_to(from.x, from.y);
+        try cg_flatten(from, try cg_moved(p, mx, my), try cg_moved(q, mx, my), try cg_moved(e, mx, my), 0);
         a = e; b = r; c = s;
     }
 }
@@ -145,7 +259,7 @@ void cg_fill() {
         // A contour whose last piece is a curve also goes through its first
         // point where it was; CoreGraphics does that.
         int before = first + try ((start + n - 1) % n);
-        if (made || try ft_tag[before] != FT_ON) { try cg_to(begin.x, begin.y); }
+        if (made || try ft_tag[before] != FT_ON) { CgPoint p = try cg_moved(begin, 0.0d, 0.0d); try cg_to(p.x, p.y); }
         int i = made ? 0 : 1;
         int all = made ? n : n + 1;
         while (i < all) {
@@ -184,15 +298,10 @@ void cg_fill() {
 GlyphBitmap mac_draw(int face, int glyph, double px, double low) {
     GlyphBitmap b;
     if (try font_faces[face].kind == FACE_SBIX) { return try mac_picture(face, glyph, px); }
-    // The outline in eighths of font units: finer than any font is made.
-    ft_np = 0; ft_nc = 0;
     int upem = try font_faces[face].upem;
     b.advance = (try font_width(face, glyph)).advance * px / upem;
-    if (try font_faces[face].kind == FACE_CFF) { try cff_glyph(face, glyph, 8 * 65536, false); }
-    else if (try font_faces[face].kind == FACE_TRUETYPE) {
-        glyf_face = face; glyf_scale = 8 * 65536; glyf_hint = false;
-        try glyf_add(glyph);
-    } else { fail FontError; }
+    if (try cg_fitted(px)) { try cg_know(face); }
+    try cg_outline(face, glyph);
     if (ft_np == 0 || ft_nc == 0) { return b; }
     int x0 = try ft_x[0]; int x1 = x0; int y0 = try ft_y[0]; int y1 = y0;
     for (int i = 1; i < ft_np; i++) {
@@ -202,7 +311,9 @@ GlyphBitmap mac_draw(int face, int glyph, double px, double low) {
     }
     if (x1 <= x0 || y1 <= y0) { return b; }
     cg_scale = px / upem / 8.0d;
-    cg_turn = try font_faces[face].kind == FACE_CFF ? CG_THICKER : -CG_THICKER;
+    double thick = px < 19.0d ? CG_THICKER_SMALL * px : CG_THICKER;
+    cg_turn = try font_faces[face].kind == FACE_CFF ? thick : -thick;
+    try cg_fit_font(face, px, y1 / 8.0d);
     double left = x0 * cg_scale; double bottom = y0 * cg_scale;
     double tall = (y1 - y0) * cg_scale;
     cg_w = (int)ceil((x1 - x0) * cg_scale) + 2 * CG_PAD;
@@ -212,7 +323,8 @@ GlyphBitmap mac_draw(int face, int glyph, double px, double low) {
     // CoreText puts a small glyph on a part of a pixel sideways, a whole one upwards.
     double parts = fmin(4.0d, fmax(1.0d, ceil(100.0d / 3.0d / px)));
     cg_ox = floor((CG_PAD - left) * parts + 1.0e-9d) / parts;
-    cg_oy = floor(CG_PAD - bottom + 1.0e-9d) + CG_THICKER;
+    cg_base = floor(CG_PAD - bottom + 1.0e-9d);
+    cg_oy = cg_base + thick;
     try cg_fill();
     for (int y = 0; y < cg_h; y++) {
         int at = y * (cg_w + 2);
@@ -341,7 +453,7 @@ struct MacRun { int from; int font; }
 MacRun mac_runs[*];
 byte mac_text[16384]; int mac_text_n;
 int mac_read;                   // the tables were read, by this version of the code
-const int MAC_TABLES = 1;
+const int MAC_TABLES = 2;
 
 void mac_font_add(const byte[] line) {
     MacFont m;
@@ -386,6 +498,11 @@ int mac_file(MacPart p) {
     if (p.len < 1) { return -1; }
     int c = try mac_text[p.at];
     if (c == '*') { return try stand_download(mac_text, p.at + 1, p.len - 1); }
+    if (c == '~') {
+        n = env_read("HOME", path);
+        n = try sput(path, n, mac_text, p.at + 1, p.len - 1);
+        return font_file(path, 0, n) catch -1;
+    }
     n = try sputs(path, 0, c == '+' ? "/System/Library/Fonts/Supplemental/" : "/System/Library/Fonts/");
     int skip = c == '+' ? 1 : 0;
     n = try sput(path, n, mac_text, p.at + skip, p.len - skip);
@@ -432,12 +549,14 @@ int mac_stand(int key, int rune) {
         int mid = (lo + hi) >> 1;
         if (try mac_runs[mid].from <= rune) { lo = mid + 1; } else { hi = mid; }
     }
-    for (int i = lo > 0 ? -1 : 0; i < MAC_FIRST; i++) {
+    // macOS looks for a private character in no other font.
+    bool own = (rune >= 0xE000 && rune < 0xF900) || rune >= 0xF0000;
+    for (int i = lo > 0 ? -1 : 0; i < (own ? 0 : MAC_FIRST); i++) {
         int face = try mac_face(i < 0 ? try mac_runs[lo - 1].font : i, style);
         if (face == -2) { return -2; }
         if (face >= 0 && try font_glyph_of(face, rune) != 0) { return face; }
     }
-    return -1;
+    return try mac_face(MAC_LAST, 0);
 }
 
 // The face of the main font, asked for by name.

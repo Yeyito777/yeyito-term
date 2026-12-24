@@ -20,7 +20,7 @@ log = "python3 %s/buildlog.py" % here
 progs = {
     'nvim': (nvim + [src + '/st.c'], [(1.5, '')] + edit),
     'less': (shell, run(prompt) + run('clear') + run('ls -lG ' + src, 1.5) + run('less ' + src + '/x.c', 1) + keys(' ', 6, .6) + keys(down, 30, .08) + keys('b', 3, .6) + typed('/Window\r') + keys('n', 5, .5) + typed('G') + [(1, 'q')]
-             + run(log + ' 6', 8) + run('bat --color=always --paging=never ' + src + '/arg.h ' + src + '/win.h', 2) + run('git -C ' + src + ' log --oneline --graph --color -40', 2) + run('git -C ' + src + ' diff --color HEAD~3 HEAD | tail -60', 2)),
+             + run(log + ' 6', 8) + run('bat --color=always --paging=never ' + src + '/arg.h ' + src + '/win.h', 2) + run('git --no-pager -C ' + src + ' log --oneline --graph --color -40', 2) + run('git --no-pager -C ' + src + ' diff --color HEAD~3 HEAD | tail -60', 2)),
     'btop': (['btop', '-p', '1'], [(6, '')] + keys(down, 12, .3) + [(4, '\x1b')] + [(3, 'm')] * 2 + [(4, 'q')]),
     'pictures': (shell, run(prompt) + run('clear') + run('python3 %s/../pics.py 14 33' % here, 3) + run('clear', 2) + run('echo between', 1) + run('python3 %s/../pics.py 20 10' % here, 3) + run('seq 1 30', 3) + run('ls -lG ' + src + ' | tail -20', 3)),
     'tmux': (['tmux', '-L', 'stdraw%d' % os.getpid(), '-f', '/dev/null', 'new', 'zsh -f'], [(1, '')] + run('clear') + run(log + ' 40', .5) + [(.5, '\x02%'), (1, '')] + run('btop -p 1', 5) + [(.5, '\x02"'), (1, '')] + run('nvim -n -i NONE ' + src + '/st.h', 1.5)
