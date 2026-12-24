@@ -5,10 +5,12 @@
 # the C plays and counts by what was said, too slow or too fast; the C! by the sound.
 # While a picture is not drawn yet the C! looks again every 10 ms (player_due), where
 # the C may wait longer: counted as well.
+# A clip that ends without a picture has ended when the decoder's thread has said so,
+# at a look later than in the C on a busy machine: at most twice, one that hangs is wrong.
 import re, sys
 a, b = (open(x, errors='replace').read().splitlines() for x in sys.argv[1:3])
 waits = late = 0
-bad = 0; off = 0; loose = 0; said = 0; held = 0
+bad = 0; off = 0; loose = 0; said = 0; held = 0; ends = 0
 RATES = 22050, 44100, 48000
 def misjudged(c, own): return c != own and any(abs(own * a / b - c) <= 30 for a in RATES for b in RATES if a != b)
 def read(s):
@@ -34,7 +36,8 @@ for n in range(max(len(a), len(b))):
             continue
         if p[2:] == q[2:] and p[1] > 0 and misjudged(p[1], q[1]): said += 1; continue
     elif x == y: continue
+    if p and q and ends < 2 and p[1:] == (0, 0, 0) and q[1:] == (-1, 0, 0) and p[0].replace('state=ended', 'state=buffering') == q[0]: ends += 1; continue
     bad += 1
     if bad <= 6: print('line', n, '\n  C  ', x, '\n  C! ', y)
-print("%d lines, %d differ; positions within %d us, %d by timing; %d waits, %d of them apart, %d sooner for a picture not drawn%s" % (len(a), bad, off, loose, waits, late, held, "; %d at a wrong rate that was stated" % said if said else ""))
+print("%d lines, %d differ; positions within %d us, %d by timing; %d waits, %d of them apart, %d sooner for a picture not drawn%s%s" % (len(a), bad, off, loose, waits, late, held, "; %d ended a look later" % ends if ends else "", "; %d at a wrong rate that was stated" % said if said else ""))
 sys.exit(bad > 0)
