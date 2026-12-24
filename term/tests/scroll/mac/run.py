@@ -13,7 +13,11 @@ def part(name, n, every, what):
     parts[name] = (t, t + n * every + 150)
     for i in range(n): T.append((t, what)); t += every
     t += 700
-part('wheel up', 45, 80, 'up'); part('wheel down', 45, 80, 'down'); part('pages up', 12, 250, 'pgup'); part('pages down', 12, 250, 'pgdn')
+if os.environ.get('STARTS'):       # beginnings of glides: each notch and page alone
+    for k in range(5): part(f'notches up {k}', 5, 250, 'up'); t -= 700; part(f'notches down {k}', 5, 250, 'down'); t -= 700; part(f'pages up {k}', 5, 250, 'pgup'); t -= 700; part(f'pages down {k}', 5, 250, 'pgdn'); t -= 700
+else:
+    part('wheel up', 45, 80, 'up'); part('wheel down', 45, 80, 'down')
+    part('pages up', 12, 250, 'pgup'); part('pages down', 12, 250, 'pgdn')
 parts['still'] = (t, t + 1500); t += 1500
 F = f'{D}/{kind}.drive'; open(F, 'w').write(''.join(f'{a} {b}\n' for a, b in T))
 if kind == 'c':
