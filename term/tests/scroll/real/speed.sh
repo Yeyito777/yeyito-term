@@ -25,10 +25,10 @@ run() {     # name, script: into the file `name`
         CBANG_BUDGET=20000000000 count "$cbang" --headless "$p" >"$p.$1"
     done
 }
-for f in "$@"; do
-    size=$(wc -c <"$f")
+for file in "$@"; do     # the first 8 MB: main.cbang holds no more
+    f=$work/bytes; head -c 8000000 "$file" >"$f"; size=$(wc -c <"$f")
     run none 'Z 50 200 1\n'; run all 'Z 50 200 1\nT 1000000\nG 65536\n'
     for t in ref "$st" ${ST_OLD:-}; do
-        p=$work/$(basename "$t"); echo "$(cat "$p.none") $(cat "$p.all")" | awk -v s="$size" -v n="$(basename "$f") $(basename "$t")" '{printf "%-28s %7.1f instructions a byte, %6.1f cycles\n", n, ($3 - $1) / s, ($4 - $2) / s}'
+        p=$work/$(basename "$t"); echo "$(cat "$p.none") $(cat "$p.all")" | awk -v s="$size" -v n="$(basename "$file") $(basename "$t")" '{printf "%-28s %7.1f instructions a byte, %6.1f cycles\n", n, ($3 - $1) / s, ($4 - $2) / s}'
     done
 done
