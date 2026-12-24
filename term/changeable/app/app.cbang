@@ -37,6 +37,7 @@ byte opt_name[256]; int opt_namen;      // -n and -c: what window managers know 
 byte opt_class[256]; int opt_classn;
 bool opt_fixed;                         // -i: a window of fixed size
 bool opt_placed; int opt_x; int opt_y;  // -g's place
+bool opt_right; bool opt_bottom;        // counted from the right, from the bottom
 
 void args_read() {
     int at = 0;
@@ -134,7 +135,8 @@ void app_option(int o, int at, int n) {
     }
 }
 
-// COLSxROWS+X+Y, any part of it.
+// COLSxROWS+X+Y, any part of it. With - for + it is the distance from the right
+// or the bottom; on macOS, as in the C, just a negative number.
 void geometry_option(int at, int n) {
     int v[4];
     int which = 0;
@@ -151,12 +153,14 @@ void geometry_option(int at, int n) {
             which = 2 + places;
             places++;
             minus = c == '-';
+            if (which == 2) { opt_right = minus && !app_mac; } else { opt_bottom = minus && !app_mac; }
         } else { break; }
         k++;
     }
     if (v[0] > 0) { opt_cols = v[0]; }
     if (v[1] > 0) { opt_rows = v[1]; }
-    if (places == 2) { opt_placed = true; opt_x = v[2]; opt_y = v[3]; }
+    if (app_mac && (places < 2 || v[0] <= 0 || v[1] <= 0)) { return; }
+    if (places > 0) { opt_placed = true; opt_x = v[2]; opt_y = v[3]; }
 }
 
 void app_usage() {
@@ -273,7 +277,10 @@ void app_firstframe() {
     app_h = 2 * borderpx + try imax(term.row, 1) * win.ch;
     app_scale = window_scale();
     window_resize(app_w, app_h);
-    if (opt_placed) { window_move(opt_x, opt_y); }
+    if (opt_placed) {
+        int one = app_mac ? try imax(1, (int)window_scale()) : 1;       // macOS counts points
+        window_move(opt_right ? screen_width() - app_w - 2 + opt_x : opt_x * one, opt_bottom ? screen_height() - app_h - 2 + opt_y : opt_y * one);
+    }
     try leastsize();
     if (opt_fixed) { window_resizable(false); }
     if (app_state == 0) { window_show(true); }
@@ -324,6 +331,7 @@ void leastsize() {
     app_cw = win.cw;
     app_ch = win.ch;
     window_min_size(app_cw + 2 * borderpx, app_ch + 2 * borderpx);
+    if (app_mac) { window_steps(app_cw, app_ch); }      // on Linux by the pixel: cells stretch to fill the window
 }
 
 // Take the window's size, if it is another.

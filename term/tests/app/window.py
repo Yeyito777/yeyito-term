@@ -4,6 +4,7 @@ the C st and the C! one, side by side.
 The display is a nested one without a window manager, never one somebody uses.
 The commands get their options appended."""
 import os, re, shlex, subprocess, sys, tempfile, time
+from multiprocessing.pool import ThreadPool
 
 disp = sys.argv[1]
 if disp == ':0':
@@ -70,11 +71,18 @@ class Term:
 
 INSIDE = 'stty size > OUT.x; echo $WINDOWID $TERM $COLORTERM >> OUT.x; env | grep -c "^SDL_" >> OUT.x; mv OUT.x OUT; sleep 2; exit 3'
 bad = 0
-for options in ([], ['-g', '100x30+50+40'], ['-g', '61x17', '-i'], ['-n', 'nam', '-c', 'Cla'], ['-f', 'JetBrains Mono:pixelsize=22']):
+cases =  ([], ['-g', '100x30+50+40'], ['-g', '61x17', '-i'], ['-g', '70x20-30-40'], ['-g', '70x20+11-0'], ['-g', '-0+9'], ['-g', '=60x10+33'], ['-n', 'nam', '-c', 'Cla'], ['-f', 'JetBrains Mono:pixelsize=22'])
+
+
+def both(options):
     terms = [Term(c, options, INSIDE) for c in sys.argv[2:4]]
     facts = [t.facts() for t in terms]
     for t, f in zip(terms, facts):
         f['status'] = t.end()
+    return options, terms, facts
+
+
+for options, terms, facts in ThreadPool(3).imap(both, cases):
     print(options or 'plain', ' the window came after %.2f s, %.2f s' % (terms[0].took, terms[1].took), facts[1] if not options else '')
     for k in facts[0]:
         if facts[0][k] != facts[1][k]:
