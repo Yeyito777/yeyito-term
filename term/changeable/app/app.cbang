@@ -192,8 +192,15 @@ int env_add(byte[] env, int at, const byte[] lit) {
 // Start the program in a directory, "" for the save's or this one's own: the
 // command, or what ttynew() finds for a terminal without one.
 void start_program(const byte[] dir) {
-    byte env[256];
-    int m = try sputs(env, 0, "WINDOWID=");
+    byte env[8192];
+    int m = 0;
+    if (opt_aero) {                     // for st-shell-context.zsh
+        m = try sputs(env, 0, "ST_INHERIT_VIRTUAL_ENV=");
+        m = try sput(env, m, aero_venv, 0, aero_venvn);
+        try env[m] = 0;
+        m++;
+    }
+    m = try sputs(env, m, "WINDOWID=");
     m = try sputi(env, m, window_id());
     try env[m] = 0;
     m++;
@@ -231,9 +238,6 @@ double app_shown;                   // since when it is 3
 bool app_saved;                     // it came from a save
 bool app_ready;                     // app_ahead() is done
 
-// cbang's next floor has spare(): whether this copy waits for a start to take it.
-bool app_spare() { return false; }
-
 // A terminal may be started before anybody wants one. Then only what does not
 // depend on who will want it is done, and the rest in the tick that is told.
 void app_init() {
@@ -244,7 +248,7 @@ void app_init() {
     if (app_mac) { option_is_alt(true); }
     try cmdline_init();
     try smoothscroll_configure(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
-    if (try app_spare()) { app_state = 4; } else { try app_begin(); }
+    if (spare()) { app_state = 4; } else { try app_begin(); }
 }
 
 // Colours, font, shaders: everything a first frame takes, by drawing one.
@@ -309,6 +313,7 @@ void app_begin() {
     else { try tresize(try imax(opt_cols, 1), try imax(opt_rows, 1)); }
     if (opt_orphan && opt_saven == 0) { opt_saven = try persist_find_orphan(opt_save); }
     if (opt_saven > 0) { app_saved = try persist_restore(opt_save, opt_saven); }
+    try aero_begin();
 }
 
 // The window, when the save is loaded.
@@ -384,7 +389,7 @@ void app_tick() {
     }
     if (app_state == 4) {
         if (!app_ready) { try app_ahead(); }
-        if (try app_spare()) { tick_wait(-1); return; }
+        if (spare()) { try aero_ahead(); tick_wait(-1); return; }
         try app_begin();
         if (app_state == 2) { return; }
     }
@@ -395,11 +400,12 @@ void app_tick() {
         app_shown = try now_ms();
     }
     if (app_state == 3) {
-        if (!window_visible() && try now_ms() - app_shown < SHOW_TIMEOUT) { tick_wait(5); return; }
+        if (!opt_aero && !window_visible() && try now_ms() - app_shown < SHOW_TIMEOUT) { tick_wait(5); return; }
         app_state = 1;
         try app_start();
         if (app_state == 2) { return; }
     }
+    if (app_mac) { try aero_tick(); if (app_state == 2) { return; } }
     bool inframe = app_inframe;
     app_inframe = false;
     if (!inframe || !tick_early()) { app_refresh = frame_us(); }
@@ -466,7 +472,7 @@ void app_tick() {
     }
 
     bool show = app_drawing || video || gliding || try xneedframe();
-    app_sleep = TICK_NOTHING;
+    app_sleep = app_mac ? try aero_wait() : TICK_NOTHING;
     if (try tattrset(ATTR_BLINK) != 0) {
         double left = BLINK_TIMEOUT - (now - app_lastblink);
         if (left <= 0.0d) {

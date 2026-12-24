@@ -1,0 +1,127 @@
+// APP. macOS: messages other programs send this terminal through a socket of its
+// own, $HOME/.runtime/st/st-PID/control.sock: macos/control.c and
+// handleControlMessage() of macos/backend.m.
+//
+// A message is its name, a newline and what it says, up to the end of what is sent:
+//   notify, savecmd   what the properties _ST_NOTIFY and _ST_SAVE_CMD are elsewhere
+//   where             answered at once with the directory and the virtualenv of the
+//                     program here, a zero byte after each: for a new terminal that
+//                     is to begin in the same place
+
+const int CTL_CALLERS = 8;
+const double CTL_PATIENCE = 2000.0d;    // for a message to be over
+
+struct CtlCaller { int conn; int n; double since; byte said[65536]; }
+CtlCaller ctl_callers[CTL_CALLERS];
+int ctl_socket;
+int ctl_soon;                       // until then a caller may take, in milliseconds; 0: nobody calls
+
+// Of a text that ends with a zero, as much as there is room for.
+int env_text(const byte[] name, byte[] dst) { return try imin(env_read(name, dst), len(dst) - 1); }
+
+int control_path(int pid, byte[] path) {
+    byte home[512];
+    int homen = try env_text("HOME", home);
+    int n = try sput(path, 0, home, 0, homen);
+    n = try sputs(path, n, "/.runtime/st/st-");
+    n = try sputi(path, n, pid);
+    n = try sputs(path, n, "/control.sock");
+    if (n >= len(path)) { fail TooBig; }
+    try path[n] = 0;
+    return n;
+}
+
+void control_start() {
+    byte path[1024];
+    int n = try control_path(process_id(), path);
+    ctl_socket = local_listen(path) catch { };
+}
+
+void control_stop() {
+    if (ctl_socket == 0) { return; }
+    net_close(ctl_socket) catch { }
+    ctl_socket = 0;
+}
+
+// The virtualenv the shell here last said it uses (st-shell-context.zsh), if it
+// is still there.
+int control_venv(byte[] dst) {
+    byte path[1024];
+    byte home[512];
+    int homen = try env_text("HOME", home);
+    int n = try sput(path, 0, home, 0, homen);
+    n = try sputs(path, n, "/.cache/st-shell-context/");
+    n = try sputi(path, n, process_id());
+    n = try sputs(path, n, "-");
+    n = try sputi(path, n, try ttypid());
+    n = try sputs(path, n, ".venv");
+    if (n >= len(path)) { return 0; }
+    try path[n] = 0;
+    int got = disk_read(path, 0L, dst) catch { return 0; }
+    int end = 0;
+    while (end < got && try dst[end] != '\n' && try dst[end] != 0) { end++; }
+    if (end == got || end == 0 || try dst[0] != '/' || end + 24 > len(path)) { return 0; }
+    n = try sput(path, 0, dst, 0, end);
+    n = try sputs(path, n, "/bin/activate");
+    try path[n] = 0;
+    long size = disk_size(path) catch { return 0; }
+    return end;
+}
+
+void control_where(int conn) {
+    byte out[8192];
+    byte part[4096];
+    int n = core_pty != 0 ? pty_dir(core_pty, part) : 0;
+    int k = try sput(out, 0, part, 0, n);
+    try out[k] = 0;
+    k++;
+    n = try control_venv(part);
+    k = try sput(out, k, part, 0, n);
+    try out[k] = 0;
+    k++;
+    tcp_send(conn, out, k) catch { }
+}
+
+void control_said(int i) {
+    int n = try ctl_callers[i].n;
+    if (try sbegins(ctl_callers[i].said, 0, n, "notify\n") || try sbegins(ctl_callers[i].said, 0, n, "savecmd\n")) {
+        bool notify = try ctl_callers[i].said[0] == 'n';
+        int from = notify ? 7 : 8;
+        byte text[65536];
+        int m = try sput(text, 0, ctl_callers[i].said, from, n - from);
+        if (m == 0) { return; }
+        if (notify) { try notif_show(text, m); app_drawing = true; } else { try persist_set_save_cmd(text, 0, m); }
+    }
+}
+
+void control_tick() {
+    ctl_soon = 0;
+    if (ctl_socket == 0) { return; }
+    double now = try now_ms();
+    for (int i = 0; i < CTL_CALLERS; i++) {
+        if (try ctl_callers[i].conn != 0) { continue; }
+        int conn = tcp_accept(ctl_socket) catch { };
+        if (conn <= 0) { break; }
+        try ctl_callers[i].conn = conn;
+        try ctl_callers[i].n = 0;
+        try ctl_callers[i].since = now;
+    }
+    for (int i = 0; i < CTL_CALLERS; i++) {
+        int conn = try ctl_callers[i].conn;
+        if (conn == 0) { continue; }
+        bool over = now - try ctl_callers[i].since > CTL_PATIENCE;
+        while (!over) {
+            byte piece[4096];
+            int got = tcp_recv(conn, piece) catch { got = -1; }
+            if (got == 0) { break; }
+            if (got < 0) { try control_said(i); over = true; break; }
+            int at = try ctl_callers[i].n;
+            if (at + got > 65536) { over = true; break; }
+            for (int j = 0; j < got; j++) { try ctl_callers[i].said[at + j] = try piece[j]; }
+            try ctl_callers[i].n = at + got;
+            if (try sis(ctl_callers[i].said, 0, at + got, "where\n")) { try control_where(conn); over = true; }
+        }
+        if (over) { net_close(conn) catch { } try ctl_callers[i].conn = 0; }
+        else { ctl_soon = 200; }
+    }
+}

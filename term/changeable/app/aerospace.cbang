@@ -1,0 +1,544 @@
+// APP. macOS: a terminal that opens on the AeroSpace workspace in front, with
+// the focus: st-aerospace-launch, macos/aerospace_launch.c.
+//
+// AeroSpace is asked over its own socket (macos/aerospace.h has the protocol): on
+// one connection it tells of its events, on the other it takes commands. The
+// first event is where the focus was when this terminal was asked for, and there
+// it belongs, wherever the user goes meanwhile. The window is on the screen but
+// not to be seen until AeroSpace has placed it and given it the focus. Whatever
+// goes wrong, it is shown in the end.
+
+const int AERO_EVENTS = 0;
+const int AERO_COMMANDS = 1;
+const double AERO_PATIENCE = 6000.0d;       // milliseconds for each step
+const double AERO_NEIGHBOUR = 300.0d;       // for the terminal in front to say where it is
+const double AERO_FOCUS = 1000.0d;          // for the focus to come once AeroSpace has given it
+const int AERO_LOG = 65536;
+
+const int AERO_NOT = 0;
+const int AERO_WHERE = 1;                   // the workspace and the directory are asked for
+const int AERO_DETECT = 2;                  // the program runs; AeroSpace has yet to see the window
+const int AERO_PLACE = 3;                   // it was told to give it the focus
+const int AERO_SHOW = 4;                    // the focus is on its way
+
+struct AeroLink {
+    int conn;
+    bool greeted;                           // its server's version has come
+    bool over;                              // closed, or not to be understood
+    int nin; int nout;
+    byte heard[65536];
+    byte unsent[8192];                        // what it has not taken yet
+}
+AeroLink aero_links[2];
+int aero_step;
+double aero_from;                           // when this terminal was asked for
+double aero_since;                          // when the step began
+double aero_asknext;                        // when AeroSpace is asked for the window, if it does not tell
+double aero_askwait;
+byte aero_target[256]; int aero_targetn;    // the workspace
+byte aero_dir[4096]; int aero_dirn;         // where the program is to begin
+byte aero_venv[4096]; int aero_venvn;       // and in which virtualenv
+bool aero_dirknown;
+int aero_neighbour;                         // connection to the terminal in front
+double aero_neighboursince;
+byte aero_said[8192]; int aero_saidn;
+bool aero_asked;                            // a command is out: its answer comes
+bool aero_seen;                             // AeroSpace has told of this window, on this workspace
+byte aero_seenat[256]; int aero_seenn;
+bool aero_moved;
+bool aero_told;                             // while waiting ahead of need: AeroSpace knows of this program
+byte aero_line[1024]; int aero_linen;       // this launch in data/launch.log
+
+// ---- JSON: one member of an object ----
+
+int json_blank(const byte[] s, int at, int end) {
+    while (at < end && (try s[at] == ' ' || try s[at] == '\n' || try s[at] == '\t' || try s[at] == '\r')) { at++; }
+    return at;
+}
+
+// Behind the value at s[at].
+int json_skip(const byte[] s, int at, int end) {
+    int nest = 0;
+    while (at < end) {
+        int c = try s[at];
+        if (c == '"') {
+            at++;
+            while (at < end && try s[at] != '"') { at += try s[at] == '\\' ? 2 : 1; }
+            at++;
+        } else if (c == '{' || c == '[') { nest++; at++; }
+        else if (c == '}' || c == ']') { if (nest == 0) { return at; } nest--; at++; }
+        else if (c == ',' && nest == 0) { return at; }
+        else { at++; continue; }
+        if (nest == 0) { return try imin(at, end); }
+    }
+    return end;
+}
+
+int json_hex(const byte[] s, int at, int end) {
+    int v = 0;
+    for (int i = 0; i < 4 && at + i < end; i++) {
+        int c = try s[at + i];
+        v = v * 16 + (c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : 0);
+    }
+    return v;
+}
+
+// Where in s[from..end) the value of a member begins, or -1.
+int json_member(const byte[] s, int from, int end, const byte[] key) {
+    int at = try json_blank(s, from, end);
+    if (at >= end || try s[at] != '{') { return -1; }
+    at++;
+    while (at < end) {
+        at = try json_blank(s, at, end);
+        if (at >= end || try s[at] != '"') { return -1; }
+        int next = try json_skip(s, at, end);
+        bool found = try sis(s, at + 1, next - at - 2, key);
+        at = try json_blank(s, next, end);
+        if (at >= end || try s[at] != ':') { return -1; }
+        at = try json_blank(s, at + 1, end);
+        if (found) { return at; }
+        at = try json_blank(s, try json_skip(s, at, end), end);
+        if (at >= end || try s[at] != ',') { return -1; }
+        at++;
+    }
+    return -1;
+}
+
+// A text: its length in dst, or -1 if there is none.
+int json_text(const byte[] s, int from, int end, const byte[] key, byte[] dst) {
+    int at = try json_member(s, from, end, key);
+    if (at < 0 || at >= end || try s[at] != '"') { return -1; }
+    at++;
+    int n = 0;
+    while (at < end && try s[at] != '"') {
+        int c = try s[at];
+        at++;
+        if (c == '\\' && at < end) {
+            int e = try s[at];
+            at++;
+            switch (e) {
+                case 'n': c = '\n';
+                case 't': c = '\t';
+                case 'r': c = '\r';
+                case 'b': c = 8;
+                case 'f': c = 12;
+                case 'u':
+                    int u = try json_hex(s, at, end);
+                    at += 4;
+                    if (u >= 0xD800 && u < 0xDC00 && at + 6 <= end && try s[at] == '\\' && try s[at + 1] == 'u') {
+                        u = 0x10000 + ((u & 0x3FF) << 10) + (try json_hex(s, at + 2, end) & 0x3FF);
+                        at += 6;
+                    }
+                    byte text[4];
+                    int m = try utf8encode(u, text, 0);
+                    n = try sput(dst, n, text, 0, m);
+                    continue;
+                default: c = e;
+            }
+        }
+        if (n < len(dst)) { try dst[n] = (byte)c; n++; }
+    }
+    return n;
+}
+
+int json_int(const byte[] s, int from, int end, const byte[] key, int none) {
+    int at = try json_member(s, from, end, key);
+    if (at < 0 || at >= end) { return none; }
+    int c = try s[at];
+    return c == '-' || (c >= '0' && c <= '9') ? try satoi(s, at, end - at) : none;
+}
+
+int json_quote(byte[] dst, int at, const byte[] s, int n) {
+    at = try sputs(dst, at, "\"");
+    for (int i = 0; i < n; i++) {
+        int c = try s[i];
+        if (c == '"' || c == '\\') { at = try sputs(dst, at, "\\"); }
+        if (c >= 32) { at = try sput(dst, at, s, i, 1); }
+    }
+    return try sputs(dst, at, "\"");
+}
+
+// ---- the two connections ----
+
+bool aero_open(int which) {
+    byte path[512];
+    int n = env_read("ST_AEROSPACE_SOCKET", path);
+    if (n <= 0 || n >= len(path)) {
+        byte user[256];
+        int usern = try env_text("USER", user);
+        n = try sputs(path, 0, "/tmp/bobko.aerospace-");
+        n = try sput(path, n, user, 0, usern);
+        n = try sputs(path, n, ".sock");
+    }
+    if (n >= len(path)) { return false; }
+    try path[n] = 0;
+    int conn = local_connect(path) catch { return false; }
+    try aero_links[which].conn = conn;
+    try aero_links[which].greeted = false;
+    try aero_links[which].over = false;
+    try aero_links[which].nin = 0;
+    try aero_links[which].nout = 4;
+    try aero_links[which].unsent[0] = 1;       // the version of the protocol
+    for (int i = 1; i < 4; i++) { try aero_links[which].unsent[i] = 0; }
+    return true;
+}
+
+void aero_close(int which) {
+    int conn = try aero_links[which].conn;
+    if (conn != 0) { net_close(conn) catch { } }
+    try aero_links[which].conn = 0;
+    try aero_links[which].over = true;
+}
+
+// Send a command: its words, with a blank between them. %w stands for this
+// window, %p for this program, %t for the workspace aimed at; in what lists are
+// to be made of, %{...}, a _ is a blank.
+void aero_say(int which, const byte[] words) {
+    if (try aero_links[which].conn == 0) { return; }
+    byte body[4096];
+    int n = try sputs(body, 0, "{\"args\":[");
+    int at = 0;
+    while (at < len(words)) {
+        byte word[256];
+        int m = 0;
+        while (at < len(words) && try words[at] != ' ') {
+            int c = try words[at];
+            try word[m] = (byte)(c == '_' ? ' ' : c);
+            m++;
+            at++;
+        }
+        at++;
+        if (try sis(word, 0, m, "%w")) { m = try sputi(word, 0, window_id()); }
+        else if (try sis(word, 0, m, "%p")) { m = try sputi(word, 0, process_id()); }
+        else if (try sis(word, 0, m, "%t")) { m = try sput(word, 0, aero_target, 0, aero_targetn); }
+        n = try json_quote(body, n, word, m);
+        if (at < len(words)) { n = try sputs(body, n, ","); }
+    }
+    n = try sputs(body, n, "],\"stdin\":\"\",\"windowId\":");
+    byte value[256];
+    int m = try env_text("AEROSPACE_WINDOW_ID", value);
+    bool digits = m > 0 && m < 11;
+    for (int i = 0; i < m; i++) { if (try value[i] < '0' || try value[i] > '9') { digits = false; } }
+    if (digits) { n = try sput(body, n, value, 0, m); } else { n = try sputs(body, n, "null"); }
+    n = try sputs(body, n, ",\"workspace\":");
+    m = try env_text("AEROSPACE_WORKSPACE", value);
+    if (m > 0) { n = try json_quote(body, n, value, m); } else { n = try sputs(body, n, "null"); }
+    n = try sputs(body, n, "}");
+
+    int to = try aero_links[which].nout;
+    if (to + 4 + n > 8192 || n >= len(body)) { try aero_close(which); return; }
+    for (int i = 0; i < 4; i++) { try aero_links[which].unsent[to + i] = (byte)((n >> (8 * i)) & 255); }
+    for (int i = 0; i < n; i++) { try aero_links[which].unsent[to + 4 + i] = try body[i]; }
+    try aero_links[which].nout = to + 4 + n;
+}
+
+// Send and take what can be, now.
+void aero_move(int which) {
+    int conn = try aero_links[which].conn;
+    if (conn == 0) { return; }
+    int nout = try aero_links[which].nout;
+    if (nout > 0) {
+        int sent = tcp_send(conn, aero_links[which].unsent, nout) catch { try aero_close(which); return; }
+        for (int i = sent; i < nout; i++) { try aero_links[which].unsent[i - sent] = try aero_links[which].unsent[i]; }
+        try aero_links[which].nout = nout - sent;
+    }
+    while (true) {
+        byte piece[4096];
+        int got = tcp_recv(conn, piece) catch { got = -1; }
+        if (got == 0) { break; }
+        int at = try aero_links[which].nin;
+        if (got < 0 || at + got > 65536) { try aero_close(which); return; }
+        for (int i = 0; i < got; i++) { try aero_links[which].heard[at + i] = try piece[i]; }
+        try aero_links[which].nin = at + got;
+        if (!try aero_links[which].greeted && try aero_links[which].nin >= 4) {
+            if (try aero_number(which) != 1) { try aero_close(which); return; }
+            try aero_links[which].greeted = true;
+            try aero_drop(which, 4);
+        }
+    }
+}
+
+int aero_number(int which) {
+    int v = 0;
+    for (int i = 3; i >= 0; i--) { v = (v << 8) | try aero_links[which].heard[i]; }
+    return v;
+}
+
+void aero_drop(int which, int n) {
+    int all = try aero_links[which].nin;
+    for (int i = n; i < all; i++) { try aero_links[which].heard[i - n] = try aero_links[which].heard[i]; }
+    try aero_links[which].nin = all - n;
+}
+
+// The length of the next message, which begins at in[4]; -1 if none is complete.
+// aero_drop() it, and 4, when it is read.
+int aero_message(int which) {
+    if (!try aero_links[which].greeted || try aero_links[which].nin < 4) { return -1; }
+    int n = try aero_number(which);
+    if (n < 0 || n > 65532) { try aero_close(which); return -1; }
+    return try aero_links[which].nin >= 4 + n ? n : -1;
+}
+
+// The answer to a command, if it has come: its exit code, what it printed in dst.
+int aero_answered; int aero_outn;
+bool aero_answer(byte[] dst) {
+    int n = try aero_message(AERO_COMMANDS);
+    if (n < 0) { return false; }
+    aero_answered = try json_int(aero_links[AERO_COMMANDS].heard, 4, 4 + n, "exitCode", 1);
+    aero_outn = try imax(0, try json_text(aero_links[AERO_COMMANDS].heard, 4, 4 + n, "stdout", dst));
+    try aero_drop(AERO_COMMANDS, 4 + n);
+    aero_asked = false;
+    return true;
+}
+
+void aero_ask(const byte[] words) {
+    try aero_say(AERO_COMMANDS, words);
+    aero_asked = true;
+}
+
+// ---- a launch ----
+
+// Milliseconds since the terminal was asked for, for the log.
+void aero_mark(const byte[] what) {
+    aero_linen = try sputs(aero_line, aero_linen, " ");
+    aero_linen = try sputs(aero_line, aero_linen, what);
+    aero_linen = try sputs(aero_line, aero_linen, "=");
+    aero_linen = try sputi(aero_line, aero_linen, (int)(try now_ms() - aero_from));
+}
+
+void aero_setdir(const byte[] s, int from, int n) {
+    aero_dirn = try sput(aero_dir, 0, s, from, try imin(n, len(aero_dir) - 1));
+    try aero_dir[aero_dirn] = 0;
+}
+
+// When the arguments are read and before the window is shown.
+void aero_begin() {
+    if (!app_mac) { return; }
+    try control_start();
+    if (!opt_aero) { return; }
+    aero_from = app_ready ? try now_ms() : 0.0d;
+    int date[6];
+    local_time(date);
+    aero_linen = 0;
+    for (int i = 0; i < 6; i++) {
+        if (i > 0) { aero_linen = try sputs(aero_line, aero_linen, i < 3 ? "-" : i == 3 ? " " : ":"); }
+        if (try date[i] < 10) { aero_linen = try sputs(aero_line, aero_linen, "0"); }
+        aero_linen = try sputi(aero_line, aero_linen, try date[i]);
+    }
+    aero_linen = try sputs(aero_line, aero_linen, app_ready ? " warm" : " cold");
+    byte home[1024];
+    int homen = try env_text("HOME", home);
+    if (opt_dirn > 0) { try aero_setdir(opt_dir, 0, opt_dirn); } else { try aero_setdir(home, 0, homen); }
+    aero_dirknown = !opt_inherit;
+    aero_step = AERO_WHERE;
+    aero_since = try now_ms();
+    if (!try aero_open(AERO_EVENTS) || !try aero_open(AERO_COMMANDS)) {
+        try aero_close(AERO_EVENTS);
+        aero_step = AERO_NOT;
+        opt_aero = false;                   // no AeroSpace here: a window like any other
+        try sput(opt_dir, 0, aero_dir, 0, aero_dirn + 1);
+        opt_dirn = aero_dirn;
+        return;
+    }
+    window_opacity(0.0);
+    try aero_say(AERO_EVENTS, "subscribe focus-changed window-detected");
+    if (opt_inherit) { try aero_ask("list-windows --focused --format %{app-bundle-id}_%{app-pid}"); }
+    try aero_move(AERO_EVENTS);
+    try aero_move(AERO_COMMANDS);
+}
+
+// Something went wrong, or all is done: the window is there to be seen.
+void aero_end(const byte[] how) {
+    window_opacity(1.0);
+    aero_step = AERO_NOT;
+    try aero_close(AERO_EVENTS);
+    try aero_close(AERO_COMMANDS);
+    if (aero_neighbour != 0) { net_close(aero_neighbour) catch { } aero_neighbour = 0; }
+    try aero_mark("shown");
+    if (aero_moved) { aero_linen = try sputs(aero_line, aero_linen, " moved"); }
+    aero_linen = try sputs(aero_line, aero_linen, " ");
+    aero_linen = try sputs(aero_line, aero_linen, how);
+    aero_linen = try sputs(aero_line, aero_linen, "\n");
+    byte log[AERO_LOG];
+    int n = file_read("launch.log", log) catch { n = 0; }
+    int from = 0;
+    if (n + aero_linen > len(log)) {        // the older half goes
+        from = n / 2;
+        while (from < n && try log[from] != '\n') { from++; }
+        from++;
+        for (int i = from; i < n; i++) { try log[i - from] = try log[i]; }
+        n -= from;
+    }
+    n = try sput(log, n, aero_line, 0, aero_linen);
+    file_write("launch.log", log, n) catch { }
+}
+
+// What the terminal in front says of its program: directory and virtualenv.
+void aero_ask_neighbour(const byte[] out, int n) {
+    byte name[32];
+    int k = try sputs(name, 0, "io.yeyito.st ");
+    aero_dirknown = true;
+    if (!try sbegins(out, 0, n, "io.yeyito.st ")) { return; }
+    int pid = try satoi(out, k, n - k);
+    if (pid <= 0) { return; }
+    byte path[1024];
+    k = try control_path(pid, path);
+    aero_neighbour = local_connect(path) catch { return; }
+    tcp_send(aero_neighbour, "where\n", 6) catch { }
+    aero_neighboursince = try now_ms();
+    aero_dirknown = false;
+}
+
+void aero_hear_neighbour() {
+    bool over = try now_ms() - aero_neighboursince > AERO_NEIGHBOUR;
+    while (!over) {
+        byte piece[4096];
+        int got = tcp_recv(aero_neighbour, piece) catch { got = -1; }
+        if (got == 0) { break; }
+        if (got < 0) { over = true; break; }
+        aero_saidn = try sput(aero_said, aero_saidn, piece, 0, got);
+    }
+    int first = 0;
+    while (first < aero_saidn && try aero_said[first] != 0) { first++; }
+    int second = first + 1;
+    while (second < aero_saidn && try aero_said[second] != 0) { second++; }
+    if (second < aero_saidn) {
+        over = true;
+        if (first > 0) { try aero_setdir(aero_said, 0, first); }
+        aero_venvn = try sput(aero_venv, 0, aero_said, first + 1, second - first - 1);
+    }
+    if (over) {
+        net_close(aero_neighbour) catch { }
+        aero_neighbour = 0;
+        aero_dirknown = true;
+    }
+}
+
+void aero_settarget(const byte[] s, int n) {
+    aero_targetn = 0;
+    while (aero_targetn < n && aero_targetn < len(aero_target) && try s[aero_targetn] != '\n') {
+        try aero_target[aero_targetn] = try s[aero_targetn];
+        aero_targetn++;
+    }
+}
+
+void aero_next(int step) { aero_step = step; aero_since = try now_ms(); }
+
+// AeroSpace has the window, on this workspace: it gets the focus where it belongs.
+void aero_place(const byte[] s, int at, int n) {
+    try aero_mark("detected");
+    aero_moved = n != aero_targetn;
+    for (int i = 0; i < n && !aero_moved; i++) { aero_moved = try s[at + i] != try aero_target[i]; }
+    try aero_ask(aero_moved ? "move-node-to-workspace --focus-follows-window --window-id %w %t" : "focus --window-id %w");
+    try aero_next(AERO_PLACE);
+}
+
+// What AeroSpace says of itself, as far as it matters here.
+void aero_hear() {
+    byte name[64];
+    byte workspace[256];
+    while (true) {
+        int n = try aero_message(AERO_EVENTS);
+        if (n < 0) { return; }
+        int k = try json_text(aero_links[AERO_EVENTS].heard, 4, 4 + n, "_event", name);
+        int m = try json_text(aero_links[AERO_EVENTS].heard, 4, 4 + n, "workspace", workspace);
+        int id = try json_int(aero_links[AERO_EVENTS].heard, 4, 4 + n, "windowId", 0);
+        try aero_drop(AERO_EVENTS, 4 + n);
+        if (k < 0) { try aero_close(AERO_EVENTS); return; }     // an answer: it does not tell of events
+        if (aero_targetn == 0 && m > 0 && try sis(name, 0, k, "focus-changed")) { try aero_settarget(workspace, m); }
+        if (id == window_id() && try sis(name, 0, k, "window-detected")) {
+            aero_seen = true;
+            aero_seenn = try sput(aero_seenat, 0, workspace, 0, try imax(m, 0));
+        }
+    }
+}
+
+// Whether the list says where this window is.
+void aero_find(const byte[] out, int n) {
+    int at = 0;
+    while (at < n) {
+        int end = at;
+        int blank = -1;
+        while (end < n && try out[end] != '\n') { if (blank < 0 && try out[end] == ' ') { blank = end; } end++; }
+        if (blank > 0 && try satoi(out, at, blank - at) == window_id()) { try aero_place(out, blank + 1, end - blank - 1); return; }
+        at = end + 1;
+    }
+}
+
+// In every tick once the window is there, until all is done.
+void aero_tick() {
+    try control_tick();
+    if (aero_step == AERO_NOT) { return; }
+    try aero_move(AERO_EVENTS);
+    try aero_move(AERO_COMMANDS);
+    double now = try now_ms();
+    double took = now - aero_since;
+    byte out[65536];
+    try aero_hear();
+    bool answered = aero_asked && try aero_answer(out);
+    if (aero_asked && try aero_links[AERO_COMMANDS].over) { answered = true; aero_asked = false; aero_answered = 1; aero_outn = 0; }
+
+    if (aero_step == AERO_WHERE) {
+        if (aero_neighbour != 0) { try aero_hear_neighbour(); }
+        else if (!aero_dirknown && (answered || took > AERO_NEIGHBOUR)) {
+            try aero_ask_neighbour(out, answered && aero_answered == 0 ? aero_outn : 0);
+            answered = false;
+        }
+        if (aero_dirknown && aero_targetn == 0 && try aero_links[AERO_EVENTS].over) {   // it will not tell: ask
+            if (answered) { try aero_settarget(out, aero_outn); if (aero_targetn == 0) { took = AERO_PATIENCE + 1.0d; } }
+            else if (!aero_asked) { try aero_ask("list-workspaces --focused"); }
+        }
+        bool late = took > AERO_PATIENCE;
+        if (!aero_dirknown || (aero_targetn == 0 && !late)) { return; }
+        try aero_mark("start");
+        try start_program(aero_dir);
+        if (app_state == 2) { return; }
+        if (late) { try aero_end("no workspace"); return; }
+        try aero_next(AERO_DETECT);
+        aero_askwait = 500.0d;
+        aero_asknext = now + aero_askwait;
+    }
+    if (aero_step == AERO_DETECT) {
+        if (aero_seen) { try aero_place(aero_seenat, 0, aero_seenn); return; }
+        // Asking too often would hold up what it is asked for: it looks for new
+        // windows at the end of each question.
+        if (answered && aero_answered == 0) { try aero_find(out, aero_outn); if (aero_step != AERO_DETECT) { return; } }
+        if (took > AERO_PATIENCE) { try aero_end("not detected"); return; }
+        if (now >= aero_asknext && !aero_asked) {
+            if (try aero_links[AERO_COMMANDS].over && !try aero_open(AERO_COMMANDS)) { try aero_end("no connection"); return; }
+            try aero_ask("list-windows --monitor all --pid %p --format %{window-id}_%{workspace}");
+            aero_askwait *= 2.0d;
+            aero_asknext = now + aero_askwait;
+        }
+        return;
+    }
+    if (aero_step == AERO_PLACE) {
+        if (took > AERO_PATIENCE) { try aero_end("not placed"); return; }
+        if (!answered) { return; }
+        if (aero_answered != 0) { try aero_end("refused"); return; }
+        try aero_mark("placed");
+        try aero_next(AERO_SHOW);
+    }
+    if (aero_step == AERO_SHOW && (window_focused() || took > AERO_FOCUS)) { try aero_end(window_focused() ? "ok" : "no focus"); }
+}
+
+// How long a tick may sleep meanwhile; TICK_NOTHING for until something happens.
+int aero_wait() {
+    if (aero_step == AERO_NOT) { return ctl_soon > 0 ? ctl_soon : TICK_NOTHING; }
+    if (aero_step == AERO_DETECT) { return try iclamp((int)(aero_asknext - try now_ms()), 1, 250); }
+    return 50;
+}
+
+// Started ahead of need: AeroSpace gives up on a program that is busy starting.
+// Asked for the programs once more, it looks again, and then sees the window as
+// soon as it opens.
+void aero_ahead() {
+    if (!app_mac || aero_told) { return; }
+    if (try aero_links[AERO_COMMANDS].conn == 0) {
+        if (!try aero_open(AERO_COMMANDS)) { aero_told = true; return; }
+        try aero_ask("list-apps");
+    }
+    byte out[65536];
+    try aero_move(AERO_COMMANDS);
+    if (try aero_answer(out) || try aero_links[AERO_COMMANDS].over) { try aero_close(AERO_COMMANDS); aero_told = true; aero_asked = false; }
+}
