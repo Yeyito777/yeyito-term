@@ -69,7 +69,7 @@ class Term:
             return 'still there'
 
 
-INSIDE = 'stty size > OUT.x; echo $WINDOWID $TERM $COLORTERM >> OUT.x; env | grep -c "^SDL_" >> OUT.x; mv OUT.x OUT; sleep 2; exit 3'
+INSIDE = 'W=0; trap "W=1\\$W" WINCH; stty size > OUT.x; sleep 0.7; echo signals $W >> OUT.x; stty size >> OUT.x; echo $WINDOWID $TERM $COLORTERM >> OUT.x; env | grep -c "^SDL_" >> OUT.x; mv OUT.x OUT; sleep 2; exit 3'
 bad = 0
 cases =  ([], ['-g', '100x30+50+40'], ['-g', '61x17', '-i'], ['-g', '70x20-30-40'], ['-g', '70x20+11-0'], ['-g', '-0+9'], ['-g', '=60x10+33'], ['-n', 'nam', '-c', 'Cla'], ['-f', 'JetBrains Mono:pixelsize=22'])
 

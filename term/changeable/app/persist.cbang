@@ -12,6 +12,7 @@ const int PS_BLOCKS = 32;           // HISTSIZE / PS_BLOCK
 const int PS_VERSION = 1;
 const int PS_HEAD = 60;
 const long PS_KEEP = 172800000L;    // what is left of a terminal that is gone is kept two days
+const double PS_SWEEPAFTER = 3000.0d;    // milliseconds after the start
 const int PS_SPARE = 9000000;       // of the tick's budget, what other work keeps
 
 byte ps_name[64]; int ps_namen;     // 0: not saving
@@ -356,8 +357,7 @@ bool ps_loadc() {
 
 // ---- whose save is whose ----
 
-// A name of its own for this terminal's saves, and away with what is left of
-// terminals gone for long.
+// A name of its own for this terminal's saves.
 void persist_init() {
     int n = try sputs(ps_name, 0, "st-");
     long now = utc_ms();
@@ -368,8 +368,7 @@ void persist_init() {
     ps_namen = try sputi(ps_name, n, copy_number());
     try ps_copyfile();
     file_write(ps_path, ps_name, ps_namen) catch { }
-    byte none[64];
-    try ps_orphan(none, true);
+    ps_sweepat = try now_ms() + PS_SWEEPAFTER;
 }
 
 // dwm starts this again after it was restarted itself.
@@ -386,33 +385,57 @@ int ps_time(const byte[] name, int n) {         // when that save was made, in s
     return size > 12 ? try get_int(ps_buf, 8) : 0;
 }
 
-// The newest save of a terminal that is gone; with sweep, remove the old ones.
-int ps_orphan(byte[] dst, bool sweep) {
-    byte names[262144];
-    int n = file_names(names);
-    if (n > len(names)) {           // the last name may be cut off
-        n = len(names);
-        while (n > 0 && try names[n - 1] != '\n') { n--; }
+byte ps_names[262144]; int ps_namesn;       // the files there are, a name on each line
+int ps_namesat;                             // the next to look at
+double ps_sweepat;                          // when to look for old ones; 0: that is done
+
+void ps_list() {
+    ps_namesat = 0;
+    ps_namesn = file_names(ps_names);
+    if (ps_namesn > len(ps_names)) {        // the last name may be cut off
+        ps_namesn = len(ps_names);
+        while (ps_namesn > 0 && try ps_names[ps_namesn - 1] != '\n') { ps_namesn--; }
     }
-    int now = (int)(utc_ms() / 1000L);
-    int best = 0;
-    int bestn = 0;
-    int at = 0;
-    while (at < n) {
-        int end = at;
-        while (end < n && try names[end] != '\n') { end++; }
-        int m = end - at - 5;
-        int from = at;
-        at = end + 1;
-        if (m < 4 || m > 40 || !try sbegins(names, from, m, "st-") || !try sis(names, from + m, 5, ".save")) { continue; }
+}
+
+// The next save, the part of its files' names that is the same, in dst; 0 for a
+// file that is none. main: only by the file each save has, not its history too.
+int ps_nextname(byte[] dst, bool main) {
+    int from = ps_namesat;
+    int end = from;
+    int dot = -1;
+    while (end < ps_namesn && try ps_names[end] != '\n') { if (try ps_names[end] == '.') { dot = end; } end++; }
+    ps_namesat = end + 1;
+    int m = dot - from;
+    if (m < 4 || m > 40 || !try sbegins(ps_names, from, m, "st-")) { return 0; }
+    if (!try sis(ps_names, dot, end - dot, ".save") && (main || try ps_names[dot + 1] != 'h')) { return 0; }
+    return try sput(dst, 0, ps_names, from, m);
+}
+
+// Once, a while after the start: away with what is left of terminals gone for
+// long, a few files at a time, and not while there is something to draw. Returns
+// when it wants to go on, in milliseconds, or -1.
+double persist_sweep(double now, bool busy) {
+    if (ps_sweepat == 0.0d) { return -1.0d; }
+    if (now < ps_sweepat) { return ps_sweepat - now; }
+    if (busy) { return 20.0d; }
+    if (ps_namesn == 0) { try ps_list(); }
+    int today = (int)(utc_ms() / 1000L);
+    for (int i = 0; i < 4 && ps_namesat < ps_namesn; i++) {
         byte name[64];
-        try sput(name, 0, names, from, m);
-        if (try ps_alive(name, m)) { continue; }
-        int time = try ps_time(name, m);
-        if (sweep) { if (now - time > (int)(PS_KEEP / 1000L)) { try ps_remove(name, m); } }
-        else if (time > best) { best = time; bestn = try sput(dst, 0, name, 0, m); }
+        int n = try ps_nextname(name, false);
+        if (n == 0 || try ps_alive(name, n)) { continue; }
+        // the save's time, or if only its history is left, the time in its name
+        int time = try ps_time(name, n);
+        for (int k = 3; time == 0 && k < n && try name[k] >= '0' && try name[k] <= '9'; k++) {
+            if (k + 1 == n || try name[k + 1] == '-') { time = try satoi(name, 3, k - 5); }
+        }
+        if (today - time > (int)(PS_KEEP / 1000L)) { try ps_remove(name, n); break; }
     }
-    return bestn;
+    if (ps_namesat < ps_namesn) { return 20.0d; }
+    ps_sweepat = 0.0d;
+    ps_namesn = 0;
+    return -1.0d;
 }
 
 // Whether the terminal of this save is still open: it has the copy number the
@@ -437,7 +460,21 @@ bool ps_alive(const byte[] name, int n) {
     return true;
 }
 
-int persist_find_orphan(byte[] dst) { return try ps_orphan(dst, false); }
+// The newest save of a terminal that is gone.
+int persist_find_orphan(byte[] dst) {
+    int best = 0;
+    int bestn = 0;
+    try ps_list();
+    while (ps_namesat < ps_namesn) {
+        byte name[64];
+        int n = try ps_nextname(name, true);
+        if (n == 0 || try ps_alive(name, n)) { continue; }
+        int time = try ps_time(name, n);
+        if (time > best) { best = time; bestn = try sput(dst, 0, name, 0, n); }
+    }
+    ps_namesn = 0;
+    return bestn;
+}
 
 // The program ended by itself: nothing to come back to.
 void persist_cleanup() {

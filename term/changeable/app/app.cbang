@@ -236,6 +236,7 @@ void start_program(const byte[] dir) {
 
 // 4 started ahead of need, 0 a save is being loaded, 3 the window comes on the screen, 1 running, 2 over
 int app_state;
+double app_ended;                   // since when the pty is closed
 double app_shown;                   // since when it is 3
 bool app_saved;                     // it came from a save
 bool app_ready;                     // app_ahead() is done
@@ -434,6 +435,9 @@ void app_tick() {
     if (clip_more) { more = true; }
     if (win_urgent && (win.mode & MODE_FOCUSED) != 0) { win_urgent = false; }
     if (try ttyended()) {
+        // that the pty is closed can be known a moment before how the program ended
+        if (app_ended == 0.0d) { app_ended = try now_ms(); }
+        if (try ttystatus() < 0 && try now_ms() - app_ended < 500.0d) { tick_wait(1); return; }
         try persist_cleanup();
         exit_status(try ttystatus() != 0 ? 1 : 0);
         app_state = 2;
@@ -516,6 +520,8 @@ void app_tick() {
             app_unsaved = false;
         } else { app_sleep = 0; }
     }
+    double sweepwait = try persist_sweep(now, show);
+    if (sweepwait >= 0.0d) { try sleep_atmost(sweepwait); }
 
     // draw() is where a new scroll is noticed. While something moves, a frame
     // each refresh.

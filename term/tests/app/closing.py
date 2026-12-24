@@ -2,7 +2,7 @@
 end leaves nothing; and a hidden one costs little.
     python3 closing.py :N CBANGCOMMAND DATA
 On a nested display without a window manager."""
-import ctypes, glob, os, re, shlex, signal, subprocess, sys, time
+import ctypes, glob, os, re, shlex, signal, struct, subprocess, sys, time
 
 disp, command, data = sys.argv[1:4]
 if disp == ':0':
@@ -78,6 +78,33 @@ def close(win):
     X.XCloseDisplay(d)
 
 
+# What terminals gone for long left goes away a while after a start, no more.
+def old(name, age, *ends):
+    for e in ends:
+        with open(data + '/' + name + e, 'wb') as f:
+            f.write(struct.pack('<4sii', b'STC!', 1, int(time.time() - age)) + bytes(60))
+
+
+DAY = 86400
+now = int(time.time() * 1000)
+for i in range(60):
+    old('st-%d-%d' % (now - 90 * DAY * 1000 + i, 40 + i), 90 * DAY, '.save', '.h0', '.h31')
+old('st-%d-3' % (now - 80 * DAY * 1000), 0, '.h5')              # its main file is gone
+keep = ['st-%d-200.save' % (now - 30 * DAY * 1000), 'st-%d-201.h2' % (now - DAY * 1000), 'st-notes.txt']
+old(keep[0][:-5], DAY, '.save')
+old(keep[1][:-3], 0, '.h2')
+old(keep[2], 0, '')
+s = Term('closing-s')
+early = len(files())
+begun = time.time()
+while set(files()) != set(keep) | set(files(s.save)) and time.time() - begun < 25:
+    time.sleep(0.1)
+check('of %d files old ones are gone after %.1f s, the rest is there' % (early, time.time() - begun), early > 180 and set(files()) == set(keep) | set(files(s.save)))
+s.type('exit 0')
+s.ended()
+for f in keep:
+    os.unlink(data + '/' + f)
+
 start = set(files())
 a = Term('closing-a')
 a.type('seq 3000')
@@ -112,6 +139,7 @@ time.sleep(0.5)
 if len(sys.argv) > 4:
     out('import', '-window', c.win, sys.argv[4])
 c.type('exit 0')
-check('exit ends it', c.ended() == 0)
+status = c.ended()
+check('exit ends it, with status %s' % status, status == 0)
 check('and leaves nothing', set(files()) == start and not files('copy-'))
 sys.exit(bad > 0)
