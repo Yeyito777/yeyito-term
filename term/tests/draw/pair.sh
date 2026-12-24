@@ -10,6 +10,7 @@ set -u
 DISPLAY=$(dwm -e "$NEST" display | tr -d '\n'); export DISPLAY
 D=$(cd "$(dirname "$0")" && pwd); T=$D/../..; CB=${CBANG:-$HOME/Workspace/active-development/cbang/cbang}
 R=$1; w=${2%x*}; h=${2#*x}; keys=$3; shift 3
+export ST_VIDEO_VOLUME=0
 mkdir -p "$R/home/.config"; R=$(cd "$R" && pwd)
 ln -sfn "$HOME/.config/fontconfig" "$R/home/.config/fontconfig"
 cat > "$R/show.sh" <<S
@@ -21,13 +22,13 @@ chmod +x "$R/show.sh"
 start() { o=$1; shift; setsid "$@" > "$R/$o.log" 2>&1 & echo $! > "$R/$o.pid"; }
 find() { id=''; i=0; while [ -z "$id" ] && [ $i -lt 200 ]; do sleep 0.05; id=$(xdotool search --class "stp$1$$" 2>/dev/null | tail -1); i=$((i+1)); done; echo "$id"; }
 shot() { # OUT ID
-	xdotool windowfocus "$2"; sleep 0.15; [ -z "$keys" ] || xdotool $keys; sleep "${WAIT:-0.5}"
+	dwm -e "$NEST" window focus --window "$2" > /dev/null; xdotool windowfocus "$2"; sleep 0.15; [ -z "$keys" ] || xdotool $keys; sleep "${WAIT:-0.5}"
 	eval "$(xdotool getwindowgeometry --shell "$2")"
 	import -window root -crop "${WIDTH}x$HEIGHT+$X+$Y" +repage "$R/$1.png"
 }
 "$CB" build "$T" > /dev/null
 HOME=$R/home start c /usr/local/bin/st -c stpc$$ -i -g 40x10 "$@" -e "${SHOW:-$R/show.sh}"
-start n "$CB" --many --allow pty,clipboard,files --class stpn$$ "$T" -- "$@" -g 40x10 -e "${SHOW:-$R/show.sh}"
+start n "$CB" --many --bare --hidden --allow pty,clipboard,files "$T" -- -c stpn$$ "$@" -g 40x10 -e "${SHOW:-$R/show.sh}"
 c=$(find c); n=$(find n); m="windowmove $c 5 30 windowsize $c $w $h windowmove $n $((w+10)) 30 windowsize $n $w $h"
 sleep 0.2; xdotool $m; sleep 0.3; xdotool $m mousemove 1910 1050; sleep 1.7
 shot c "$c"; kill "$(cat "$R/c.pid")"; sleep 0.2; shot n "$n"; kill "$(cat "$R/n.pid")"
