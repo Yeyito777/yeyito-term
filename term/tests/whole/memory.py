@@ -35,6 +35,11 @@ def memory(t):
     return sum(int(l.split()[1]) for l in open(f'/proc/{t.p.pid}/smaps_rollup') if l.startswith(('Pss:', 'SwapPss:'))) / 1024
 
 
+def large(t):
+    """MB the kernel gave in pages of 2 MB: it does when it has them, and then a little use costs a lot"""
+    return sum(int(l.split()[1]) for l in open(f'/proc/{t.p.pid}/smaps_rollup') if l.startswith('AnonHugePages:')) / 1024
+
+
 def case(w, cols, kind, desk):
     t = pair.Term(w, pair.ours(prog) + ['-i'] if w == 'n' else [os.environ.get('C', D + '/st'), '-i'], desk, (cols * pair.CW + 2 * pair.BORDER, 804), f'{D}/home{w}', ['play'])
     try:
@@ -43,7 +48,7 @@ def case(w, cols, kind, desk):
         out = [memory(t)]
         t.ask(lines(kind, cols), 60)
         time.sleep(1)
-        out.append(memory(t))
+        out += [memory(t), large(t)]
         t.size = (60 * pair.CW + 2 * pair.BORDER, 804)
         t.place()
         t.ask(b'')
@@ -78,6 +83,6 @@ try:
 finally:
     subprocess.run([pair.CBANG, 'quit', prog], capture_output=True)
     shutil.rmtree(prog, ignore_errors=True)
-print(f'{"MB":24}{"at the start":>14}{"history full":>14}{"60 columns":>14}{"cleared":>14}')
+print(f'{"MB":24}{"at the start":>14}{"history full":>14}{"in large pages":>16}{"60 columns":>14}{"cleared":>14}')
 for kind, w, cols, m in sorted(got, key=lambda x: (x[2], KINDS.index(x[0]), x[1])):
-    print(f'{cols:4} {kind:12}{"C" if w == "c" else "C!":7}' + ''.join(f'{x:14.0f}' for x in m))
+    print(f'{cols:4} {kind:12}{"C" if w == "c" else "C!":7}' + ''.join(f'{x:{16 if i == 2 else 14}.0f}' for i, x in enumerate(m)))
