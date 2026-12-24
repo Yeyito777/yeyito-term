@@ -1,6 +1,11 @@
 // TEXT. Which file a font's name means, and which font stands in for a
 // character the font lacks. On Linux fontconfig knows, and is asked by running
 // fc-match beside the drawing; what it said is kept in data/fonts.txt.
+//
+// fontconfig puts having the character before all else that tells two fonts of
+// a kind apart. So for a style there is one order of all fonts, and the first
+// that has the character stands in for it: asked once, that answers for every
+// character.
 
 // One thing fontconfig was asked, and its answer.
 // key: the style (FONT_REGULAR ...), +4 for a colour picture, +8 for a font by
@@ -29,6 +34,16 @@ int stand_saved_at; int stand_loaded_at;
 // character is taken, as in the C.
 struct StandFace { int face; int key; }
 StandFace stand_faces[*];
+
+// The order of fonts for a key below 8.
+struct StandOrder { int state; int from; int n; }       // STAND_*; its part of stand_places, n 0: could not be had
+struct StandPlace { int path; int path_len; int index; int from; int n; }       // a font: in stand_paths; its characters, in stand_lo, stand_hi
+StandOrder stand_orders[8];
+StandPlace stand_places[*];
+byte stand_paths[1048576]; int stand_paths_n;
+int stand_lo[*]; int stand_hi[*];       // first and last of characters in a row
+int stand_order_pty; int stand_order_key; int stand_order_since; int stand_order_n;
+byte stand_order_text[2097152];
 
 struct StandJob { int pty; int answer; int since; int n; byte text[1024]; }
 StandJob stand_jobs[3];
@@ -163,6 +178,109 @@ int stand_question(byte[] args, StandAnswer a) {
     if ((a.key & FONT_ITALIC) != 0) { n = try sputs(args, n, ":slant=100"); }
     return n;
 }
+// The order of fonts for a key: a line for each that is as scalable and
+// coloured as the first (no other is ever taken), its characters, or = and
+// which line has the same ones, as many do.
+void stand_order_start(int key) {
+    byte args[1000];
+    int n = try sputs(args, 0, "/bin/sh"); n++;
+    n = try sputs(args, n, "-c"); n++;
+    n = try sputs(args, n, "fc-match -a -f '%{color}%{scalable}|%{file}|%{index}|%{charset}\\n' ':scalable=true:color=");
+    n = try sputs(args, n, (key & 4) != 0 ? "true" : "false");
+    if ((key & FONT_BOLD) != 0) { n = try sputs(args, n, ":weight=200"); }
+    if ((key & FONT_ITALIC) != 0) { n = try sputs(args, n, ":slant=100"); }
+    n = try sputs(args, n, "' | awk -F'|' 'NR==1 {k=$1} $1!=k {next} $4 in s {print $2 \"|\" $3 \"|=\" s[$4]; m++; next} {s[$4]=m+0; print $2 \"|\" $3 \"|\" $4; m++}'");
+    try stand_orders[key].state = STAND_ASKED;
+    stand_order_key = key; stand_order_n = 0; stand_order_since = time_ms();
+    stand_order_pty = pty_open(args, n, "", 0, "/", 1000, 24) catch 0;
+    if (stand_order_pty == 0) { try stand_order_end(); }
+}
+void stand_order_look() {
+    if (stand_order_pty == 0) { return; }
+    byte got[16384];
+    int n = 1;
+    while (n > 0) {
+        n = pty_read(stand_order_pty, got) catch -1;
+        if (n > 0 && stand_order_n + n <= len(stand_order_text)) { stand_order_n = try sput(stand_order_text, stand_order_n, got, 0, n); }
+    }
+    if (n < 0 || time_ms() - stand_order_since > 10000) {
+        pty_close(stand_order_pty) catch { }
+        stand_order_pty = 0;
+        try stand_order_end();
+    }
+}
+void stand_order_end() {
+    StandOrder o;
+    o.state = STAND_KNOWN; o.from = len(stand_places);
+    int at = 0;
+    while (at < stand_order_n) {
+        int end = at;
+        while (end < stand_order_n && try stand_order_text[end] != '\n') { end++; }
+        if (end < stand_order_n) { stand_order_line(o.from, at, end) catch { } }
+        at = end + 1;
+    }
+    o.n = len(stand_places) - o.from;
+    try stand_orders[stand_order_key] = o;
+    stand_version++;
+}
+void stand_order_line(int first, int at, int end) {
+    StandPlace p;
+    int bar = at;
+    while (bar < end && try stand_order_text[bar] != '|') { bar++; }
+    int bar2 = bar + 1;
+    while (bar2 < end && try stand_order_text[bar2] != '|') { bar2++; }
+    if (bar2 >= end || bar == at) { return; }
+    p.path = stand_paths_n; p.path_len = bar - at;
+    stand_paths_n = try sput(stand_paths, stand_paths_n, stand_order_text, at, p.path_len);
+    p.index = try satoi(stand_order_text, bar + 1, bar2 - bar - 1);
+    int i = bar2 + 1;
+    if (i < end && try stand_order_text[i] == '=') {
+        int same = first + try satoi(stand_order_text, i + 1, end - i - 1);
+        p.from = try stand_places[same].from; p.n = try stand_places[same].n;
+        try push(stand_places, p);
+        return;
+    }
+    // "20-7e a0 ...", in hex
+    p.from = len(stand_lo);
+    int v = 0; int lo = -1; bool any = false;
+    for (; i <= end; i++) {
+        int c = i < end ? try stand_order_text[i] : ' ';
+        int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (digit >= 0) { v = v * 16 + digit; any = true; }
+        else if (c == '-') { lo = v; v = 0; any = false; }
+        else {
+            if (any) { try push(stand_lo, lo >= 0 ? lo : v); try push(stand_hi, v); }
+            v = 0; lo = -1; any = false;
+        }
+    }
+    p.n = len(stand_lo) - p.from;
+    try push(stand_places, p);
+}
+bool stand_place_has(StandPlace p, int rune) {
+    int lo = p.from; int hi = p.from + p.n;         // the first stretch that does not end before rune
+    while (lo < hi) { int mid = (lo + hi) >> 1; if (try stand_hi[mid] < rune) { lo = mid + 1; } else { hi = mid; } }
+    return lo < p.from + p.n && try stand_lo[lo] <= rune;
+}
+// Answer from the order. Of a character no font has it is the first font,
+// whose box is shown, as in the C.
+StandAnswer stand_answer(StandAnswer a) {
+    StandOrder o = try stand_orders[a.key];
+    int k = 0;
+    while (k < o.n && !try stand_place_has(try stand_places[o.from + k], a.what)) { k++; }
+    StandPlace p = try stand_places[o.from + (k < o.n ? k : 0)];
+    int file = font_file(stand_paths, p.path, p.path_len) catch -1;
+    if (a.file != file || a.index != p.index || a.state != STAND_KNOWN) { stand_changed = true; }
+    if (!a.remembered) { a.face = -1; }             // else the font in use stays until the next start
+    a.file = file; a.index = p.index; a.state = STAND_KNOWN; a.remembered = false;
+    return a;
+}
+// Whether the order for a key is there to answer; if nobody asked yet, ask.
+bool stand_ordered(int key) {
+    StandOrder o = try stand_orders[key];
+    if (o.state == STAND_ASK && stand_order_pty == 0) { try stand_order_start(key); }
+    return o.state == STAND_KNOWN && o.n > 0;
+}
+
 // macOS keeps the fonts it downloads in directories named by numbers; this
 // looks for one.
 int stand_search(byte[] args, const byte[] name, int len) {
@@ -189,10 +307,13 @@ void stand_look(int job) {
     int pty = try stand_jobs[job].pty;
     if (pty == 0) { return; }
     byte got[1024];
-    int n = pty_read(pty, got) catch -1;
-    for (int i = 0; i < n; i++) {
-        int at = try stand_jobs[job].n;
-        if (at < 1024) { try stand_jobs[job].text[at] = try got[i]; try stand_jobs[job].n = at + 1; }
+    int n = 1;
+    while (n > 0) {             // to its end: nothing wakes the program for what was left unread
+        n = pty_read(pty, got) catch -1;
+        for (int i = 0; i < n; i++) {
+            int at = try stand_jobs[job].n;
+            if (at < 1024) { try stand_jobs[job].text[at] = try got[i]; try stand_jobs[job].n = at + 1; }
+        }
     }
     if (n < 0 || time_ms() - try stand_jobs[job].since > 10000) {
         pty_close(pty) catch { }
@@ -227,25 +348,40 @@ void stand_end(int job) {
 int stand_next;                 // the first answer that may still have to be asked
 int stand_checked;              // remembered answers in use before here were asked again
 void stand_tick() {
-    int busy = 0;
-    for (int j = 0; j < 3; j++) { if (try stand_jobs[j].pty != 0) { try stand_look(j); } }
-    while (stand_next < len(stand_answers) && try stand_answers[stand_next].state != STAND_ASK) { stand_next++; }
-    int i = stand_next;
-    for (int j = 0; j < 3; j++) {
-        if (try stand_jobs[j].pty != 0) { busy++; continue; }
-        while (i < len(stand_answers) && try stand_answers[i].state != STAND_ASK) { i++; }
-        if (i >= len(stand_answers)) { break; }
-        // One of the fonts that came meanwhile may have it.
-        StandAnswer a = try stand_answers[i];
-        if (stand_none || ((a.key & 8) == 0 && try stand_among(a.key, a.what) >= 0)) { try stand_answers[i].state = STAND_KNOWN; stand_version++; continue; }
-        try stand_start(j, i);
-        busy++;
-    }
+    if (try on_mac()) { try stand_tick_jobs(false); return; }
+    try stand_order_look();
     // What was remembered from the last start may no longer be so: ask again,
     // at leisure, about the fonts that are in use.
-    if (busy == 0 && !stand_none && time_ms() - stand_loaded_at > 5000) {
+    bool again = !stand_none && time_ms() - stand_loaded_at > 5000;
+    try stand_tick_jobs(again);
+}
+void stand_tick_jobs(bool again) {
+    int busy = stand_order_pty != 0 ? 1 : 0;
+    for (int j = 0; j < 3; j++) { if (try stand_jobs[j].pty != 0) { try stand_look(j); } }
+    while (stand_next < len(stand_answers) && try stand_answers[stand_next].state != STAND_ASK) { stand_next++; }
+    int j = 0;
+    for (int i = stand_next; i < len(stand_answers) && j < 3; i++) {
+        StandAnswer a = try stand_answers[i];
+        if (a.state != STAND_ASK) { continue; }
+        if (a.key < 8) {
+            if (budget_left() < 3000000) { break; }         // those on the screen are answered when they are drawn
+            if (try stand_ordered(a.key)) { try stand_answers[i] = try stand_answer(a); stand_version++; continue; }
+            if (try stand_orders[a.key].state != STAND_KNOWN) { busy = 1; continue; }
+        }
+        while (j < 3 && try stand_jobs[j].pty != 0) { j++; }
+        if (j >= 3) { break; }
+        if (stand_none) { try stand_answers[i].state = STAND_KNOWN; stand_version++; continue; }
+        try stand_start(j, i);
+    }
+    for (j = 0; j < 3; j++) { if (try stand_jobs[j].pty != 0) { busy = 1; } }
+    if (busy == 0 && again) {
         while (stand_checked < len(stand_answers) && (!try stand_answers[stand_checked].remembered || try stand_answers[stand_checked].face < 0)) { stand_checked++; }
-        if (stand_checked < len(stand_answers)) { try stand_start(0, stand_checked); stand_checked++; busy = 1; }
+        if (stand_checked < len(stand_answers)) {
+            StandAnswer a = try stand_answers[stand_checked];
+            busy = 1;
+            if (a.key < 8 && try stand_ordered(a.key)) { try stand_answers[stand_checked] = try stand_answer(a); stand_checked++; }
+            else if (a.key >= 8 || try stand_orders[a.key].state == STAND_KNOWN) { try stand_start(0, stand_checked); stand_checked++; }
+        }
     }
     if (busy == 0 && stand_changed && time_ms() - stand_saved_at > 1000) { stand_saved_at = time_ms(); try stand_save(); }
 }
@@ -267,13 +403,18 @@ int stand_face(int key, int rune) {
     if (face >= 0) { return face; }
     if (stand_loaded == 0) { try stand_load(); }
     int i = try stand_find(key, rune);
-    if (i < 0) { return -1; }
-    StandAnswer a = try stand_answers[i];
-    if (a.state != STAND_KNOWN) { return -2; }
+    StandAnswer a;
+    if (i >= 0) { a = try stand_answers[i]; }
+    else { a.key = key; a.what = rune; a.file = -1; a.face = -1; }         // no room to remember it
+    if (a.state == STAND_ASK && try stand_ordered(key)) {
+        a = try stand_answer(a);
+        if (i >= 0) { try stand_answers[i] = a; }
+    }
+    if (a.state != STAND_KNOWN) { return i < 0 && try stand_orders[key].state == STAND_KNOWN ? -1 : -2; }
     if (a.file < 0) { return -1; }
     if (a.face == -1) {
         a.face = font_face(a.file, a.index) catch -2;
-        try stand_answers[i].face = a.face;
+        if (i >= 0) { try stand_answers[i].face = a.face; }
         if (a.face >= 0) {
             StandFace s;
             s.face = a.face; s.key = key;

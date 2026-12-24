@@ -1,0 +1,31 @@
+// Which font stands in for characters: writes what stand.c does. It sleeps
+// until something happens, as the terminal does, so an answer that wakes
+// nobody shows as a test that never ends.
+byte tt_lines[8388608]; int tt_n; int tt_key; int tt_rune = 33;
+void init() { }
+void tick() {
+    while (tt_key < 5) {
+        if (!try stand_ordered(tt_key)) {
+            int version = try font_version();
+            try font_tick();
+            tick_wait(try font_version() != version ? 0 : -1);
+            return;
+        }
+        for (; tt_rune < 0x30000; tt_rune++) {
+            int u = tt_rune;
+            bool emoji = (u >= 0x2300 && u < 0x2C00) || (u >= 0x1F000 && u < 0x1FB00);
+            if ((u >= 0xD800 && u < 0xE000) || (u % 41 != 0 && !(emoji && (tt_key & 3) == 0))) { continue; }
+            if (budget_left() < 3000000) { tick_wait(0); return; }
+            StandAnswer a;
+            a.key = tt_key; a.what = u; a.file = -1; a.face = -1;
+            a = try stand_answer(a);
+            tt_n = try sputi(tt_lines, tt_n, tt_key); tt_n = try sputs(tt_lines, tt_n, " ");
+            tt_n = try sputi(tt_lines, tt_n, u); tt_n = try sputs(tt_lines, tt_n, " ");
+            tt_n = try sput(tt_lines, tt_n, font_files[a.file].path, 0, try font_files[a.file].path_len); tt_n = try sputs(tt_lines, tt_n, " ");
+            tt_n = try sputi(tt_lines, tt_n, a.index); tt_n = try sputs(tt_lines, tt_n, "\n");
+        }
+        tt_key++; tt_rune = 33;
+    }
+    try file_write("stand.txt", tt_lines, tt_n);
+    quit();
+}
