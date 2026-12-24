@@ -17,6 +17,7 @@ part() {        # OUT MAIN MOCKS... : a program of app/ with this main and these
     rm -rf "$out"; mkdir -p "$out/changeable/app" "$out/data"
     for f in schema config util keysyms; do cp "$here/../../changeable/$f.cbang" "$out/changeable/"; done
     cp "$here/../../changeable/app/"*.cbang "$out/changeable/app/"
+    rm "$out/changeable/app/control.cbang" "$out/changeable/app/aerospace.cbang"
     cp "$main" "$out/changeable/main.cbang"
     cp "$here/mocks.cbang" "$out/changeable/"
 }

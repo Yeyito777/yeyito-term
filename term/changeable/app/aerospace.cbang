@@ -332,6 +332,8 @@ void aero_begin() {
     aero_dirknown = !opt_inherit;
     aero_step = AERO_WHERE;
     aero_since = try now_ms();
+    try aero_close(AERO_COMMANDS);          // what was asked while waiting ahead of need is of no use now
+    aero_asked = false;
     if (!try aero_open(AERO_EVENTS) || !try aero_open(AERO_COMMANDS)) {
         try aero_close(AERO_EVENTS);
         aero_step = AERO_NOT;
