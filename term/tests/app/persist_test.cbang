@@ -12,10 +12,17 @@ int t_rand(int n) {
     return try ((t_seed >> 8) & 0x3fffff) % n;
 }
 
-int t_line(int line) {
+Glyph t_g[MAXCOL];
+
+int t_line(int i) {             // the line, from the oldest of the history to the screen's last
+    if (i < term.histn) { try thistcells(try thistplace(i), t_g, term.col); }
+    else {
+        int l = (term.mode & MODE_ALTSCREEN) != 0 ? try term.alt[i - term.histn] : try term.line[i - term.histn];
+        try copy(t_g, 0, glyphs[l].g, 0, term.col);
+    }
     int h = -2128831035;
     for (int x = 0; x < term.col; x++) {
-        Glyph g = try glyphs[line].g[x];
+        Glyph g = try t_g[x];
         h = (h ^ g.u) * 16777619;
         h = (h ^ g.mode) * 16777619;
         h = (h ^ g.fg) * 16777619;
@@ -26,16 +33,11 @@ int t_line(int line) {
 
 void t_put(int v, const byte[] end) { t_outn = try sputi(t_out, t_outn, v); t_outn = try sputs(t_out, t_outn, end); }
 
-int t_at(int i) {               // the line, from the oldest of the history to the screen's last
-    if (i < term.histn) { return try term.hist[(term.histi - term.histn + 1 + i + HISTSIZE) % HISTSIZE]; }
-    return (term.mode & MODE_ALTSCREEN) != 0 ? try term.alt[i - term.histn] : try term.line[i - term.histn];
-}
-
 void t_report() {
     byte s[4096];
     try t_put(term.col, " "); try t_put(term.row, " "); try t_put(term.histn, " "); try t_put(term.c.y, " ");
     try t_put(ps_ephemeral ? 1 : 0, " "); try t_put(try persist_get_cwd(s), " "); try t_put(try persist_get_altcmd(s), "\n");
-    for (int i = 0; i < term.histn + term.row; i++) { try t_put(try t_line(try t_at(i)), "\n"); }
+    for (int i = 0; i < term.histn + term.row; i++) { try t_put(try t_line(i), "\n"); }
     try file_write("out", t_out, t_outn);
 }
 
@@ -88,7 +90,7 @@ void tick() {
     if (t_step < 300) { if (try persist_save(false)) { t_step = 300; } return; }
     if (t_step == 301) {
         t_lines = term.histn + term.row;
-        for (int i = 0; i < t_lines; i++) { try t_hash[i] = try t_line(try t_at(i)); }
+        for (int i = 0; i < t_lines; i++) { try t_hash[i] = try t_line(i); }
         t_head[0] = term.col; t_head[1] = term.row; t_head[2] = term.histn; t_head[3] = term.c.y;
         t_namen = try sput(t_name, 0, ps_name, 0, ps_namen);
         try persist_set_cwd("", 0, 0); try persist_set_ephemeral(0); try persist_set_altcmd("", 0, 0);
@@ -103,7 +105,7 @@ void tick() {
     bool same = t_head[0] == term.col && t_head[1] == term.row && t_head[2] == term.histn && t_head[3] == term.c.y
         && ps_ephemeral && try persist_get_cwd(s) == 6 && try persist_get_altcmd(s) == 9;
     int bad = 0;
-    for (int i = 0; i < t_lines; i++) { if (try t_hash[i] != try t_line(try t_at(i))) { bad++; } }
+    for (int i = 0; i < t_lines; i++) { if (try t_hash[i] != try t_line(i)) { bad++; } }
     if (!same || bad > 0) { print("own save differs: lines", bad, "of", t_lines, same); }
     else { print("own save the same: lines", t_lines, "columns", term.col); }
     quit();

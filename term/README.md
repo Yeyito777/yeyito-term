@@ -38,8 +38,9 @@ then COLLECTIONS.md, GPU.md, LIVE.md).
 | `app/` | start, loop, keys, mouse, clipboard, window, saving | x.c, persist.c, clipboard5522.c, macos/backend.m |
 
 Parts call each other by the functions declared at the top of each file, with
-the C's names. A `Line` is an int, a slot of `glyphs`; `char *` is a
-`const byte[]` with a place and a length; what the C returned through pointers
+the C's names. A `Line` is an int, a slot of `glyphs`; lines of the history are
+packed (`core/history.cbang`) and `thistline()` unpacks one to look at; `char *`
+is a `const byte[]` with a place and a length; what the C returned through pointers
 is a small struct; callbacks are direct calls.
 
 ## Different from the C on purpose

@@ -1,0 +1,581 @@
+// CORE. The history: the lines that left the screen at the top, up to HISTSIZE.
+//
+// term.hist is the C's ring, of the numbers lines have (see term.cbang). The
+// cells are here, packed: only as far as a line is written, its characters one
+// after the other and then where the colours change. A line of ordinary text
+// takes a quarter of the C's cells, a blank one nothing.
+//
+// Who wants to read a line asks thistline() for a slot of `glyphs` with it, or
+// has thistcells() write it to an array of its own (a parallel job can).
+
+// A character as it is kept: the code point, and what belongs to the cell alone.
+const int HIST_CHAR = 0x1fffff;
+const int HIST_SHIFT = 14;                      // from these bits of Glyph.mode to here
+const int HIST_MODES = 9984;                    // ATTR_WRAP | ATTR_WIDE | ATTR_WDUMMY | ATTR_EMOJI
+const int HIST_WRAP = 0x400000;
+const int HIST_WIDE = 0x800000;
+const int HIST_WDUMMY = 0x1000000;
+
+// n characters, then `runs` times HistRun: the attributes up to a cell, also of
+// blanks after the last character. Where they change too often for that, runs is
+// -1 and the modes, foregrounds and backgrounds of the n cells follow. All cells
+// after that are blanks in the colours fg and bg.
+struct HistLine { int at; int n; int runs; int fg; int bg; bool wraps; }    // wraps: some cell has ATTR_WRAP
+struct HistRun { int end; int mode; int fg; int bg; }
+HistLine core_hist[HISTSIZE];
+
+// Lines lie whole in blocks of 64 KB. A new one goes to the end of the current
+// block. A block is free when none of its lines is left, and the lowest free one
+// is taken next, so the store is never much larger than the most there ever was
+// in it at once. The largest, 32768 lines of 512 cells in changing colours,
+// takes 4096 blocks.
+const int HB_INTS = 16384;
+const int HB_SHIFT = 14;
+const int HB_MAX = 4608;
+struct HistBlock { int v[HB_INTS]; }
+HistBlock hist_blocks[HB_MAX];
+int core_hblive[HB_MAX];                        // how much of it lines take
+int core_hbcur;
+int core_hbused;                                // the current one is written up to here
+int core_hblow;                                 // no free one before this
+int core_hbtop;                                 // none from here on was ever used
+int core_hball;                                 // what all lines take
+bool core_hbtidying;
+
+int core_histsize(HistLine h) { return h.runs < 0 ? 4 * h.n : h.n + 4 * h.runs; }
+
+int core_hbfree() {
+    for (int b = core_hblow; b < HB_MAX; b++) {
+        if (try core_hblive[b] == 0 && b != core_hbcur) { core_hblow = b; return b; }
+    }
+    return -1;
+}
+
+// Room for so many ints.
+int core_histtake(int size) {
+    if (size == 0) { return 0; }
+    if (core_hbused + size > HB_INTS) {
+        int b = try core_hbfree();
+        // Lines are not always forgotten in order. Before the store grows, those
+        // that hold blocks nearly alone are put together.
+        if (b >= core_hbtop && !core_hbtidying && !core_rfbusy && try (core_hball / 3 * 4) < core_hbtop * HB_INTS) {
+            try core_histtidy();
+            if (core_hbused + size <= HB_INTS) { return try core_histtake(size); }
+            b = try core_hbfree();
+        }
+        if (b < 0) {
+            if (core_hbtidying) { return -1; }
+            try core_histdrop();
+            return try core_histtake(size);
+        }
+        core_hbcur = b;
+        core_hbused = 0;
+        core_hbtop = try imax(core_hbtop, b + 1);
+    }
+    int at = core_hbcur * HB_INTS + core_hbused;
+    core_hbused += size;
+    try core_hblive[core_hbcur] += size;
+    core_hball += size;
+    return at;
+}
+
+void core_histgive(HistLine h) {
+    int size = try core_histsize(h);
+    if (size == 0) { return; }
+    int b = h.at >> HB_SHIFT;
+    try core_hblive[b] -= size;
+    core_hball -= size;
+    if (b != core_hbcur) {
+        if (try core_hblive[b] == 0) { core_hblow = try imin(core_hblow, b); }
+        return;
+    }
+    if ((h.at & (HB_INTS - 1)) + size == core_hbused) { core_hbused -= size; }
+    if (try core_hblive[b] == 0) { core_hbused = 0; }
+}
+
+void core_histtidy() {
+    core_hbtidying = true;
+    for (int i = 0; i < HISTSIZE; i++) {
+        HistLine h = try core_hist[i];
+        int size = try core_histsize(h);
+        int b = h.at >> HB_SHIFT;
+        if (size == 0 || b == core_hbcur || try core_hblive[b] * 4 > HB_INTS * 3) { continue; }
+        int at = try core_histtake(size);
+        if (at < 0) { break; }
+        try copy(hist_blocks[at >> HB_SHIFT].v, at & (HB_INTS - 1), hist_blocks[b].v, h.at & (HB_INTS - 1), size);
+        try core_histgive(h);
+        try core_hist[i].at = at;
+    }
+    core_hbtidying = false;
+}
+
+// No room at all, which HB_MAX is there to rule out: the oldest line goes blank.
+void core_histdrop() {
+    if (try core_rfdrop()) { return; }
+    HistLine none;
+    none.fg = defaultfg; none.bg = defaultbg;
+    for (int i = 1; i <= HISTSIZE; i++) {
+        int at = (term.histi + i) % HISTSIZE;
+        if (try core_histsize(core_hist[at]) == 0) { continue; }
+        try core_histgive(core_hist[at]);
+        try core_hist[at] = none;
+        try core_viewdrop(at);
+        return;
+    }
+}
+
+// Packing -------------------------------------------------------------------
+// A line is put together here first.
+int core_pkch[MAXCOL];
+HistRun core_pkrun[MAXCOL];
+int core_pkn;                                   // so many cells
+int core_pkr;
+bool core_pkwraps;
+
+void core_pknew() { core_pkn = 0; core_pkr = 0; core_pkwraps = false; }
+
+// The cells up to `end` have these attributes.
+void core_pkattr(int end, int mode, int fg, int bg) {
+    if (core_pkr > 0) {
+        HistRun last = try core_pkrun[core_pkr - 1];
+        if (last.mode == mode && last.fg == fg && last.bg == bg) { try core_pkrun[core_pkr - 1].end = end; return; }
+    }
+    HistRun r;
+    r.end = end; r.mode = mode; r.fg = fg; r.bg = bg;
+    try core_pkrun[core_pkr] = r;
+    core_pkr++;
+}
+
+void core_pkblanks(int n, int mode, int fg, int bg) {
+    if (n <= 0) { return; }
+    int x = core_pkn;
+    int end = x + n;
+    if (x < 0 || end > MAXCOL) { fail OutOfBounds; }
+    while (x + 8 <= end) {
+        try core_pkch[x] = ' '; try core_pkch[x + 1] = ' '; try core_pkch[x + 2] = ' '; try core_pkch[x + 3] = ' ';
+        try core_pkch[x + 4] = ' '; try core_pkch[x + 5] = ' '; try core_pkch[x + 6] = ' '; try core_pkch[x + 7] = ' ';
+        x += 8;
+    }
+    while (x < end) { try core_pkch[x] = ' '; x++; }
+    core_pkn = end;
+    try core_pkattr(end, mode, fg, bg);
+}
+
+// The first n cells of a slot.
+void core_pkslot(int line, int n) {
+    if (n < 0 || n > MAXCOL) { fail OutOfBounds; }
+    int x = 0;
+    int seen = 0;
+    int runs = 0;
+    while (x < n) {
+        Glyph g = try glyphs[line].g[x];
+        int mode = g.mode & ~HIST_MODES;
+        int fg = g.fg; int bg = g.bg;
+        // Colours often change with every word; what goes on for longer is done
+        // eight at a time.
+        int near = try imin(n, x + 8);
+        while (x < near) {
+            Glyph a = try glyphs[line].g[x];
+            if ((a.mode & ~HIST_MODES) != mode || a.fg != fg || a.bg != bg) { break; }
+            seen |= a.mode;
+            try core_pkch[x] = (a.u & HIST_CHAR) | (a.mode & HIST_MODES) << HIST_SHIFT;
+            x++;
+        }
+        while (x == near && x + 8 <= n) {
+            Glyph a = try glyphs[line].g[x]; Glyph b = try glyphs[line].g[x + 1];
+            Glyph c = try glyphs[line].g[x + 2]; Glyph d = try glyphs[line].g[x + 3];
+            Glyph e = try glyphs[line].g[x + 4]; Glyph f = try glyphs[line].g[x + 5];
+            Glyph h = try glyphs[line].g[x + 6]; Glyph i = try glyphs[line].g[x + 7];
+            int other = (a.fg ^ fg) | (b.fg ^ fg) | (c.fg ^ fg) | (d.fg ^ fg) | (e.fg ^ fg) | (f.fg ^ fg) | (h.fg ^ fg) | (i.fg ^ fg)
+                | (a.bg ^ bg) | (b.bg ^ bg) | (c.bg ^ bg) | (d.bg ^ bg) | (e.bg ^ bg) | (f.bg ^ bg) | (h.bg ^ bg) | (i.bg ^ bg);
+            int bits = a.mode | b.mode | c.mode | d.mode | e.mode | f.mode | h.mode | i.mode;
+            int all = a.mode & b.mode & c.mode & d.mode & e.mode & f.mode & h.mode & i.mode;
+            if (other != 0 || ((bits ^ mode) & ~HIST_MODES) != 0 || ((all ^ mode) & ~HIST_MODES) != 0) { break; }
+            seen |= bits;
+            try core_pkch[x] = (a.u & HIST_CHAR) | (a.mode & HIST_MODES) << HIST_SHIFT;
+            try core_pkch[x + 1] = (b.u & HIST_CHAR) | (b.mode & HIST_MODES) << HIST_SHIFT;
+            try core_pkch[x + 2] = (c.u & HIST_CHAR) | (c.mode & HIST_MODES) << HIST_SHIFT;
+            try core_pkch[x + 3] = (d.u & HIST_CHAR) | (d.mode & HIST_MODES) << HIST_SHIFT;
+            try core_pkch[x + 4] = (e.u & HIST_CHAR) | (e.mode & HIST_MODES) << HIST_SHIFT;
+            try core_pkch[x + 5] = (f.u & HIST_CHAR) | (f.mode & HIST_MODES) << HIST_SHIFT;
+            try core_pkch[x + 6] = (h.u & HIST_CHAR) | (h.mode & HIST_MODES) << HIST_SHIFT;
+            try core_pkch[x + 7] = (i.u & HIST_CHAR) | (i.mode & HIST_MODES) << HIST_SHIFT;
+            x += 8;
+            near = x;
+        }
+        while (x >= near && x < n) {
+            Glyph a = try glyphs[line].g[x];
+            if ((a.mode & ~HIST_MODES) != mode || a.fg != fg || a.bg != bg) { break; }
+            seen |= a.mode;
+            try core_pkch[x] = (a.u & HIST_CHAR) | (a.mode & HIST_MODES) << HIST_SHIFT;
+            x++;
+        }
+        HistRun run;
+        run.end = x; run.mode = mode; run.fg = fg; run.bg = bg;
+        try core_pkrun[runs] = run;
+        runs++;
+    }
+    core_pkn = n;
+    core_pkr = runs;
+    core_pkwraps = (seen & ATTR_WRAP) != 0;
+}
+
+// Cells from to from + n (not included) of a packed line, behind what is there.
+void core_pkline(HistLine h, int from, int n) {
+    if (n <= 0) { return; }
+    int to = core_pkn;
+    int end = from + n;
+    int block = h.at >> HB_SHIFT;
+    int at = h.at & (HB_INTS - 1);
+    int chars = try iclamp(h.n - from, 0, n);
+    if (chars > 0) { try copy(core_pkch, to, hist_blocks[block].v, at + from, chars); }
+    for (int x = to + chars; x < to + n; x++) { try core_pkch[x] = ' '; }
+    int x = from;
+    if (h.runs < 0) {
+        // A colour for nearly every cell: the run so far is kept here, not looked up.
+        int stop = from + chars;
+        int modes = at + h.n; int fgs = modes + h.n; int bgs = fgs + h.n;
+        int runs = core_pkr;
+        HistRun run;
+        if (runs > 0) { runs--; run = try core_pkrun[runs]; }
+        else if (x < stop) {
+            run.mode = try hist_blocks[block].v[modes + x];
+            run.fg = try hist_blocks[block].v[fgs + x]; run.bg = try hist_blocks[block].v[bgs + x];
+        }
+        while (x < stop) {
+            int mode = try hist_blocks[block].v[modes + x];
+            int fg = try hist_blocks[block].v[fgs + x];
+            int bg = try hist_blocks[block].v[bgs + x];
+            if (mode != run.mode || fg != run.fg || bg != run.bg) {
+                try core_pkrun[runs] = run;
+                runs++;
+                run.mode = mode; run.fg = fg; run.bg = bg;
+            }
+            x++;
+            run.end = to + x - from;
+        }
+        if (chars > 0 || core_pkr > 0) { try core_pkrun[runs] = run; core_pkr = runs + 1; }
+    }
+    for (int r = 0; r < h.runs && x < end; r++) {
+        int a = at + h.n + 4 * r;
+        int stop = try imin(try hist_blocks[block].v[a], end);
+        if (stop <= x) { continue; }
+        x = stop;
+        try core_pkattr(to + x - from, try hist_blocks[block].v[a + 1], try hist_blocks[block].v[a + 2], try hist_blocks[block].v[a + 3]);
+    }
+    core_pkn = to + n;
+    if (x < end) { try core_pkattr(core_pkn, 0, h.fg, h.bg); }
+    core_pkwraps = core_pkwraps || h.wraps;
+}
+
+// What was put together goes into the store. The cells after it are blanks of
+// these colours.
+HistLine core_pkstore(int fg, int bg) {
+    HistLine h;
+    h.fg = fg; h.bg = bg; h.wraps = core_pkwraps;
+    int r = core_pkr;
+    if (r > 0) {
+        HistRun last = try core_pkrun[r - 1];
+        if (last.mode == 0 && last.fg == fg && last.bg == bg) { r--; }
+    }
+    int coloured = r > 0 ? try core_pkrun[r - 1].end : 0;
+    int n = core_pkn;
+    while (n > 0 && try core_pkch[n - 1] == ' ') { n--; }
+    int cells = try imax(n, coloured);
+    if (n + 4 * r <= 4 * cells) {
+        h.n = n; h.runs = r;
+        h.at = try core_histtake(n + 4 * r);
+        int block = h.at >> HB_SHIFT;
+        int at = h.at & (HB_INTS - 1);
+        if (n > 0) { try copy(hist_blocks[block].v, at, core_pkch, 0, n); }
+        at += n;
+        for (int i = 0; i < r; i++) {
+            HistRun run = try core_pkrun[i];
+            try hist_blocks[block].v[at] = run.end;
+            try hist_blocks[block].v[at + 1] = run.mode;
+            try hist_blocks[block].v[at + 2] = run.fg;
+            try hist_blocks[block].v[at + 3] = run.bg;
+            at += 4;
+        }
+        return h;
+    }
+    h.n = cells; h.runs = -1;
+    h.at = try core_histtake(4 * cells);
+    int block = h.at >> HB_SHIFT;
+    int at = h.at & (HB_INTS - 1);
+    try copy(hist_blocks[block].v, at, core_pkch, 0, cells);
+    at += cells;
+    int x = 0;
+    for (int i = 0; i < core_pkr && x < cells; i++) {
+        HistRun run = try core_pkrun[i];
+        while (x < run.end && x < cells) {
+            try hist_blocks[block].v[at + x] = run.mode;
+            try hist_blocks[block].v[at + cells + x] = run.fg;
+            try hist_blocks[block].v[at + 2 * cells + x] = run.bg;
+            x++;
+        }
+    }
+    return h;
+}
+
+// Reading -------------------------------------------------------------------
+
+// Where the attributes end: from there on the cells are blanks of fg and bg.
+int core_histend(HistLine h) {
+    if (h.runs <= 0) { return h.n; }
+    return try imax(h.n, try hist_blocks[h.at >> HB_SHIFT].v[(h.at & (HB_INTS - 1)) + h.n + 4 * (h.runs - 1)]);
+}
+
+int core_histchar(HistLine h, int x) {
+    return x < h.n ? try hist_blocks[h.at >> HB_SHIFT].v[(h.at & (HB_INTS - 1)) + x] : ' ';
+}
+
+// The first `cols` cells of a line.
+void core_histcells(HistLine h, Glyph[] dst, int cols) {
+    if (cols < 0 || cols > len(dst)) { fail OutOfBounds; }
+    int block = h.at >> HB_SHIFT;
+    int at = h.at & (HB_INTS - 1);
+    int x = 0;
+    if (h.runs < 0) {
+        int n = try imin(h.n, cols);
+        while (x < n) {
+            Glyph g;
+            int c = try hist_blocks[block].v[at + x];
+            g.u = c & HIST_CHAR;
+            g.mode = try hist_blocks[block].v[at + h.n + x] | ((c >> HIST_SHIFT) & HIST_MODES);
+            g.fg = try hist_blocks[block].v[at + 2 * h.n + x];
+            g.bg = try hist_blocks[block].v[at + 3 * h.n + x];
+            try dst[x] = g;
+            x++;
+        }
+    }
+    for (int r = 0; r <= h.runs && x < cols; r++) {     // the last one is what comes after the runs
+        Glyph g;
+        g.fg = h.fg; g.bg = h.bg;
+        int end = try imin(h.n, cols);
+        if (r < h.runs) {
+            int a = at + h.n + 4 * r;
+            end = try imin(try hist_blocks[block].v[a], cols);
+            g.mode = try hist_blocks[block].v[a + 1];
+            g.fg = try hist_blocks[block].v[a + 2];
+            g.bg = try hist_blocks[block].v[a + 3];
+        }
+        int n = try imin(end, h.n);
+        while (x + 4 <= n) {
+            int c = try hist_blocks[block].v[at + x]; int d = try hist_blocks[block].v[at + x + 1];
+            int e = try hist_blocks[block].v[at + x + 2]; int f = try hist_blocks[block].v[at + x + 3];
+            Glyph k = g; Glyph l = g; Glyph m = g; Glyph o = g;
+            k.u = c & HIST_CHAR; k.mode |= (c >> HIST_SHIFT) & HIST_MODES;
+            l.u = d & HIST_CHAR; l.mode |= (d >> HIST_SHIFT) & HIST_MODES;
+            m.u = e & HIST_CHAR; m.mode |= (e >> HIST_SHIFT) & HIST_MODES;
+            o.u = f & HIST_CHAR; o.mode |= (f >> HIST_SHIFT) & HIST_MODES;
+            try dst[x] = k; try dst[x + 1] = l; try dst[x + 2] = m; try dst[x + 3] = o;
+            x += 4;
+        }
+        while (x < n) {
+            int c = try hist_blocks[block].v[at + x];
+            Glyph k = g;
+            k.u = c & HIST_CHAR; k.mode |= (c >> HIST_SHIFT) & HIST_MODES;
+            try dst[x] = k;
+            x++;
+        }
+        g.u = ' ';
+        while (x < end) { try dst[x] = g; x++; }
+    }
+    Glyph blank;
+    blank.u = ' '; blank.fg = h.fg; blank.bg = h.bg;
+    while (x + 8 <= cols) {
+        try dst[x] = blank; try dst[x + 1] = blank; try dst[x + 2] = blank; try dst[x + 3] = blank;
+        try dst[x + 4] = blank; try dst[x + 5] = blank; try dst[x + 6] = blank; try dst[x + 7] = blank;
+        x += 8;
+    }
+    while (x < cols) { try dst[x] = blank; x++; }
+}
+
+// The place in the ring of the number-th line of the history, oldest first.
+int thistplace(int number) { return (term.histi - term.histn + 1 + number + HISTSIZE) & (HISTSIZE - 1); }
+
+// The first `cols` cells of the line at place i of the ring. It changes nothing
+// but dst, so a parallel job can use it.
+void thistcells(int i, Glyph[] dst, int cols) { try core_histcells(core_hist[i], dst, cols); }
+
+// For a search that only wants the characters: hist_blocks[at >> HB_SHIFT].v
+// from at & (HB_INTS - 1) on has thistchars(i) of them, each to be masked with
+// HIST_CHAR; HIST_WRAP is ATTR_WRAP. What comes after them is blank.
+int thistat(int i) { return try core_hist[i].at; }
+int thistchars(int i) { return try core_hist[i].n; }
+
+// Cells from to to (not included) of the line at place i, as UTF-8 behind
+// dst[at]; halves of wide characters are left out. Returns where it ends.
+int core_histtext(int i, int from, int to, byte[] dst, int at) {
+    HistLine h = try core_hist[i];
+    int block = h.at >> HB_SHIFT;
+    int base = h.at & (HB_INTS - 1);
+    int x = from;
+    int end = try imin(to, h.n);
+    while (x < end) {
+        while (x + 8 <= end) {
+            int a = try hist_blocks[block].v[base + x]; int b = try hist_blocks[block].v[base + x + 1];
+            int c = try hist_blocks[block].v[base + x + 2]; int d = try hist_blocks[block].v[base + x + 3];
+            int e = try hist_blocks[block].v[base + x + 4]; int f = try hist_blocks[block].v[base + x + 5];
+            int g = try hist_blocks[block].v[base + x + 6]; int j = try hist_blocks[block].v[base + x + 7];
+            if (((a | b | c | d | e | f | g | j) & ~127) != 0) { break; }
+            try dst[at] = (byte)a; try dst[at + 1] = (byte)b; try dst[at + 2] = (byte)c; try dst[at + 3] = (byte)d;
+            try dst[at + 4] = (byte)e; try dst[at + 5] = (byte)f; try dst[at + 6] = (byte)g; try dst[at + 7] = (byte)j;
+            at += 8; x += 8;
+        }
+        if (x >= end) { break; }
+        int c = try hist_blocks[block].v[base + x];
+        if ((c & HIST_WDUMMY) == 0) { at += try utf8encode(c & HIST_CHAR, dst, at); }
+        x++;
+    }
+    while (x < to) { try dst[at] = ' '; at++; x++; }
+    return at;
+}
+
+// Slots with lines that were read lately. A line that was asked for since the
+// last tview() keeps its slot, unless there are more than NVIEW of them.
+int core_viewof[HISTSIZE];                      // which has the line at this place, from 1; 0 none
+int core_viewhas[NVIEW];                        // and the other way round, from 1
+int core_viewused[NVIEW];
+int core_viewnow;
+int core_viewlast;
+int core_viewfull = -1;                         // as core_viewnow when all of them were in use
+
+// The slot of `glyphs` with the line at place i of the ring, NOLINE if it has
+// none. Only to read. It is good until the next frame or reading of the pty.
+int thistline(int i) {
+    if (try term.hist[i] == NOLINE) { return NOLINE; }
+    int k = try core_viewof[i] - 1;
+    if (k >= 0) {
+        try core_viewused[k] = core_viewnow;
+        return SLOT_VIEW + k;
+    }
+    int n = 0;
+    while (true) {
+        core_viewlast = (core_viewlast + 1) % NVIEW;
+        if (core_viewfull == core_viewnow || try core_viewhas[core_viewlast] == 0 || try core_viewused[core_viewlast] != core_viewnow) { break; }
+        n++;
+        if (n == NVIEW) { core_viewfull = core_viewnow; }
+    }
+    k = core_viewlast;
+    int was = try core_viewhas[k] - 1;
+    if (was >= 0) { try core_viewof[was] = 0; }
+    try core_viewhas[k] = i + 1;
+    try core_viewof[i] = k + 1;
+    try core_viewused[k] = core_viewnow;
+    try thistcells(i, glyphs[SLOT_VIEW + k].g, term.maxcol);
+    return SLOT_VIEW + k;
+}
+
+// From here on slots with lines nobody asks for again may be taken.
+void tview() { core_viewnow++; }
+
+void core_viewdrop(int i) {
+    int k = try core_viewof[i] - 1;
+    if (k < 0) { return; }
+    try core_viewhas[k] = 0;
+    try core_viewof[i] = 0;
+}
+
+void core_viewclear() {
+    for (int k = 0; k < NVIEW; k++) {
+        int i = try core_viewhas[k] - 1;
+        if (i >= 0) { try core_viewof[i] = 0; }
+        try core_viewhas[k] = 0;
+    }
+}
+
+// Writing -------------------------------------------------------------------
+
+// What a slot holds, packed. All its term.maxcol cells count.
+HistLine core_histpack(int line) {
+    CoreTail t = try core_tail[line];
+    int n = term.maxcol;
+    int fg = defaultfg; int bg = defaultbg;
+    if (t.lim >= n && t.end < t.lim) { n = try imin(t.end, n); fg = t.fg; bg = t.bg; }
+    else if (n > 0) {
+        Glyph last = try glyphs[line].g[n - 1];
+        if (last.u == ' ' && last.mode == 0) { fg = last.fg; bg = last.bg; }
+    }
+    try core_pknew();
+    try core_pkslot(line, n);
+    return try core_pkstore(fg, bg);
+}
+
+// The line at place i has this number now; NOLINE: there is none.
+void core_histset(int i, int number) {
+    try term.hist[i] = number;
+    if (number != NOLINE) { try core_histpos[number - NSLOT] = i; }
+    try core_viewdrop(i);
+    try ps_touched[i >> 10] = true;             // for the next save
+}
+
+// Place i holds what is in this slot from now on. The slot stays the caller's.
+void thistput(int i, int line) {
+    try core_histgive(core_hist[i]);
+    HistLine none;
+    try core_hist[i] = none;                    // making room must not find it
+    HistLine h = try core_histpack(line);
+    try core_hist[i] = h;
+    try core_histset(i, try term.hist[i] == NOLINE ? try core_newnumber() : try term.hist[i]);
+}
+
+// A blank line at place i, where none was.
+void core_histblank(int i) {
+    HistLine h;
+    h.fg = defaultfg; h.bg = defaultbg;
+    try core_hist[i] = h;
+    try core_histset(i, try core_newnumber());
+}
+
+// Place i holds nothing any more.
+void core_histempty(int i) {
+    try core_histgive(core_hist[i]);
+    HistLine none;
+    try core_hist[i] = none;
+    if (try term.hist[i] != NOLINE) { try core_freenumber(term.hist[i]); }
+    try core_histset(i, NOLINE);
+}
+
+// The screen's line in this slot goes to place i of the ring, and the slot takes
+// over what was there: its number, and what it had beyond the right edge. The C
+// swaps the two pointers. The caller clears the slot up to the edge; whether that
+// ends a selection depends on what was there, so then it takes over all of it.
+void core_histswap(int i, int line) {
+    int beyond = NOLINE;
+    int from = sel.ob.x != -1 ? 0 : term.col;
+    if (from < term.maxcol) {
+        beyond = try tnewslot(term.maxcol);
+        if (try term.hist[i] != NOLINE) { try core_forget(beyond); try thistcells(i, glyphs[beyond].g, term.maxcol); }
+    }
+    int number = try core_number[line];
+    int old = try term.hist[i];
+    try thistput(i, line);
+    int spare = try term.hist[i];               // the old number, or a new one
+    try core_histset(i, number);
+    try core_number[line] = old != NOLINE ? old : spare;
+    if (beyond != NOLINE) {
+        try core_forget(line);
+        for (int x = from; x < term.maxcol; x++) { try glyphs[line].g[x] = try glyphs[beyond].g[x]; }
+        try tfreeslot(beyond);
+    }
+}
+
+// All lines get cells from mincol to col like g.
+void core_histwiden(int mincol, int col, Glyph g) {
+    for (int i = 0; i < HISTSIZE; i++) {
+        if (try term.hist[i] == NOLINE) { continue; }
+        HistLine h = try core_hist[i];
+        if (g.mode == 0 && h.fg == g.fg && h.bg == g.bg && try core_histend(h) <= mincol) { continue; }
+        try core_pknew();
+        try core_pkline(h, 0, mincol);
+        try core_pkblanks(col - mincol, g.mode & ~HIST_MODES, g.fg, g.bg);
+        try core_histgive(h);
+        HistLine none;
+        try core_hist[i] = none;
+        h = try core_pkstore(g.fg, g.bg);
+        try core_hist[i] = h;
+    }
+    try core_viewclear();
+}

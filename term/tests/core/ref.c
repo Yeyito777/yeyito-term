@@ -277,6 +277,13 @@ static int bench(char **a) {
 	printf("C   %-14s %8.2f ms %8.1f MB/s\n", strrchr(a[0], '/') + 1, best, n / best / 1e3);
 	double t = now(); tresize(atoi(a[1]) / 2 + 1, atoi(a[2])); printf("C   resize narrower %.2f ms", now() - t);
 	t = now(); tresize(atoi(a[1]), atoi(a[2])); printf(", back %.2f ms (history %d)\n", now() - t, term.histn);
+	int cols = atoi(a[1]), rows = atoi(a[2]), sum = 0;
+	t = now();
+	for (int i = 1; i <= 8; i++) tresize(i & 1 ? cols - i * 5 : cols, rows);
+	printf("C   8 resizes %.2f ms", now() - t);
+	t = now();
+	for (int i = 0; i < term.histn; i += rows) { kscrollup(&(Arg){.i = rows}); for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) sum += TLINE(y)[x].u; }
+	printf(", scrolled back through it all in %.2f ms (%d)\n", now() - t, sum);
 	return 0;
 }
 

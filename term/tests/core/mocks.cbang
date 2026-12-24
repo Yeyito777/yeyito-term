@@ -74,7 +74,7 @@ void smoothscroll_app_osc() {
     for (int i = 0; i < strescseq.narg; i++) { try t_calltext(43, strbuf, try strescseq.args[i], try strescseq.argn[i]); }
 }
 int smoothscroll_copy_row(int line) { return NOROW; }
-// As the real one does (ss_take, ss_histkeep): it keeps the lines that are about
+// As the real one does (ss_take): it keeps the lines that are about
 // to be cleared and gives others for them. What is written on those is rubbish.
 const int T_NSWAP = 64;
 int t_swap[T_NSWAP];
@@ -91,11 +91,7 @@ int t_swapslot(int line) {      // the line it got takes the place of the one it
 void smoothscroll_region(int top, int bot, int orig, int n, bool history) {
     try t_call(44, top, bot, orig, n);
     if (t_noswap || n == 0 || try graphics_placement_count() != 0) { return; }
-    if (history) {
-        int i = (term.histi + (n > 0 ? 1 : HISTSIZE - 1)) % HISTSIZE;
-        if (try term.hist[i] != NOLINE) { try t_swapslot(try thistswap(i, try t_swap[t_swapat])); }
-        return;
-    }
+    if (history) { return; }
     int from = n > 0 ? orig : bot + n + 1;
     for (int k = 0; k < abs(n); k++) { try t_swapslot(try tswapline(from + k, try t_swap[t_swapat])); }
 }

@@ -1,27 +1,31 @@
 // CORE. A new size. The normal screen and its history are folded again to the
 // new width; the other screen is cut or widened.
 //
-// The C builds the new lines beside the old ones, up to twice the history. Here
-// there are hardly more slots than a full history needs, so the work goes from
-// the newest line back, and an old line is free for new ones as soon as it is
-// read. What does not fit in the history is the oldest, as in the C.
+// The C builds the new lines beside the old ones. Here the work is done on
+// packed lines (history.cbang), and goes from the newest line back: an old line
+// gives up its room as soon as it is read, so that hardly more is needed than the
+// history takes. Most lines are as they were and are not touched at all. What does
+// not fit in the history is the oldest, as in the C.
 
 const int RF_MAX = 33088;           // HISTSIZE + MAXROW
 
 // The old lines, oldest first, and how many cells of each count.
-int core_rfsrc[RF_MAX];
+HistLine core_rfsrc[RF_MAX];
 int core_rflen[RF_MAX];
 bool core_rfwrap[RF_MAX];           // it goes on in the next one
 int core_rfn;
 int core_rfdropped;                 // so many of the oldest were let go for want of room
+bool core_rfbusy;
 
-// The new lines, newest first.
-int core_rfout[RF_MAX];
+// The new lines, newest first, and their numbers.
+HistLine core_rfout[RF_MAX];
+int core_rfnumber[RF_MAX];
 int core_rfnout;
 int core_rftotal;                   // the newest is number core_rftotal - 1
 
-// Images hang on lines. While lines are freed and used again they hang on
-// numbers no line has, NSLOT and up; here is where each of those went.
+// Images hang on lines. Meanwhile they hang on numbers no line has, and here is
+// where each of those went.
+const int RF_NUMBER = 40897;        // NSLOT + NLINE
 bool core_rfimages;
 bool core_rfheld[RF_MAX];
 int core_rfoffset[RF_MAX];          // cells of the same logical line before it
@@ -34,22 +38,29 @@ int core_rfstart[RF_MAX];
 int treflowline(long idx) {
     long back = (long)core_rftotal - 1L - idx;
     if (back < 0L || back >= (long)core_rfnout) { return NOLINE; }
-    return try core_rfout[(int)back];
+    return try core_rfnumber[(int)back];
 }
 
-void core_rfadd(int line, int oldcol) {
-    if (line == NOLINE) { return; }
+void core_rfadd(HistLine h, int number, int oldcol) {
     int k = core_rfn;
-    bool wraps = (try glyphs[line].g[oldcol - 1].mode & ATTR_WRAP) != 0;
     int extent = 0;
-    if (core_rfimages) { extent = try graphics_line_extent(line); }
-    try core_rfsrc[k] = line;
-    try core_rfwrap[k] = wraps;
+    if (core_rfimages) { extent = try graphics_line_extent(number); }
+    try core_rfsrc[k] = h;
+    try core_rfwrap[k] = h.wraps && (try core_histmode(h, oldcol - 1) & ATTR_WRAP) != 0;
     try core_rflen[k] = extent;                 // core_rfmeasure() adds the text
     try core_rfheld[k] = extent > 0;
     try core_rffirst[k] = -1L;
-    if (extent > 0) { try graphics_reanchor_line(line, NSLOT + k); }
+    if (extent > 0) { try graphics_reanchor_line(number, RF_NUMBER + k); }
     core_rfn++;
+}
+
+int core_histmode(HistLine h, int x) { return (try core_histchar(h, x) >> HIST_SHIFT) & HIST_MODES; }
+
+// As core_linelen(), of a packed line that does not go on in the next one.
+int core_rftext(HistLine h, int col) {
+    int i = try imin(h.n, col);
+    while (i > 0 && (try core_histchar(h, i - 1) & HIST_CHAR) == ' ') { i--; }
+    return i;
 }
 
 // Set how many cells of the logical line made of old lines a to b each gives,
@@ -58,7 +69,7 @@ void core_rfadd(int line, int oldcol) {
 int core_rfmeasure(int a, int b, int oldcol) {
     int total = 0;
     for (int k = a; k <= b; k++) {
-        int n = try core_rfwrap[k] ? oldcol : try core_linelen(try core_rfsrc[k], oldcol);
+        int n = try core_rfwrap[k] ? oldcol : try core_rftext(core_rfsrc[k], oldcol);
         n = try imax(n, try core_rflen[k]);
         try core_rflen[k] = n;
         try core_rfoffset[k] = total;
@@ -75,56 +86,58 @@ int core_rffind(int k, int b, int off) {
     return i;
 }
 
-// A line for output. With none free, the oldest old line cannot be needed any
-// more: the newer ones fill the history.
-int core_rfslot() {
-    while (core_nfree <= 0 && core_rfdropped < core_rfn) {
-        try tfreeslot(try core_rfsrc[core_rfdropped]);
-        try core_rfsrc[core_rfdropped] = NOLINE;
-        core_rfdropped++;
-    }
-    core_nfree--;
-    return try core_free[core_nfree];
+// An old line is read.
+void core_rfgive(int k) {
+    try core_histgive(core_rfsrc[k]);
+    HistLine none;
+    none.fg = defaultfg; none.bg = defaultbg;
+    try core_rfsrc[k] = none;
 }
 
-// Copy n cells, which no longer say that the line goes on.
-void core_rfcopy(int dst, int at, int src, int from, int n) {
-    int i = 0;
-    if (at < 0 || from < 0 || at + n > MAXCOL || from + n > MAXCOL) { return; }
-    try core_forget(dst);
-    while (i + 8 <= n) {
-        Glyph a = try glyphs[src].g[from + i]; Glyph b = try glyphs[src].g[from + i + 1];
-        Glyph c = try glyphs[src].g[from + i + 2]; Glyph d = try glyphs[src].g[from + i + 3];
-        Glyph e = try glyphs[src].g[from + i + 4]; Glyph f = try glyphs[src].g[from + i + 5];
-        Glyph g = try glyphs[src].g[from + i + 6]; Glyph h = try glyphs[src].g[from + i + 7];
-        a.mode &= ~ATTR_WRAP; b.mode &= ~ATTR_WRAP; c.mode &= ~ATTR_WRAP; d.mode &= ~ATTR_WRAP;
-        e.mode &= ~ATTR_WRAP; f.mode &= ~ATTR_WRAP; g.mode &= ~ATTR_WRAP; h.mode &= ~ATTR_WRAP;
-        try glyphs[dst].g[at + i] = a; try glyphs[dst].g[at + i + 1] = b;
-        try glyphs[dst].g[at + i + 2] = c; try glyphs[dst].g[at + i + 3] = d;
-        try glyphs[dst].g[at + i + 4] = e; try glyphs[dst].g[at + i + 5] = f;
-        try glyphs[dst].g[at + i + 6] = g; try glyphs[dst].g[at + i + 7] = h;
-        i += 8;
+// No room for output: the oldest old line cannot be needed any more, the newer
+// ones fill the history. False if no resize is going on.
+bool core_rfdrop() {
+    if (!core_rfbusy || core_rfdropped >= core_rfn) { return false; }
+    try core_rfgive(core_rfdropped);
+    core_rfdropped++;
+    return true;
+}
+
+// The cells that were put together no longer say that the line goes on.
+void core_rfunwrap() {
+    if (!core_pkwraps) { return; }
+    int n = core_pkn;
+    int x = 0;
+    if (n > MAXCOL) { return; }
+    while (x + 8 <= n) {
+        try core_pkch[x] &= ~HIST_WRAP; try core_pkch[x + 1] &= ~HIST_WRAP;
+        try core_pkch[x + 2] &= ~HIST_WRAP; try core_pkch[x + 3] &= ~HIST_WRAP;
+        try core_pkch[x + 4] &= ~HIST_WRAP; try core_pkch[x + 5] &= ~HIST_WRAP;
+        try core_pkch[x + 6] &= ~HIST_WRAP; try core_pkch[x + 7] &= ~HIST_WRAP;
+        x += 8;
     }
-    while (i < n) {
-        Glyph g = try glyphs[src].g[from + i];
-        g.mode &= ~ATTR_WRAP;
-        try glyphs[dst].g[at + i] = g;
-        i++;
-    }
+    while (x < n) { try core_pkch[x] &= ~HIST_WRAP; x++; }
+    core_pkwraps = false;
 }
 
 // Fold the old lines a to b, one logical line, as far as the room of `cap` new
 // lines goes. It has `have` cells, and blanks up to `length`. Returns how many
 // lines it makes in all.
 int core_rffold(int a, int b, int have, int length, int newcol, int cap) {
-    // One old line that stays one line: it is only cleaned up.
+    // One old line that stays one line: it is only cleaned up, if it needs it.
     if (a == b && length <= newcol) {
-        int line = try core_rfsrc[a];
-        try core_rfsrc[a] = NOLINE;
-        if (core_rfnout >= cap) { try tfreeslot(line); return 1; }
-        try core_rfcopy(line, 0, line, 0, have);
-        try core_fillcells(line, have, newcol, try blankglyph());
-        try core_rfout[core_rfnout] = line;
+        HistLine h = try core_rfsrc[a];
+        if (core_rfnout >= cap) { try core_rfgive(a); return 1; }
+        if (h.wraps || h.runs < 0 || h.fg != defaultfg || h.bg != defaultbg || try core_histend(h) > have) {
+            try core_pknew();
+            try core_pkline(h, 0, have);
+            try core_rfunwrap();
+            try core_rfgive(a);
+            h = try core_pkstore(defaultfg, defaultbg);
+        }
+        HistLine none;
+        try core_rfsrc[a] = none;
+        try core_rfout[core_rfnout] = h;
         core_rfnout++;
         return 1;
     }
@@ -138,8 +151,8 @@ int core_rffold(int a, int b, int have, int length, int newcol, int cap) {
         if (n > 1 && n == newcol && off + n < have) {
             at = try core_rffind(at, b, off + n - 1);
             int next = try core_rffind(at, b, off + n);
-            int wide = try glyphs[core_rfsrc[at]].g[off + n - 1 - core_rfoffset[at]].mode;
-            int half = try glyphs[core_rfsrc[next]].g[off + n - core_rfoffset[next]].mode;
+            int wide = try core_histmode(core_rfsrc[at], off + n - 1 - try core_rfoffset[at]);
+            int half = try core_histmode(core_rfsrc[next], off + n - try core_rfoffset[next]);
             if ((wide & ATTR_WIDE) != 0 && (half & ATTR_WDUMMY) != 0) { n--; }
         }
         try core_rfstart[m % RF_MAX] = off;
@@ -151,33 +164,28 @@ int core_rffold(int a, int b, int have, int length, int newcol, int cap) {
     int last = b;                               // the newest old line not freed yet
     for (int j = m - 1; j >= 0 && core_rfnout < cap; j--) {
         int start = try core_rfstart[j % RF_MAX];
-        int line = try core_rfslot();
         int copied = 0;
+        try core_pknew();
         while (start + copied < stop && start + copied < have) {
             at = try core_rffind(try imin(at, last), b, start + copied);
             int k = at;
             int from = start + copied - try core_rfoffset[k];
             int n = try imin(try core_rflen[k] - from, stop - start - copied);
-            int src = try core_rfsrc[k];
-            if (src == NOLINE) { try core_fillcells(line, copied, copied + n, try blankglyph()); }
-            else { try core_rfcopy(line, copied, src, from, n); }
+            try core_pkline(core_rfsrc[k], from, n);
             copied += n;
         }
-        try core_fillcells(line, copied, newcol, try blankglyph());
-        if (stop < length) { try glyphs[line].g[newcol - 1].mode |= ATTR_WRAP; }
-        try core_rfout[core_rfnout] = line;
-        core_rfnout++;
-        stop = start;
-        while (last > a && try core_rfoffset[last] >= start) {
-            try tfreeslot(try core_rfsrc[last]);
-            try core_rfsrc[last] = NOLINE;
-            last--;
+        try core_rfunwrap();
+        if (stop < length) {
+            try core_pkblanks(newcol - copied, 0, defaultfg, defaultbg);
+            try core_pkch[newcol - 1] |= HIST_WRAP;
+            core_pkwraps = true;
         }
+        stop = start;
+        while (last > a && try core_rfoffset[last] >= start) { try core_rfgive(last); last--; }
+        try core_rfout[core_rfnout] = try core_pkstore(defaultfg, defaultbg);
+        core_rfnout++;
     }
-    for (int k = a; k <= last; k++) {
-        try tfreeslot(try core_rfsrc[k]);
-        try core_rfsrc[k] = NOLINE;
-    }
+    for (int k = a; k <= last; k++) { try core_rfgive(k); }
     return m;
 }
 
@@ -201,13 +209,16 @@ bool tresize_reflow(int newcol, int newrow) {
     int oldest = (term.histi - term.histn + 1 + HISTSIZE) % HISTSIZE;
     for (int i = 0; i < HISTSIZE; i++) {
         int at = (oldest + i) % HISTSIZE;
-        int line = try term.hist[at];
-        if (i < term.histn) { try core_rfadd(line, oldcol); }
-        else if (line != NOLINE) {              // one that scrolling back left behind, maybe with an image
-            if (core_rfimages) { try graphics_recycle_line(line); }
-            try tfreeslot(line);
+        int number = try term.hist[at];
+        if (number == NOLINE) { continue; }
+        if (i < term.histn) {
+            try core_rfadd(try core_hist[at], number, oldcol);
+            HistLine none;
+            try core_hist[at] = none;           // its room goes with it
+        } else if (core_rfimages) {             // one that scrolling back left behind, maybe with an image
+            try graphics_recycle_line(number);
         }
-        try term.hist[at] = NOLINE;
+        try core_histempty(at);
     }
 
     // Only preserve meaningful screen rows; blank rows after the cursor are
@@ -216,7 +227,7 @@ bool tresize_reflow(int newcol, int newrow) {
     while (content >= 0) {
         int line = try term.line[content];
         if (try core_hascontent(line, oldcol)) { break; }
-        if (core_rfimages && try graphics_line_extent(line) > 0) { break; }
+        if (core_rfimages && try graphics_line_extent(core_number[line]) > 0) { break; }
         content--;
     }
     int cursor = term.c.y;
@@ -225,12 +236,12 @@ bool tresize_reflow(int newcol, int newrow) {
     for (int y = 0; y < oldrow; y++) {
         int line = try term.line[y];
         if (y == cursor) { cursorline = core_rfn; }
-        if (y < save_end) { try core_rfadd(line, oldcol); }
-        else {
-            if (core_rfimages) { try graphics_recycle_line(line); }
-            try tfreeslot(line);
-        }
+        if (y < save_end) { try core_rfadd(try core_histpack(line), try core_number[line], oldcol); }
+        else if (core_rfimages) { try graphics_recycle_line(core_number[line]); }
+        try tfreeslot(line);
     }
+
+    core_rfbusy = true;
 
     // Logical lines, newest first.
     int made = 0;                               // new lines so far, with those there was no room for
@@ -260,9 +271,32 @@ bool tresize_reflow(int newcol, int newrow) {
         b = a - 1;
     }
     while (core_rfdropped <= b) {               // older than the history goes
-        try tfreeslot(try core_rfsrc[core_rfdropped]);
+        try core_rfgive(core_rfdropped);
         core_rfdropped++;
     }
+    core_rfbusy = false;
+
+    // The newest lines are the screen, the ones before them the history.
+    int onscreen = try imin(core_rfnout, newrow);
+    for (int y = 0; y < newrow; y++) {
+        int line = try tnewslot(newcol);
+        try term.line[y] = line;
+        if (y >= onscreen) { continue; }
+        HistLine h = try core_rfout[onscreen - 1 - y];
+        try core_rfnumber[onscreen - 1 - y] = try core_number[line];
+        try core_forget(line);
+        try core_histcells(h, glyphs[line].g, newcol);
+        try core_histgive(h);
+    }
+    int inhist = core_rfnout - onscreen;
+    for (int i = 0; i < inhist; i++) {
+        int k = core_rfnout - 1 - i;
+        try core_rfnumber[k] = try core_newnumber();
+        try core_hist[i] = try core_rfout[k];
+        try core_histset(i, try core_rfnumber[k]);
+    }
+    term.histn = inhist;
+    term.histi = inhist > 0 ? inhist - 1 : 0;
 
     core_rftotal = made;
     if (core_rfimages) {
@@ -270,27 +304,16 @@ bool tresize_reflow(int newcol, int newrow) {
             if (!(try core_rfheld[k])) { continue; }
             long first = try core_rffirst[k];
             // Without a place among the new lines, treflowline() knows none.
-            if (first < 0L) { try graphics_reflow_line(NSLOT + k, 0, newcol, (long)made + 1L); }
-            else { try graphics_reflow_line(NSLOT + k, try core_rfoffset[k], newcol, (long)made - first); }
+            if (first < 0L) { try graphics_reflow_line(RF_NUMBER + k, 0, newcol, (long)made + 1L); }
+            else { try graphics_reflow_line(RF_NUMBER + k, try core_rfoffset[k], newcol, (long)made - first); }
         }
     }
-
-    // The newest lines are the screen, the ones before them the history.
-    int onscreen = try imin(core_rfnout, newrow);
-    for (int y = 0; y < newrow; y++) {
-        if (y < onscreen) { try term.line[y] = try core_rfout[onscreen - 1 - y]; }
-        else { try term.line[y] = try tnewslot(newcol); }
-    }
-    int inhist = core_rfnout - onscreen;
-    for (int i = 0; i < inhist; i++) { try thistset(i, try core_rfout[core_rfnout - 1 - i]); }
-    term.histn = inhist;
-    term.histi = inhist > 0 ? inhist - 1 : 0;
 
     // The other screen is resized without being folded.
     for (int i = 0; i < oldrow; i++) {
         int line = try term.alt[i];
         if (i >= newrow) {
-            if (core_rfimages) { try graphics_recycle_line(line); }
+            if (core_rfimages) { try graphics_recycle_line(core_number[line]); }
             try tfreeslot(line);
             continue;
         }
@@ -338,8 +361,8 @@ void tresize(int cols, int rows) {
     for (int i = 0; i < term.row; i++) {
         if (i < gone || i >= gone + row) {
             int line = try term.line[i]; int alt = try term.alt[i];
-            try graphics_recycle_line(line);
-            try graphics_recycle_line(alt);
+            try graphics_recycle_line(core_number[line]);
+            try graphics_recycle_line(core_number[alt]);
             try tfreeslot(line);
             try tfreeslot(alt);
         } else {
@@ -351,10 +374,7 @@ void tresize(int cols, int rows) {
     if (col > mincol) {
         Glyph g = term.c.attr;
         g.u = ' ';
-        for (int i = 0; i < HISTSIZE; i++) {
-            int line = try term.hist[i];
-            if (line != NOLINE) { try core_fillcells(line, mincol, col, g); }
-        }
+        try core_histwiden(mincol, col, g);
     }
 
     // allocate any new rows
