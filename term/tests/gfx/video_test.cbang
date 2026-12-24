@@ -13,7 +13,7 @@ void init() {
 
 // Nothing more will come from the decoders by themselves.
 bool tg_idle() {
-    bool idle = true; bool moved = false;
+    bool idle = true; bool moved = false; bool slow = false;
     for (int p = 1; p < len(players); p++) {
         if (!try players[p].used) { continue; }
         for (int k = 0; k < 2; k++) {
@@ -24,12 +24,13 @@ bool tg_idle() {
             idle = false;
             int now = decoder_ready(d) * 1000003 + decoder_queued(d);
             if (try tg_seen[p][k] != now) { try tg_seen[p][k] = now; moved = true; }
-            if (decoder_ready(d) == 0) { moved = true; }
+            // not even near full: its thread has not had its turn yet
+            if (decoder_ready(d) < 8 && time_us() - tg_since < 100000L) { slow = true; }
         }
     }
     if (idle) { return true; }
     if (moved) { tg_since = time_us(); return false; }
-    return time_us() - tg_since > 8000L;
+    return !slow && time_us() - tg_since > 8000L;
 }
 
 void tick() { for (int i = 0; i < 64 && !tg_settling; i++) { if (tg_over) { return; } try tg_step(); } if (tg_settling) { try tg_step(); } }

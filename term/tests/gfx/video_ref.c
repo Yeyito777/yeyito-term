@@ -83,6 +83,9 @@ int main(int argc, char **argv) {
 		graphics_handle_apc((char *)at, n, line, 0, 0, 10, 20, 12, rowof, 1, &r);
 		at += n;
 		if (packet) { rest = 0; break; }
+		/* A flush ends the smoothing of the sound's clock too, as in the C!:
+		 * the C goes on from before it, some ms off for a second. */
+		for (p = vl_players; p; p = p->next) if (!p->clock_known) p->slewing = 0;
 		settle();
 		r.response[r.response_len] = 0;
 		for (i = 0; r.response[i]; i++) if (r.response[i] == 27) r.response[i] = '^';
