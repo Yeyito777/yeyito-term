@@ -1,0 +1,154 @@
+// For terminals from before the packed history (core/history.cbang), where every
+// line, also of the history, was a slot of 512 cells. `cbang apply` runs this
+// once in each of them; a fresh start never does. All text stays; what glides at
+// that moment jumps to its place.
+
+// The first n cells: their characters as they are kept (HIST_CHAR and so on).
+// Returns how many runs of equal attributes there are, twice, plus 1 if a cell has ATTR_WRAP.
+int mg_chars(const Glyph[] g, int n, int[] ch, HistRun[] run) {
+    int runs = 0;
+    int wraps = 0;
+    HistRun now;
+    for (int x = 0; x < n; x++) {
+        Glyph c = try g[x];
+        try ch[x] = (c.u & HIST_CHAR) | (c.mode & HIST_MODES) << HIST_SHIFT;
+        if ((c.mode & ATTR_WRAP) != 0) { wraps = 1; }
+        int mode = c.mode & ~HIST_MODES;
+        if (x > 0 && now.mode == mode && now.fg == c.fg && now.bg == c.bg) { now.end = x + 1; continue; }
+        if (x > 0) { try run[runs] = now; runs++; }
+        now.end = x + 1; now.mode = mode; now.fg = c.fg; now.bg = c.bg;
+    }
+    if (n > 0) { try run[runs] = now; runs++; }
+    return runs * 2 + wraps;
+}
+
+// How many of n cells there are without the default blanks at the end.
+int mg_cells(const Glyph[] g, int n) {
+    int i = n;
+    while (i > 0 && try g[i - 1].u == ' ' && try g[i - 1].mode == 0 && try g[i - 1].fg == defaultfg && try g[i - 1].bg == defaultbg) { i--; }
+    return i;
+}
+
+migrate state(old, new) {
+    int cols = old.term.maxcol;
+    int numbers = 0;                            // so many of them are in use
+    fill(new.core_viewof, 0);
+    fill(new.core_viewhas, 0);
+
+    // The history. Its lines get the numbers NSLOT and up.
+    int ch[MAXCOL];
+    HistRun run[MAXCOL];
+    int block = 0; int used = 0; int all = 0;
+    for (int i = 0; i < HISTSIZE; i++) {
+        int slot = try old.term.hist[i];
+        HistLine h;
+        h.fg = defaultfg; h.bg = defaultbg;
+        if (slot == NOLINE) {
+            try new.term.hist[i] = NOLINE;
+            h.fg = 0; h.bg = 0;
+            try new.core_hist[i] = h;
+            continue;
+        }
+        int cells = try mg_cells(old.glyphs[slot].g, cols);
+        int said = try mg_chars(old.glyphs[slot].g, cells, ch, run);
+        int runs = said >> 1;
+        h.wraps = (said & 1) != 0;
+        if (runs == 1 && run[0].mode == 0 && run[0].fg == defaultfg && run[0].bg == defaultbg) { runs = 0; }
+        h.n = cells; h.runs = runs;
+        if (cells + 4 * runs > 4 * cells) { h.runs = -1; }
+        int size = h.runs < 0 ? 4 * cells : cells + 4 * runs;
+        if (used + size > HB_INTS) { block++; used = 0; }
+        h.at = size > 0 ? block * HB_INTS + used : 0;
+        if (cells > 0) { try copy(new.hist_blocks[block].v, used, ch, 0, cells); }
+        int at = used + cells;
+        int x = 0;
+        for (int r = 0; r < runs; r++) {
+            HistRun a = try run[r];
+            if (h.runs >= 0) {
+                try new.hist_blocks[block].v[at] = a.end;
+                try new.hist_blocks[block].v[at + 1] = a.mode;
+                try new.hist_blocks[block].v[at + 2] = a.fg;
+                try new.hist_blocks[block].v[at + 3] = a.bg;
+                at += 4;
+                continue;
+            }
+            while (x < a.end) {
+                try new.hist_blocks[block].v[at + x] = a.mode;
+                try new.hist_blocks[block].v[at + cells + x] = a.fg;
+                try new.hist_blocks[block].v[at + 2 * cells + x] = a.bg;
+                x++;
+            }
+        }
+        used += size;
+        all += size;
+        try new.core_hblive[block] += size;
+        try new.core_hist[i] = h;
+        try new.core_histpos[numbers] = i;
+        try new.term.hist[i] = NSLOT + numbers;
+        numbers++;
+    }
+    new.core_hbcur = block;
+    new.core_hbused = used;
+    new.core_hbtop = block + 1;
+    new.core_hblow = 0;
+    new.core_hball = all;
+
+    // The two screens: slots 0 to MAXROW - 1 and the MAXROW after them.
+    for (int s = 0; s < NSLOT; s++) { try new.core_tail[s].lim = 0; }
+    for (int y = 0; y < 2 * MAXROW; y++) {
+        int at = y < MAXROW ? y : y - MAXROW;
+        if (at >= old.term.row) { continue; }
+        int slot = y < MAXROW ? try old.term.line[at] : try old.term.alt[at];
+        try copy(new.glyphs[y].g, old.glyphs[slot].g);
+        try new.core_number[y] = NSLOT + numbers;
+        numbers++;
+        if (y < MAXROW) { try new.term.line[at] = y; } else { try new.term.alt[at] = y; }
+    }
+    new.core_nfree = 0;
+    for (int s = SLOT_VIEW - 1; s >= 0; s--) {
+        if (s < 2 * MAXROW && try (s % MAXROW) < old.term.row) { continue; }
+        try new.core_free[new.core_nfree] = s;
+        new.core_nfree++;
+    }
+    new.core_nfreenum = 0;
+    for (int i = NLINE - 1; i >= numbers; i--) { try new.core_freenum[new.core_nfreenum] = NSLOT + i; new.core_nfreenum++; }
+    fill(new.core_rowstamp, 0);
+
+    // Images hang on the numbers now. One on a line that glides out has no place
+    // any more.
+    fill(new.gfx_hung, 0);
+    for (int p = 0; p < len(old.gfx_places); p++) {
+        int was = try old.gfx_places[p].anchor;
+        if (p == 0 || was == NOLINE) { continue; }
+        int number = RF_NUMBER;
+        if (was >= 0 && was < len(old.core_histpos)) {
+            int pos = try old.core_histpos[was];
+            if (try old.term.hist[pos] == was) { number = try new.term.hist[pos]; }
+            for (int y = 0; y < old.term.row; y++) {
+                if (try old.term.line[y] == was) { number = try new.core_number[y]; }
+                if (try old.term.alt[y] == was) { number = try new.core_number[MAXROW + y]; }
+            }
+        }
+        try new.gfx_places[p].anchor = number;
+    }
+    int p = old.gfx_place_first;
+    for (int n = 0; p != 0 && n < len(old.gfx_places); n++) {
+        try new.gfx_hung[new.gfx_places[p].anchor] += 1;
+        p = try old.gfx_places[p].next;
+    }
+
+    // Smooth scrolling keeps lines in slots too.
+    for (int l = 0; l < SS_LISTS; l++) { try new.ss_list[l].n = 0; }
+    new.ss_nfree = 0;
+    new.ss_high = 0;
+    new.ss_noted = 0;
+    new.ss.valid = false;
+    new.ss.top = NOLINE;
+    SsRegion still;
+    new.ss_reg = still;
+    new.ss_app.gtop = -1;
+    new.ss_app.gbot = -1;
+    new.ss_app.gcols = 0;
+    new.ss_app.cap = 0;
+    new.ss_imageline = NOLINE;
+}

@@ -161,18 +161,27 @@ void core_pkblanks(int n, int mode, int fg, int bg) {
     try core_pkattr(end, mode, fg, bg);
 }
 
-int core_pkchar(Glyph g) { return (g.u & HIST_CHAR) | (g.mode & HIST_MODES) << HIST_SHIFT; }
-
 // The first n cells of a slot.
 void core_pkslot(int line, int n) {
     if (n < 0 || n > MAXCOL) { fail OutOfBounds; }
     int x = 0;
     int seen = 0;
+    int runs = 0;
     while (x < n) {
         Glyph g = try glyphs[line].g[x];
         int mode = g.mode & ~HIST_MODES;
         int fg = g.fg; int bg = g.bg;
-        while (x + 8 <= n) {
+        // Colours often change with every word; what goes on for longer is done
+        // eight at a time.
+        int near = try imin(n, x + 8);
+        while (x < near) {
+            Glyph a = try glyphs[line].g[x];
+            if ((a.mode & ~HIST_MODES) != mode || a.fg != fg || a.bg != bg) { break; }
+            seen |= a.mode;
+            try core_pkch[x] = (a.u & HIST_CHAR) | (a.mode & HIST_MODES) << HIST_SHIFT;
+            x++;
+        }
+        while (x == near && x + 8 <= n) {
             Glyph a = try glyphs[line].g[x]; Glyph b = try glyphs[line].g[x + 1];
             Glyph c = try glyphs[line].g[x + 2]; Glyph d = try glyphs[line].g[x + 3];
             Glyph e = try glyphs[line].g[x + 4]; Glyph f = try glyphs[line].g[x + 5];
@@ -192,17 +201,22 @@ void core_pkslot(int line, int n) {
             try core_pkch[x + 6] = (h.u & HIST_CHAR) | (h.mode & HIST_MODES) << HIST_SHIFT;
             try core_pkch[x + 7] = (i.u & HIST_CHAR) | (i.mode & HIST_MODES) << HIST_SHIFT;
             x += 8;
+            near = x;
         }
-        while (x < n) {
+        while (x >= near && x < n) {
             Glyph a = try glyphs[line].g[x];
             if ((a.mode & ~HIST_MODES) != mode || a.fg != fg || a.bg != bg) { break; }
             seen |= a.mode;
             try core_pkch[x] = (a.u & HIST_CHAR) | (a.mode & HIST_MODES) << HIST_SHIFT;
             x++;
         }
-        try core_pkattr(x, mode, fg, bg);
+        HistRun run;
+        run.end = x; run.mode = mode; run.fg = fg; run.bg = bg;
+        try core_pkrun[runs] = run;
+        runs++;
     }
     core_pkn = n;
+    core_pkr = runs;
     core_pkwraps = (seen & ATTR_WRAP) != 0;
 }
 
