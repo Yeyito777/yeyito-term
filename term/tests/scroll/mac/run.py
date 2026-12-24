@@ -13,8 +13,8 @@ def part(name, n, every, what):
     parts[name] = (t, t + n * every + 150)
     for i in range(n): T.append((t, what)); t += every
     t += 700
-if os.environ.get('STARTS'):       # beginnings of glides: each notch and page alone
-    for k in range(5): part(f'notches up {k}', 5, 250, 'up'); t -= 700; part(f'notches down {k}', 5, 250, 'down'); t -= 700; part(f'pages up {k}', 5, 250, 'pgup'); t -= 700; part(f'pages down {k}', 5, 250, 'pgdn'); t -= 700
+if os.environ.get('STARTS'):       # beginnings of glides, so many times five notches and pages each way: each alone
+    for k in range(int(os.environ['STARTS'])): part(f'notches up {k}', 5, 250, 'up'); t -= 700; part(f'notches down {k}', 5, 250, 'down'); t -= 700; part(f'pages up {k}', 5, 250, 'pgup'); t -= 700; part(f'pages down {k}', 5, 250, 'pgdn'); t -= 700
 elif os.environ.get('SWIPES'):     # a trackpad's: fingers 120 times a second, then the system's momentum. Gentle ones first: an event moves less than half a line, 14 points high or more
     def swipe(name, most, way):
         global t
