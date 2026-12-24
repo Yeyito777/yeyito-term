@@ -1,7 +1,7 @@
 # run.py c|cb DIR CBANG [ST]: glides in a window of the Mac's, on workspace cbtest.
 # The C st, or this one, gets the same wheel turns and page keys; DIR gets the
 # frame logs and `cpu`, the processor time each part took.
-import sys, os, subprocess as sp, time, ctypes, json
+import sys, os, subprocess as sp, time, ctypes, json, struct
 kind, D, cbang = sys.argv[1:4]
 st = sys.argv[4] if len(sys.argv) > 4 else os.path.expanduser('~/Applications/st.app/Contents/MacOS/st')
 here = os.path.dirname(os.path.abspath(__file__)); term = os.path.dirname(os.path.dirname(os.path.dirname(here)))
@@ -26,7 +26,8 @@ elif os.environ.get('SWIPES'):     # a trackpad's: fingers 120 times a second, t
         e(0, 4, 0); v = most * .97; first = 1
         while v >= .6: e(max(1, round(v)), 0, first); first = 2; v *= .96
         e(0, 0, 3); parts[name] = (a, t); t += 350
-    for k, most in enumerate((6, 5, 6, 40, 90)): swipe(f'{most} points up {k}', most, 1); swipe(f'{most} points down {k}', most, -1)
+    few = os.environ['SWIPES'] == 'few'
+    for k, most in enumerate((6, 40, 90) if few else (6, 5, 6, 40, 90)): swipe(f'{most} points up {k}', most, 1); swipe(f'{most} points down {k}', most, -1)
 else:
     part('wheel up', 45, 80, 'up'); part('wheel down', 45, 80, 'down')
     part('pages up', 12, 250, 'pgup'); part('pages down', 12, 250, 'pgdn')
@@ -46,13 +47,22 @@ for i in range(400):
 else: print('never ready'); print(open(f'{D}/{kind}.out').read()); sys.exit(1)
 time.sleep(1.5); pid = int(open(f'{D}/{kind}.pid').read())
 lib = ctypes.CDLL('/usr/lib/libproc.dylib')
+COUNTS = ('cpu_ms', 'minstr', 'mcycles', 'mj', 'fast_ms', 'fast_mcycles')      # mj: macOS's own estimate; fast: on the performance cores
 def cpu():
-    b = (ctypes.c_uint64 * 40)(); lib.proc_pid_rusage(pid, 4, b); return (b[2] + b[3]) * 125 / 3 / 1e6, b[31] / 1e6, b[32] / 1e6, b[33] / 1e6      # ms, million instructions and cycles, mJ
+    b = (ctypes.c_uint64 * 64)(); lib.proc_pid_rusage(pid, 6, b); ms = 125 / 3 / 1e6
+    return (b[2] + b[3]) * ms, b[31] / 1e6, b[32] / 1e6, b[42] / 1e6, (b[38] + b[39]) * ms, b[41] / 1e6
+def threads():      # each one's processor time so far, in ms, and its name
+    ids = (ctypes.c_uint64 * 256)(); n = lib.proc_pidinfo(pid, 6, ctypes.c_uint64(0), ids, ctypes.sizeof(ids)) // 8; out = {}
+    for i in ids[:max(n, 0)]:
+        b = ctypes.create_string_buffer(112)
+        if lib.proc_pidinfo(pid, 5, ctypes.c_uint64(i), b, 112) == 112:
+            user, system = struct.unpack_from('QQ', b); out[i] = ((user + system) / 1e6, struct.unpack_from('i', b, 36)[0], b.raw[48:].split(b'\0')[0].decode())
+    return out
 marks = sorted({x for p in parts.values() for x in p}); got = {}
 todo = sorted([(a, 'act', b) for a, b in T if kind == 'cb' and not os.environ.get('SWIPES')] + [(m, 'cpu', m) for m in marks], key=lambda x: x[0])
 me = f'{term}@1'; ps = []
 copies = sp.run([cbang, 'status', term], capture_output=True, text=True).stdout if kind == 'cb' else ''
-open(F + '.go', 'w'); t0 = time.monotonic()
+before_threads = threads(); open(F + '.go', 'w'); t0 = time.monotonic()
 for a, w, b in todo:
     time.sleep(max(0, t0 + a / 1000 - time.monotonic()))
     if w == 'cpu': got[b] = (cpu(), (time.monotonic() - t0) * 1000)
@@ -61,7 +71,10 @@ for a, w, b in todo:
         k = 'KEY_PAGEUP' if b == 'pgup' else 'KEY_PAGEDOWN'
         ps.append(sp.Popen(f'{cbang} key {me} KEY_LSHIFT 1; {cbang} key {me} {k} 1; {cbang} key {me} {k} 0; {cbang} key {me} KEY_LSHIFT 0', shell=True, stdout=sp.DEVNULL))
 for p in ps: p.wait()
-out = {n: dict(**{w: got[b][0][i] - got[a][0][i] for i, w in enumerate(('cpu_ms', 'minstr', 'mcycles', 'mj'))}, wall_ms=got[b][1] - got[a][1], a=a, b=b) for n, (a, b) in parts.items()}
+for i, (ms, priority, name) in sorted(threads().items(), key=lambda x: -x[1][0]):
+    ms -= before_threads.get(i, (0,))[0]
+    if ms >= 1: print(f'thread {i}: {ms:.0f} ms, priority {priority}, {name or "without a name"}')
+out = {n: dict(**{w: got[b][0][i] - got[a][0][i] for i, w in enumerate(COUNTS)}, wall_ms=got[b][1] - got[a][1], a=a, b=b) for n, (a, b) in parts.items()}
 json.dump(out, open(f'{D}/{kind}.cpu', 'w')); print(json.dumps(out)); print(copies)
 if kind == 'cb':
     for c in ('perf', 'gpu'):
