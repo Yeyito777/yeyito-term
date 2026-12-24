@@ -1,42 +1,24 @@
-# Build output
-*.o
-st
-st-*.tar.gz
-.build/
+# What cbang keeps beside a program it runs
+/binary/
+/data/
+__pycache__/
 
-# Worktrees and local test runtime
+*.o
+st-play
 .worktrees/
 .home/
 .runtime/
 
-st-play
-tests/test_play
-tests/fake_video_term
-tests/pty_throttle
-tests/.play-e2e.*
-tests/test_vimnav
-tests/test_sshind
-tests/test_scrollback
-tests/test_cwd
-tests/test_notif
-tests/test_persist
-tests/test_search
-tests/test_cmdline_layout
-tests/test_image_occlusion
-tests/test_macos_image_occlusion
-tests/test_macos_video
-tests/macos_headless
-tests/test_macos_mouse_cursor
-tests/test_macos_symbol_input
-tests/macos_symbol_sender
-tests/test_clipboard5522
-tests/test_mode_reset
-tests/test_sync
-tests/test_smoothscroll
-tests/test_macos_spare
-tests/test_macos_control
-/st-aerospace-launch
-tests/test_macos_aerospace
-tests/test_graphics
-tests/test_video
-tests/test_video_linux
+# The C one
+/c/st
+/c/st-*.tar.gz
+/c/st-aerospace-launch
+/c/.build/
+/c/tests/test_*
+!/c/tests/test_*.*
+/c/tests/*.o
+/c/tests/fake_video_term
+/c/tests/pty_throttle
+/c/tests/.play-e2e.*
+/c/tests/macos_headless
+/c/tests/macos_symbol_sender

@@ -1,39 +1,30 @@
-# Building
+# st
 
-On Linux, install the X11, Xft, Fontconfig, FreeType, and OpenGL development
-packages for your distribution, then run:
+A terminal for Linux (X11) and macOS: vim keys through the history, smooth
+scrolling, images and video, also over ssh. It is written in
+[C!](https://github.com/Yeyito777/cbang), so its code can change while it
+runs: an update reaches every open window, and none loses its programs.
 
-```sh
-make clean
-make
-```
+It began as a fork of suckless [st](https://st.suckless.org). The C version of
+that fork is in [`c/`](c). [How st is made](DESIGN.md) has the parts, the rules
+and what differs from the C one.
 
-On macOS, `st` uses a native AppKit window, CoreText font shaping, and a Metal
-GPU renderer. XQuartz is not used or required. Xcode's command-line tools are
-the only build dependency:
+## Installing
 
-The native backend defaults to the same typography as the local Terminal
-`Basic` profile: SF Mono Regular at 11 points with Terminal's standard cell
-spacing. Passing `-f` still overrides the native font for an individual launch.
+It needs `cbang` with level 31 or later: clone and `make` it in
+`~/Workspace/active-development/cbang`, or name one with `CBANG`.
 
 ```sh
-make clean
-make
+./install.sh             # install, or update: open windows change to the new code
+./install.sh --back      # put back the st that was there before
+./install.sh --try DIR   # install below DIR and touch nothing else
 ```
 
-To create a signed macOS application bundle and install it for the current
-user, run:
-
-```sh
-make install-app
-```
-
-The app is installed at `~/Applications/st.app`, appears in Spotlight as `st`,
-uses an ordinary macOS window that tiling managers can control, and bundles the
-`st-notify` and `st-save-cmd` helper scripts and the `st-aerospace-launch`
-launcher.
-The terminal fills the entire window, with no visible title bar or traffic-light
-buttons. Window-manager controls and the Window menu still work.
+On Linux `st` goes to `/usr/local/bin`, with `st-notify`, `st-save-cmd`, the man
+page and the terminfo entry. On macOS it is `~/Applications/st.app`, with the
+helper commands inside. Both get `st-play` where the ffmpeg libraries are. The
+program itself, its settings (`changeable/config.cbang`) and its saves are in
+`~/.local/share/st`.
 
 ## Inline images, including over SSH
 
@@ -44,8 +35,7 @@ optionally compressed with zlib. Both padded and unpadded base64 are accepted
 for compatibility with `kitten icat`. Images
 support source cropping, cell scaling, alpha, z-order, image and placement IDs,
 deletion, cursor movement control, the protocol capability query, and terminal
-scrollback. Both the native Metal backend and the X11 OpenGL backend render the
-same backend-neutral image state.
+scrollback.
 
 Direct transmission is intentional: unlike file and shared-memory references,
 it names no resources on the machine running the terminal and therefore works
@@ -90,7 +80,7 @@ subset, data flow, renderer integration, scrollback model, and safety limits.
 
 `st` plays video with sound. The program sending it runs wherever the file
 is, a remote host included, and streams compressed H.264 and AAC through the
-terminal itself; `st` decodes it (VideoToolbox on macOS, libavcodec on Linux)
+terminal itself; `st` decodes it (with Apple's decoder on macOS, libavcodec on Linux)
 and plays the sound on the machine you are sitting at. Nothing but the
 terminal connection is needed, so it works unchanged in an SSH session:
 
@@ -104,9 +94,8 @@ Keys: space pauses, left/right seek 5 s, down/up 60 s, `m` mutes, `9`/`0`
 change the volume, `q` quits. `st-play` measures the connection while it
 plays and fits resolution and bitrate to it, and limits how much it sends
 ahead so pausing, seeking and quitting answer within a fraction of a second
-even on a slow link. Build it with `make st-play` (it needs the ffmpeg
-libraries, on Linux and from Homebrew on macOS) on the machine holding the
-media.
+even on a slow link. `install.sh` puts it there if the ffmpeg libraries
+are; on another machine that holds the media, `make -C play`.
 
 Players that send raw frames as Kitty images, such as `mpv --vo=kitty`,
 work too, but need a fast connection: a 720p frame is megabytes of base64.
@@ -153,46 +142,15 @@ and `-e COMMAND [ARG ...]` runs a command instead of the shell, like `st -e`.
 The terminal gets the launcher's environment, so a wrapper can extend `PATH`
 or export variables first.
 
-The launcher is a small C program that talks to AeroSpace's server socket
-(`/tmp/bobko.aerospace-$USER.sock`; `ST_AEROSPACE_SOCKET` overrides it)
-directly instead of running the `aerospace` CLI, and starts no other process
-on the way to a focused window, so it adds only a few milliseconds to a
-launch. `ST_BINARY` overrides the st executable it uses and
-`ST_AEROSPACE_TRACE=1` prints the time of each step to stderr.
-
-Launches are near-instant because the launcher keeps a **warm spare**: an
-`st --spare` that has already done the expensive startup (AppKit, Metal,
-fonts, window) but has neither shown its window nor started a shell. A
-launch claims it, sends the directory, command and title over its control
-socket, waits for AeroSpace's `window-detected` event and focuses the window;
-then it boots the next spare. Without a spare (first launch after login or a
-reinstall, or two launches in quick succession) it boots one for itself and
-continues the same way. The spare shows up as one more `st` in the Dock and
-the app switcher; `ST_AEROSPACE_KEEP_SPARE=0` disables keeping it. See
-[Warm spare](reference/warm-spare.md) for the protocol.
-
-Every launch targets the window of its own `st` process, so overlapping
-launches cannot mistake another terminal's window for their own. The window
-stays transparent until AeroSpace has completed its layout and native focus
-pass (the launcher's `SIGUSR1`), so its initial centered frame is never
-shown before the tiled one. Direct launches keep the normal standalone
-reveal behavior. `ST_AEROSPACE_MANAGED` is a one-window launch flag: st
-consumes it before starting its PTY child, so shells, Exocortex, and editor
-windows cannot inherit the hidden-until-signaled mode. After upgrading from a
-version that leaked this flag, reopen existing terminal sessions (or unset it
-in their shells); already-running child processes retain their old
-environment.
+Launches are near-instant because a copy of st waits, started ahead, with its
+window made and its fonts read (`cbang --spare`). A launch takes it, and the
+next one is started. The window stays hidden until AeroSpace has given it its
+place, so it is never seen in another. On Linux a copy waits too, for windows
+opened from the same login session.
 
 AeroSpace cannot see new windows while a macOS native fullscreen window is
 focused (it lives in its own Space); a launch from there fails after a few
-seconds, as it always has.
-
-Every launch appends one line to `~/Library/Logs/st/launch.log` (rotated to
-`launch.log.1` past 1 MB) with the launcher's step timings, and the terminal it
-claimed adds a second line 3 s later with its own startup timings, frame times,
-page-ins and the load average, so an occasional slow or laggy launch can be
-explained afterwards: `grep st=PID ~/Library/Logs/st/launch.log`. See
-[Launch log](reference/warm-spare.md#launch-log) for the fields.
+seconds.
 
 # Zsh integration
 
