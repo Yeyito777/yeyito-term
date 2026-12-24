@@ -468,6 +468,7 @@ void app_tick() {
     }
     if (app_drawing && !gliding && !video && now < app_due) {
         if (clip_more || try ttywaiting()) { tick_wait(0); return; }
+        if (videowait >= 0.0d && videowait < 1.0d) { try video_wait_frame(); return; }
         double left = app_due - now;
         if (videowait >= 0.0d && videowait < left) { left = videowait; }
         tick_wait_us(try imax(1, (int)(left * 1000.0d)));

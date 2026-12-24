@@ -518,7 +518,7 @@ VideoStatus player_status(int p) {
 // its sound. Milliseconds until it is to be called again, or -1.
 double video_tick() {
     long now = try player_now();
-    player_period = try player_display_period(); player_refresh = try player_display_at();
+    player_refresh = try player_display_at(); player_period = try player_display_period();
     long next = -1L; bool soon = false;
     for (int p = 1; p < len(players); p++) {
         if (!try players[p].used) { continue; }

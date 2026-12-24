@@ -11,13 +11,14 @@ int vm_latency() { return (int)((long)audio_delay_us() * 48L / 1000L); }     // 
 // The display's refreshes: how far apart, and when one was. Only a tick that
 // waited for one knows (otherwise frame_us() is when it was woken), so twice a
 // second one has to; between them they are counted.
-long player_synced;                         // the last refresh waited for; 0: none yet
+long player_synced;                         // the last refresh waited for; 0: none of late
 bool player_waited;                         // this tick was to come at one, unless something happened first
-long player_display_period() { return (long)refresh_us(); }
 long player_display_at() {
     if (player_waited && !tick_early()) { player_synced = frame_us(); }
+    else if (time_us() - player_synced > 2000000L) { player_synced = 0L; }
     player_waited = false;
-    return player_synced != 0L ? player_synced : frame_us();
+    return player_synced;
 }
-bool player_unsynced() { return time_us() - player_synced > 500000L; }
+long player_display_period() { return player_synced != 0L ? (long)refresh_us() : 0L; }
+bool player_unsynced() { return player_synced == 0L || time_us() - player_synced > 500000L; }
 void video_wait_frame() { player_waited = true; tick_wait_frame(); }
