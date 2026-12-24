@@ -68,6 +68,10 @@ the same; if it isn't, it is a mistake.
 - On macOS, F1 to F13 with Ctrl+Shift, Option+Shift or Ctrl+Option, and Tab with
   Ctrl+Shift or Option+Shift, send nothing. The C sends a character from macOS'
   private area (U+F704 and on) or byte 0x19.
+- On macOS, with a program that has the kitty keyboard protocol on, letting go
+  of an arrow, Home, End, Page Up, Page Down or an F key sends nothing, as on
+  Linux. The C sends a release with a number from macOS' private area (such as
+  63232), and for the keypad's Enter 3 instead of 13.
 - Half of a wide character whose other half was overwritten is empty here. The C
   doesn't paint it, so old colours can show there.
 - Selecting over a row that is blank but wrapped always copies a line break.
