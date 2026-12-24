@@ -1,0 +1,5 @@
+#!/bin/sh
+# st-aerospace-launch [--inherit-cwd | --cwd DIR] [-T TITLE] [-e COMMAND [ARG ...]]
+# A terminal on the AeroSpace workspace in front, with the focus.
+mkdir -p "$HOME/.runtime/st"
+exec "${0%/*}/../../MacOS/st" --aerospace "$@"

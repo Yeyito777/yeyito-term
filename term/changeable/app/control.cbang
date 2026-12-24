@@ -43,6 +43,38 @@ void control_stop() {
     ctl_socket = 0;
 }
 
+// What a program here gets in its environment besides what is so everywhere.
+int mac_env(byte[] env) {
+    int m = 0;
+    if (opt_aero) {                     // for st-shell-context.zsh
+        m = try sputs(env, m, "ST_INHERIT_VIRTUAL_ENV=");
+        m = try sput(env, m, aero_venv, 0, aero_venvn);
+        try env[m] = 0;
+        m++;
+    }
+    if (opt_helpersn > 0) {
+        byte path[32768];
+        int n = try env_text("PATH", path);
+        m = try sputs(env, m, "PATH=");
+        m = try sput(env, m, opt_helpers, 0, opt_helpersn);
+        m = try sputs(env, m, ":");
+        m = try sput(env, m, path, 0, n);
+        try env[m] = 0;
+        m++;
+    }
+    // An application is started without a language, and then programs would take
+    // what is not ASCII for broken text (macos/locale.c).
+    byte name[256];
+    int n = try env_text("LC_ALL", name);
+    if (n == 0) { n = try env_text("LC_CTYPE", name); }
+    if (n == 0) { n = try env_text("LANG", name); }
+    if (n == 0 || try sis(name, 0, n, "C") || try sis(name, 0, n, "POSIX")) { n = try sputs(name, 0, "UTF-8"); }
+    m = try sputs(env, m, "LC_CTYPE=");
+    m = try sput(env, m, name, 0, n);
+    try env[m] = 0;
+    return m + 1;
+}
+
 // The virtualenv the shell here last said it uses (st-shell-context.zsh), if it
 // is still there.
 int control_venv(byte[] dst) {

@@ -30,6 +30,7 @@ bool opt_orphan;                        // --from-orphan
 bool opt_aero;                          // --aerospace, macOS: aerospace.cbang starts the program
 bool opt_inherit;                       // --inherit-cwd, macOS: in the directory of the terminal in front
 byte opt_dir[4096]; int opt_dirn;       // --cwd, macOS: in this one
+byte opt_helpers[1024]; int opt_helpersn;   // --helpers, macOS: st-notify and the like are here, first on the PATH
 int opt_cmd = -1;                       // the argument the command begins with
 int opt_cols; int opt_rows;
 byte opt_name[256]; int opt_namen;      // -n and -c: what window managers know it by
@@ -73,6 +74,9 @@ void args_parse() {
             opt_dirn = try imin(try arg_len[i + 1], len(opt_dir) - 1);
             try sput(opt_dir, 0, arg_all, try arg_at[i + 1], opt_dirn);
             try opt_dir[opt_dirn] = 0;
+            try args_drop(i, 2);
+        } else if (app_mac && try argis(i, "--helpers") && i + 1 < arg_n) {
+            opt_helpersn = try sput(opt_helpers, 0, arg_all, try arg_at[i + 1], try imin(try arg_len[i + 1], len(opt_helpers)));
             try args_drop(i, 2);
         } else { i++; }
     }
@@ -192,14 +196,8 @@ int env_add(byte[] env, int at, const byte[] lit) {
 // Start the program in a directory, "" for the save's or this one's own: the
 // command, or what ttynew() finds for a terminal without one.
 void start_program(const byte[] dir) {
-    byte env[8192];
-    int m = 0;
-    if (opt_aero) {                     // for st-shell-context.zsh
-        m = try sputs(env, 0, "ST_INHERIT_VIRTUAL_ENV=");
-        m = try sput(env, m, aero_venv, 0, aero_venvn);
-        try env[m] = 0;
-        m++;
-    }
+    byte env[65536];
+    int m = app_mac ? try mac_env(env) : 0;
     m = try sputs(env, m, "WINDOWID=");
     m = try sputi(env, m, window_id());
     try env[m] = 0;

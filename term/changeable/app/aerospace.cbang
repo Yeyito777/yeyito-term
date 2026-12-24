@@ -526,7 +526,7 @@ void aero_tick() {
 int aero_wait() {
     if (aero_step == AERO_NOT) { return ctl_soon > 0 ? ctl_soon : TICK_NOTHING; }
     if (aero_step == AERO_DETECT) { return try iclamp((int)(aero_asknext - try now_ms()), 1, 250); }
-    return 50;
+    return aero_step == AERO_SHOW ? 5 : 50;
 }
 
 // Started ahead of need: AeroSpace gives up on a program that is busy starting.
