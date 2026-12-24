@@ -34,7 +34,7 @@ if name == 'flood':
         elif what == 'r': print('R', rows - r.randrange(3), cols - r.randrange(9)); (r.random() < .5 and frame()); print('R', rows, cols); say(f'\x1b[{top};{bot}r')
         elif what == 't': say('\x1b[?2026h'); say(f'\x1b[{n}S'); frame(); say('\x1b[?2026l')
         elif what == 'c': say(r.choice(['\x1b[2J', '\x1b[3J', '\x1b[J']))
-        elif what == 'w': print('U', r.randrange(1, 9)); frame(); say(f'\x1b[{bot};1H\n\n'); print('D', 99); frame()     # else a resize after it leaves both guessing which line was on top
+        elif what == 'w': frame(); print('U', r.randrange(1, 9)); frame(); say(f'\x1b[{bot};1H\n\n'); print('D', 99); frame()     # without the frames a resize just before or after leaves the C looking for a line it has freed
         elif what == 'q': say(f'\x1b[?2032{r.choice("hhl")}\x1b]2032;r;{top},1,{bot},{cols}\x07')
         elif what == 'o': say(f'\x1b[{r.randrange(1, 4)}S\x1b]2032;m;0;{r.randrange(-3000, 3001)};{r.choice([50, 100, 400])}\x07')
         elif what == 'z': say(f'\x1bc\x1b[{top};{bot}r')
