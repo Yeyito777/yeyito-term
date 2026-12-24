@@ -1826,7 +1826,7 @@ tsetchar(Rune u, const Glyph *attr, int x, int y)
 			term.line[y][x+1].u = ' ';
 			term.line[y][x+1].mode &= ~ATTR_WDUMMY;
 		}
-	} else if (term.line[y][x].mode & ATTR_WDUMMY) {
+	} else if (x > 0 && term.line[y][x].mode & ATTR_WDUMMY) {
 		term.line[y][x-1].u = ' ';
 		term.line[y][x-1].mode &= ~ATTR_WIDE;
 	}
@@ -4018,6 +4018,11 @@ tresize_reflow(int newcol, int newrow)
 	for (y = 0; y < oldrow; y++)
 		free(oldline[y]);
 	free(oldline);
+	/* A line taken back out of the history (ESC M) can still have an image. */
+	if (graphics_placement_count())
+		for (i = 0; i < HISTSIZE; i++)
+			if (oldhist[i])
+				graphics_recycle_line(oldhist[i]);
 	for (i = 0; i < HISTSIZE; i++)
 		free(oldhist[i]);
 
