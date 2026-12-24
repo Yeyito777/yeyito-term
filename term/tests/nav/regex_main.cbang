@@ -7,6 +7,22 @@ int tlineof(int y) { return NOLINE; }
 void tfulldirt() { }
 void vimnav_update_selection() { }
 
+// core/history.cbang, with one line: it holds the case's too, without the blanks at its end
+const int HIST_CHAR = 0x1fffff;
+const int HIST_WRAP = 0x400000;
+const int HB_INTS = 16384;
+const int HB_SHIFT = 14;
+struct HistBlock { int v[HB_INTS]; }
+HistBlock hist_blocks[2];
+int t_kept;
+int thistplace(int number) { return number; }
+int thistline(int i) { return 0; }
+int thistat(int i) { return HB_INTS + 5; }
+int thistchars(int i) { return t_kept; }
+void thistcells(int i, Glyph[] dst, int cols) {
+    for (int x = 0; x < cols; x++) { try dst[x].u = x < t_kept ? try hist_blocks[1].v[5 + x] & HIST_CHAR : ' '; }
+}
+
 void init() { t_n = try file_read("cases", t_in); }
 
 void t_num(int v) { t_o = try sputi(t_out, t_o, v); }
@@ -30,15 +46,21 @@ void t_case() {
     for (int i = 0; i < pn; i++) { try pat[i] = try t_in[p + i]; }
     if (pn == 0 || !try rx_compile(pat, pn)) { t_o = try sputs(t_out, t_o, "bad\n"); return; }
     int start[64]; int end[64]; int n = 0; int at = 0;
-    bool may = try rx_line_may(0, cols);
+    bool may = try rx_line_may(glyphs[0].g, cols);
+    for (int i = 0; i < cols; i++) { try hist_blocks[1].v[5 + i] = try glyphs[0].g[i].u | (i % 3 == 0 ? HIST_WRAP : 0); }
+    t_kept = cols;
+    while (t_kept > 0 && try glyphs[0].g[t_kept - 1].u == ' ') { t_kept--; }
+    if (rx_table && try rx_history_may(0, cols) != may) { t_o = try sputs(t_out, t_o, "HISTORY DIFFERS "); }
     if (!rx_table) { may = true; }
+    bool kept = try search_history_has(0, cols);
     while (n < 64 && at < cols) {
-        RxHit h = try rx_find(0, cols, at);
+        RxHit h = try rx_find(glyphs[0].g, cols, at);
         if (h.start < 0) { break; }
         try start[n] = h.start; try end[n] = h.end; n++;
         at = h.end;
     }
     if ((n > 0 && !may) || (n == 0 && may && rx_exact && rx_table)) { t_o = try sputs(t_out, t_o, "TABLES DIFFER "); }
+    if (kept != (n > 0)) { t_o = try sputs(t_out, t_o, "HISTORY DIFFERS "); }
     try t_num(n);
     for (int i = 0; i < n; i++) {
         t_o = try sputs(t_out, t_o, " "); try t_num(try start[i]);

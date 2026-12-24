@@ -739,14 +739,14 @@ int rx_word_set;
 // --- Searching a line ---
 
 // Whether the line may hold a match that is not empty: with rx_exact, whether it does.
-bool rx_line_may(int row, int cols) {
+bool rx_line_may(const Glyph[] line, int cols) {
     int at = rx_begin[RX_FIND][0];
     int kinds = rx_ncat;
     int x = 0;
     // four cells a round: rounds are what a tick's budget counts
     while (x + 4 <= cols) {
-        int a = try glyphs[row].g[x].u; int b = try glyphs[row].g[x + 1].u;
-        int c = try glyphs[row].g[x + 2].u; int d = try glyphs[row].g[x + 3].u;
+        int a = try line[x].u; int b = try line[x + 1].u;
+        int c = try line[x + 2].u; int d = try line[x + 3].u;
         if (((a | b | c | d) & ~(RX_LOW - 1)) != 0) {
             a = try rx_kind(a); b = try rx_kind(b); c = try rx_kind(c); d = try rx_kind(d);
         } else {
@@ -760,8 +760,49 @@ bool rx_line_may(int row, int cols) {
         x += 4;
     }
     while (x < cols) {
-        at = try rx_next[RX_FIND][at * kinds + try rx_kind(try glyphs[row].g[x].u)];
+        at = try rx_next[RX_FIND][at * kinds + try rx_kind(try line[x].u)];
         if (at == RX_NOTHING) { return true; }
+        x++;
+    }
+    return try rx_accept_end[RX_FIND][at];
+}
+
+// The same for the line at place i of the history, from its characters as they
+// are kept. After the last one there are only blanks.
+bool rx_history_may(int i, int cols) {
+    int from = try thistat(i);
+    int block = from >> HB_SHIFT;
+    int p = from & (HB_INTS - 1);
+    int n = try imin(try thistchars(i), cols);
+    int at = rx_begin[RX_FIND][0];
+    int kinds = rx_ncat;
+    int x = 0;
+    while (x + 4 <= n) {
+        int a = try hist_blocks[block].v[p + x] & HIST_CHAR; int b = try hist_blocks[block].v[p + x + 1] & HIST_CHAR;
+        int c = try hist_blocks[block].v[p + x + 2] & HIST_CHAR; int d = try hist_blocks[block].v[p + x + 3] & HIST_CHAR;
+        if (((a | b | c | d) & ~(RX_LOW - 1)) != 0) {
+            a = try rx_kind(a); b = try rx_kind(b); c = try rx_kind(c); d = try rx_kind(d);
+        } else {
+            a = try rx_cat[a]; b = try rx_cat[b]; c = try rx_cat[c]; d = try rx_cat[d];
+        }
+        at = try rx_next[RX_FIND][at * kinds + a];
+        at = try rx_next[RX_FIND][at * kinds + b];
+        at = try rx_next[RX_FIND][at * kinds + c];
+        at = try rx_next[RX_FIND][at * kinds + d];
+        if (at == RX_NOTHING) { return true; }
+        x += 4;
+    }
+    while (x < n) {
+        at = try rx_next[RX_FIND][at * kinds + try rx_kind(try hist_blocks[block].v[p + x] & HIST_CHAR)];
+        if (at == RX_NOTHING) { return true; }
+        x++;
+    }
+    int blank = try rx_kind(' ');
+    while (x < cols) {
+        int next = try rx_next[RX_FIND][at * kinds + blank];
+        if (next == RX_NOTHING) { return true; }
+        if (next == at) { break; }              // more of them change nothing
+        at = next;
         x++;
     }
     return try rx_accept_end[RX_FIND][at];
@@ -772,17 +813,17 @@ struct RxHit { int start; int end; }        // start -1: none
 // The next match that is not empty, at column `from` or later. An empty one is
 // stepped over by one cell and what follows is searched as a text of its own,
 // as search.c went on with regexec().
-RxHit rx_find(int row, int cols, int from) {
+RxHit rx_find(const Glyph[] line, int cols, int from) {
     RxHit h;
     h.start = -1;
-    if (!rx_table || !rx_exact) { return try rx_find_slow(row, cols, from); }
+    if (!rx_table || !rx_exact) { return try rx_find_slow(line, cols, from); }
     int kinds = rx_ncat;
     for (int s = from; s < cols; s++) {
         int at = rx_begin[RX_LONGEST][2];
         if (s == from) { at = from == 0 ? rx_begin[RX_LONGEST][0] : rx_begin[RX_LONGEST][1]; }
         int x = s;
         while (true) {
-            at = try rx_next[RX_LONGEST][at * kinds + try rx_kind(try glyphs[row].g[x].u)];
+            at = try rx_next[RX_LONGEST][at * kinds + try rx_kind(try line[x].u)];
             if (at == RX_NOTHING) { break; }
             x++;
             if (try rx_accept[RX_LONGEST][at] || (x == cols && try rx_accept_end[RX_LONGEST][at])) { h.end = x; }
@@ -793,21 +834,21 @@ RxHit rx_find(int row, int cols, int from) {
     return h;
 }
 
-bool rx_word_at(int row, int x) { return try rx_has[rx_word_set][try rx_kind(try glyphs[row].g[x].u)]; }
+bool rx_word_at(const Glyph[] line, int x) { return try rx_has[rx_word_set][try rx_kind(try line[x].u)]; }
 
 // What holds before cell x of a text that begins at `from`.
-int rx_context(int row, int cols, int from, int x) {
+int rx_context(const Glyph[] line, int cols, int from, int x) {
     int ctx = 0;
     if (x == 0) { ctx |= RXC_LINE; }
     if (x == from) { ctx |= RXC_START; }
-    else if (try rx_word_at(row, x - 1)) { ctx |= RXC_AFTER; }
+    else if (try rx_word_at(line, x - 1)) { ctx |= RXC_AFTER; }
     if (x == cols) { return ctx | RXC_END; }
-    if (try rx_word_at(row, x)) { ctx |= RXC_BEFORE; }
+    if (try rx_word_at(line, x)) { ctx |= RXC_BEFORE; }
     return ctx;
 }
 
 // By the program itself.
-RxHit rx_find_slow(int row, int cols, int from) {
+RxHit rx_find_slow(const Glyph[] line, int cols, int from) {
     RxHit h;
     h.start = -1;
     int cur[RX_MAXPROG + 1]; int next[RX_MAXPROG + 1];
@@ -817,20 +858,20 @@ RxHit rx_find_slow(int row, int cols, int from) {
     while (s < cols) {
         int longest = -1;
         if (rx_refs) {
-            longest = try rx_longest_refs(row, cols, from, s);
+            longest = try rx_longest_refs(line, cols, from, s);
         } else {
             stamp++;
             cur[0] = 0;
-            if (try rx_reach(0, try rx_context(row, cols, from, s), cur, mark, stamp, todo)) { longest = s; }
+            if (try rx_reach(0, try rx_context(line, cols, from, s), cur, mark, stamp, todo)) { longest = s; }
             for (int x = s; x < cols && cur[0] > 0; x++) {
-                int k = try rx_kind(try glyphs[row].g[x].u);
+                int k = try rx_kind(try line[x].u);
                 int ctx = -1;
                 stamp++;
                 next[0] = 0;
                 for (int i = 1; i <= cur[0]; i++) {
                     int pc = try cur[i];
                     if (!try rx_has[try rx_op[pc].a][k]) { continue; }
-                    if (ctx < 0) { ctx = try rx_context(row, cols, from, x + 1); }
+                    if (ctx < 0) { ctx = try rx_context(line, cols, from, x + 1); }
                     if (try rx_reach(pc + 1, ctx, next, mark, stamp, todo)) { longest = x + 1; }
                 }
                 for (int i = 0; i <= next[0]; i++) { try cur[i] = try next[i]; }
@@ -847,7 +888,7 @@ RxHit rx_find_slow(int row, int cols, int from) {
 // which they run out has no more matches.
 const int RX_TRIES = 30000;
 const int RX_STACK = 4096;
-int rx_longest_refs(int row, int cols, int from, int s) {
+int rx_longest_refs(const Glyph[] line, int cols, int from, int s) {
     int reg[1100];                              // 0 to 17 the groups' ends, then where each loop's round began
     int what[RX_STACK]; int value[RX_STACK];    // to come back to: a place and a cell, or ~register and its old value
     int n = 1;
@@ -868,7 +909,7 @@ int rx_longest_refs(int row, int cols, int from, int s) {
             pc++;
             if (o.op == RXO_SET) {
                 if (x >= cols) { break; }
-                if (!try rx_has[o.a][try rx_kind(try glyphs[row].g[x].u)]) { break; }
+                if (!try rx_has[o.a][try rx_kind(try line[x].u)]) { break; }
                 x++;
             } else if (o.op == RXO_FORK) {
                 try what[n] = o.b; try value[n] = x; n++;
@@ -876,12 +917,12 @@ int rx_longest_refs(int row, int cols, int from, int s) {
             } else if (o.op == RXO_JUMP) {
                 pc = o.a;
             } else if (o.op == RXO_ANCHOR) {
-                if (!try rx_holds(o.a, try rx_context(row, cols, from, x))) { break; }
+                if (!try rx_holds(o.a, try rx_context(line, cols, from, x))) { break; }
             } else if (o.op == RXO_REF) {
                 int a = try reg[o.a * 2]; int b = try reg[o.a * 2 + 1];
                 if (a < 0 || b < a || x + b - a > cols) { break; }
                 int i = 0;
-                while (i < b - a && try rx_text(row, a + i) == try rx_text(row, x + i)) { i++; }
+                while (i < b - a && try rx_text(line, a + i) == try rx_text(line, x + i)) { i++; }
                 if (i < b - a) { break; }
                 x += b - a;
             } else if (o.op == RXO_AGAIN) {
@@ -901,4 +942,4 @@ int rx_longest_refs(int row, int cols, int from, int s) {
     return longest;
 }
 
-int rx_text(int row, int x) { int u = try glyphs[row].g[x].u; return u == 0 ? ' ' : u; }
+int rx_text(const Glyph[] line, int x) { int u = try line[x].u; return u == 0 ? ' ' : u; }
