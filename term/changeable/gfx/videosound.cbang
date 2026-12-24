@@ -23,7 +23,7 @@ float vm_ring[6][32768];
 float vm_piece[1024]; float vm_read[512];
 long vm_given;                              // frames given to the machine since the start
 long vm_woken;                              // vm_given when sound was last put in the empty machine: it may take a while to begin
-long vm_empty_at;                           // when it was seen with nothing left; 0: it has some
+long vm_empty_at; long vm_empty_late;       // when it was seen with nothing left, and how far from the ear; 0: it has some
 
 // The frame the machine is playing now, of those it was given.
 long vm_heard(long now) {
@@ -32,8 +32,8 @@ long vm_heard(long now) {
     if (queued > 0) { vm_empty_at = 0L; }
     else {
         // the last of it is still on its way to the ear
-        if (vm_empty_at == 0L) { vm_empty_at = now; }
-        late = late - (now - vm_empty_at) * 48L / 1000L;
+        if (vm_empty_at == 0L) { vm_empty_at = now; vm_empty_late = late; }
+        late = vm_empty_late - (now - vm_empty_at) * 48L / 1000L;
         if (late < 0L) { late = 0L; }
     }
     long h = vm_given - (long)queued - late;

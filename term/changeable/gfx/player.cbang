@@ -386,11 +386,8 @@ int player_open() {
     v.video_first = VIDEO_NONE; v.video_end = VIDEO_NONE; v.audio_first = VIDEO_NONE; v.audio_end = VIDEO_NONE;
     v.audio_clock = v.audio; v.audio_floor = VIDEO_NONE;
     if (v.video) {
-        // 3 is DECODE_H264_LIVE: none is held back to be put in order. A cbang before floor level 31 has only the other.
-        v.vdec = decoder_open(v.live ? 3 : DECODE_H264, video_config.setup, 0) catch (e) {
-            if (!v.live || e != NotFound) { return e == NotFound ? -VE_NO_H264 : -VE_MEMORY; }
-            v.vdec = decoder_open(DECODE_H264, video_config.setup, 0) catch (x) { return x == NotFound ? -VE_NO_H264 : -VE_MEMORY; }
-        }
+        // live: none is held back to be put in order
+        v.vdec = decoder_open(v.live ? DECODE_H264_LIVE : DECODE_H264, video_config.setup, 0) catch (e) { return e == NotFound ? -VE_NO_H264 : -VE_MEMORY; }
     }
     if (v.audio) {
         v.audio_frame = try 1024000000L / (long)video_config.rate;
