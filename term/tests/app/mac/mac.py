@@ -1,6 +1,6 @@
 """The C st and the C! one on macOS, given the same events (drive.m), and what a
 program in them receives compared.
-    python3 mac.py CST CBANG TERM [WORD in the name of a group [START [SECONDS]]]
+    python3 mac.py CST CBANG TERM [WORDS in the names of groups, commas between [START [SECONDS]]]
 CST is st.app's program, CBANG the cbang to run TERM with. The windows open on
 workspace cbtest, which nobody looks at, and never take the keyboard. It stops
 after SECONDS (30) and compares what there is; START is the step to begin with."""
@@ -175,7 +175,7 @@ def run(t, only, res):
     begun = time.time()
     at = 0
     for name, (setup, steps) in groups.items():
-        if only not in name:
+        if not any(w in name for w in only.split(',')):
             continue
         t.hold(0)
         t.mode(setup)
@@ -191,7 +191,7 @@ def run(t, only, res):
             if 'paste' in name:
                 t.do('copy', 'copied\nt\u00e9\n'.encode().hex())
             said = step(t, s)
-            heard = re.sub(rb':pw=[A-Za-z0-9+/=]+', b':pw=SECRET', t.read(0.15 if 'paste' in name else 0.05))
+            heard = re.sub(rb':pw=[A-Za-z0-9+/=]+', b':pw=SECRET', t.read(0.15 if 'paste' in name else 0.035))
             res.append((name + ': ' + s[0], heard.replace(b'\x1b[200~\x1b[201~', b''), said if s[1].startswith('pick') else None, said))
 
 
@@ -229,5 +229,5 @@ for c, n in zip(got['c'], got['cbang']):
     if c[1:3] != n[1:3]:
         bad += 1
         print('%s\n    C   %r %r\n    C!  %r %r' % (c[0], c[1][:200], c[3], n[1][:200], n[3]))
-print('%d of %d steps differ (%d and %d run)' % (bad, min(map(len, got.values())), len(got['c']), len(got['cbang'])))
+print('%d of %d steps differ (%d and %d run, %d of the C with an answer)' % (bad, min(map(len, got.values())), len(got['c']), len(got['cbang']), sum(bool(c[1] or c[2]) for c in got['c'])))
 sys.exit(bad > 0)
