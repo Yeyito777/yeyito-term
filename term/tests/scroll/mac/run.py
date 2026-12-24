@@ -15,16 +15,29 @@ def part(name, n, every, what):
     t += 700
 if os.environ.get('STARTS'):       # beginnings of glides: each notch and page alone
     for k in range(5): part(f'notches up {k}', 5, 250, 'up'); t -= 700; part(f'notches down {k}', 5, 250, 'down'); t -= 700; part(f'pages up {k}', 5, 250, 'pgup'); t -= 700; part(f'pages down {k}', 5, 250, 'pgdn'); t -= 700
+elif os.environ.get('SWIPES'):     # a trackpad's: fingers 120 times a second, then the system's momentum. Gentle ones first: under half a line an event
+    def swipe(name, most, way):
+        global t
+        a = t; u = 0
+        def e(points, phase, momentum):
+            global t
+            T.append((round(t, 3), f'pad {way * points} {phase} {momentum}')); t += 1000 / 120
+        for i in range(24): e(max(1, round(most * min(1, (i + 1) / 12))), 1 if i == 0 else 2, 0)
+        e(0, 4, 0); v = most * .97; first = 1
+        while v >= .6: e(max(1, round(v)), 0, first); first = 2; v *= .96
+        e(0, 0, 3); parts[name] = (a, t); t += 350
+    for k, most in enumerate((7, 5, 7, 40, 90)): swipe(f'{most} points up {k}', most, 1); swipe(f'{most} points down {k}', most, -1)
 else:
     part('wheel up', 45, 80, 'up'); part('wheel down', 45, 80, 'down')
     part('pages up', 12, 250, 'pgup'); part('pages down', 12, 250, 'pgdn')
-parts['still'] = (t, t + 1500); t += 1500
+still = 300 if os.environ.get('SWIPES') else 1500; parts['still'] = (t, t + still); t += still
 F = f'{D}/{kind}.drive'; open(F, 'w').write(''.join(f'{a} {b}\n' for a, b in T))
 if kind == 'c':
     run = f'exec env DYLD_INSERT_LIBRARIES={D}/drive.dylib DRIVE={F} ST_SMOOTHSCROLL_LOG={D}/c.log ST_FRAME_LOG={D}/c.frames {st} -T scroll-c -g 120x40 -e python3 {here}/screen.py {D}/c.ready'
 else:
     sp.run(f'mkdir -p {term}/data; rm -f {term}/data/smoothscroll.log', shell=True)
-    run = f'exec env ST_SMOOTHSCROLL_LOG=1 {cbang} --bare --hidden --many --allow pty,clipboard,files --class st {term} -- -T scroll-cb -g 120x40 -e python3 {here}/screen.py {D}/cb.ready'
+    drive = f'DYLD_INSERT_LIBRARIES={D}/drive.dylib DRIVE={F} SDL_AUDIODRIVER=dummy' if os.environ.get('SWIPES') else ''
+    run = f'exec env {drive} ST_SMOOTHSCROLL_LOG=1 {cbang} --bare --hidden --many --allow pty,clipboard,files --class st {term} -- -T scroll-cb -g 120x40 -e python3 {here}/screen.py {D}/cb.ready'
 before = sp.run('aerospace list-workspaces --focused', shell=True, capture_output=True, text=True).stdout
 sp.Popen(['aerospace', 'spawn', '--workspace', 'cbtest', '--', '/bin/sh', '-c', f'echo $$ > {D}/{kind}.pid; {run} > {D}/{kind}.out 2>&1'], start_new_session=True)
 for i in range(400):
@@ -36,7 +49,7 @@ lib = ctypes.CDLL('/usr/lib/libproc.dylib')
 def cpu():
     b = (ctypes.c_uint64 * 40)(); lib.proc_pid_rusage(pid, 4, b); return (b[2] + b[3]) * 125 / 3 / 1e6, b[31] / 1e6, b[32] / 1e6, b[33] / 1e6      # ms, million instructions and cycles, mJ
 marks = sorted({x for p in parts.values() for x in p}); got = {}
-todo = sorted([(a, 'act', b) for a, b in T if kind == 'cb'] + [(m, 'cpu', m) for m in marks], key=lambda x: x[0])
+todo = sorted([(a, 'act', b) for a, b in T if kind == 'cb' and not os.environ.get('SWIPES')] + [(m, 'cpu', m) for m in marks], key=lambda x: x[0])
 me = f'{term}@1'; ps = []
 copies = sp.run([cbang, 'status', term], capture_output=True, text=True).stdout if kind == 'cb' else ''
 open(F + '.go', 'w'); t0 = time.monotonic()
