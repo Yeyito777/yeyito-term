@@ -24,8 +24,10 @@ const int NOROW = -2147483648;      // INT_MIN: "not in view"
 const int UTF_INVALID = 0xFFFD;
 
 struct Glyph { int u; int mode; int fg; int bg; }
-struct Line { Glyph g[MAXCOL]; }
-Line glyphs[NSLOT];                 // glyphs[line].g[x]
+// Not named Line: before the packed history it was, and by the same name an
+// apply would carry the old rows over, 30 MB that nobody reads.
+struct Slot { Glyph g[MAXCOL]; }
+Slot glyphs[NSLOT];                 // glyphs[line].g[x]
 
 // Glyph.mode
 const int ATTR_NULL = 0;

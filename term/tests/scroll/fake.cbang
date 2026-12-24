@@ -7,6 +7,7 @@ const int F_COLS = 64;
 int f_lines[148];
 int f_alt[48];
 int f_id; int f_dirts;
+int f_num[NSLOT];       // the number of the line in each slot: it stays with the row when the slot is given away
 
 int tcol() { return term.col; }
 int trow() { return term.row; }
@@ -22,8 +23,12 @@ int tviewline(int y) {
     int i = term.histn - term.scr + y;
     return i < 0 || i >= term.histn + term.row ? NOLINE : try f_lines[i];
 }
-void graphics_detach_line(int from, int to, int keep) {
+int tviewnumber(int y) { int l = try tviewline(y); return l == NOLINE ? NOLINE : try f_num[l]; }
+void thistcells(int i, Glyph[] dst, int cols) { }
+void graphics_detach_line(int number, int to, int keep) {
     if (t_nimages < 256) { try t_images[t_nimages] = to; t_nimages++; }
+    int from = 0;
+    while (try f_num[from] != number) { from++; }
     try o("detach"); try oi(try linehash(from, 0, term.col)); try oi(try linehash(to, 0, term.col)); try oi(keep); try o("\n");
 }
 void graphics_recycle_line(int l) {
@@ -50,14 +55,19 @@ void f_fresh(int l) {
     f_id++;
 }
 int f_row(int y) { return try tisaltscreen() != 0 ? try f_alt[y] : try f_lines[term.histn + y]; }
-int tswapline(int y, int slot) { int l = try f_row(y); try f_setrow(y, slot); return l; }
-int thistswap(int i, int slot) { return NOLINE; }
+int tswapline(int y, int slot) {
+    int l = try f_row(y); int k = try f_num[l];
+    try f_num[l] = f_num[slot]; try f_num[slot] = k;
+    try f_setrow(y, slot);
+    return l;
+}
 int graphics_placement_count() { return t_nimages; }
 void f_setrow(int y, int l) {
     if (try tisaltscreen() != 0) { try f_alt[y] = l; } else { try f_lines[term.histn + y] = l; }
 }
 void f_reset(int rows, int cols, int alt, bool enabled, int ms, int regions) {
     f_id = 100;
+    for (int i = 0; i < NSLOT; i++) { try f_num[i] = i; }
     for (int i = 0; i < F_HIST + F_ROWS; i++) { try f_lines[i] = i; try f_fresh(i); }
     for (int i = 0; i < F_ROWS; i++) { try f_alt[i] = 200 + i; try f_fresh(200 + i); }
     term.histn = F_HIST; term.scr = 0; term.row = rows; term.col = cols;

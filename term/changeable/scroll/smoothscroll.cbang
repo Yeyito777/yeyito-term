@@ -66,7 +66,7 @@ struct SsRegion {
     int left; int right;        // the columns [left, right) that move
 }
 SsRegion ss_reg;
-Line ss_snap[MAXROW];           // its rows before those scrolls
+Slot ss_snap[MAXROW];           // its rows before those scrolls
 byte ss_colinfo[MAXCOL];
 const int SS_COL_VOTED = 1;     // some cell of it told whether it moved
 const int SS_COL_BLANK = 2;     // nothing is in it, before or after
