@@ -82,6 +82,7 @@ video=h264 width=1280 height=720 audio=aac rate=48000 channels=2 config=1190
 | `prebuffer` | Milliseconds of media to buffer before playback starts or resumes after running dry (default 300, at most 10000). |
 | `pause` | `1` opens the video paused. |
 | `volume` | Initial volume, 0..1 (default 1). |
+| `live` | `1` shows every picture as soon as it is decoded, for a stream that is happening now: see [Live streams](#live-streams). Only the C! terminal has it, and only without `audio`; elsewhere it is ignored. |
 
 Opening an id that is already in use replaces that image or video together
 with its placements, like retransmitting an image. At most four videos may be
@@ -156,6 +157,7 @@ ESC _ G i=31;OK seq=7 state=playing pos=1234567 vbuf=3400000 abuf=3412000 shown=
 | `vbuf`, `abuf` | Timestamp of the newest queued video / audio packet (`-1` if none). |
 | `shown`, `dropped` | Frames presented, and frames decoded but skipped because they were late or before a flush `start`. |
 | `rx` | Decoded payload bytes received since the open. |
+| `live` | `1` for a video opened with `live=1` where that is honoured; otherwise there is no such field. |
 | `error` | The first error since the open or last flush, as `CODE` (for example `EBADMSG`), if any. |
 
 An unknown id is answered with `ENOENT:video not found`.
@@ -185,6 +187,21 @@ the window is hidden, so the sound and the picture stay in step.
 
 Every placement of a video shows the same current frame. A video image has no
 retained pixels, so selecting it copies nothing as an image.
+
+### Live streams
+
+With `live=1` there is no clock. The newest decoded picture is shown at the
+next redraw, whatever its timestamp, and `prebuffer` is ignored. After a stall
+what had piled up is decoded as fast as the machine can and passed over
+(`dropped`), so the picture is again where the stream is. The state is
+`playing` from the first picture on, also while nothing comes, and `pos` is the
+timestamp of the picture shown. `pause=1` keeps the picture; the sender should send nothing meanwhile, and begin again with a
+flush and a keyframe.
+
+Pictures are taken to be sent in the order they are shown in, whatever the SPS
+says or leaves out, so the decoder holds none back. B-frames don't fit that and
+are left out. Send `prebuffer=0` as well: terminals without `live` then come
+closest to it.
 
 ## Flow control for senders
 
