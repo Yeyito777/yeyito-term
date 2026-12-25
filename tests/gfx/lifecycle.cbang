@@ -1,6 +1,13 @@
 // State that takes many hours to reach, or needs the limits of the store.
 void xoccludecell(Glyph g, int x, int y) { }
-void init() { }
+void init() {
+    video_config.video = true; video_config.live = true;
+    int p = try player_open();
+    if (p != 1) { print("open failed", p); quit(); return; }
+    int n = try file_read("frame.h264", video_packet);
+    int wrong = try player_packet(p, true, 0L, n);
+    if (wrong != VE_NONE) { print("packet failed", wrong); quit(); }
+}
 
 bool long_audio() {
     // A continuous 48 kHz stream at the piece just before 2^31 frames.
@@ -24,6 +31,15 @@ bool long_audio() {
 }
 
 void tick() {
+    // The GPU window would hold its current picture until it is drawn.
+    int d = players[1].vdec;
+    if (decoder_state(d) == DECODER_BUSY) { tick_wait(1); return; }
+    if (decoder_ready(d) != 1) { print("expected one live picture"); quit(); return; }
+    players[1].held = true; players[1].current = true;
+    try player_update(1, tg_now);
+    long wait = try player_due(1, tg_now);
+    if (wait != -1L) { print("idle live wake in us", wait); quit(); return; }
+    try player_close(1);
     if (try long_audio()) { print("lifecycle ok"); }
     quit();
 }

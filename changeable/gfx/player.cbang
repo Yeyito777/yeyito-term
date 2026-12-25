@@ -350,7 +350,10 @@ void player_update(int p, long now) {
 long player_due(int p, long now) {
     if (try players[p].live) {
         if (try players[p].paused) { return -1L; }
-        return try player_pictures(p) > 0 ? 0L : try players[p].held ? 10000L : -1L;    // as below
+        // A hidden window holds one picture. Only poll while more are being
+        // decoded. A new packet wakes the terminal on its own.
+        bool decoding = try players[p].held && decoder_state(try players[p].vdec) == DECODER_BUSY;
+        return try player_pictures(p) > 0 ? 0L : decoding ? 10000L : -1L;
     }
     if (try players[p].state != VS_PLAYING || !try players[p].running) { return -1L; }
     long pos = try player_position(p, now);
