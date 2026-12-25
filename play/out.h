@@ -14,7 +14,7 @@
 enum {
 	OUT_CONTROL,	/* commands and screen text: jump ahead of media */
 	OUT_PING,	/* a k=q query whose reply acknowledges the bytes before it */
-	OUT_MEDIA,	/* k=d packets, limited by the in-flight window */
+	OUT_MEDIA,	/* k=d packets and k=e, limited by the in-flight window */
 };
 
 typedef struct OutMsg {

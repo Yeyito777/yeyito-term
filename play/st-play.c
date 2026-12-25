@@ -345,7 +345,10 @@ video_command(App *a, const char *k, int quiet, const char *fmt, ...)
 		vsnprintf(text, sizeof(text), fmt, ap);
 		va_end(ap);
 	}
-	queue_apc(a, OUT_CONTROL, 0, controls, text[0] ? text : NULL);
+	/* The end belongs to the stream. It follows queued packets and
+	 * is discarded with them on a seek. */
+	queue_apc(a, !strcmp(k, "e") ? OUT_MEDIA : OUT_CONTROL, 0, controls,
+	    text[0] ? text : NULL);
 }
 
 static void
