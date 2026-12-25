@@ -48,8 +48,8 @@ struct VideoPlayer {
     int y; int cb; int cr; int tw; int th;  // its textures, and the size and colours of what is in them
     int tmatrix; bool tfull;
 }
-// Four may be open; replacing one opens the new before the old is closed.
-VideoPlayer players[6];
+// 0 is none, and replacing one opens the new before the old is closed.
+VideoPlayer players[VIDEO_OPEN_MAX + 2];
 long player_epoch = 1L;                     // counts the frames drawn
 bool player_news;                           // a picture seen in the last one has changed
 long player_period; long player_refresh;    // the display's: 0 if not known

@@ -73,7 +73,7 @@ def open_one(i):
     if p.paused: t.append('pause=1')
     if rng.random() < .2: t.append('volume=0.%d' % rng.randrange(10))
     p.vi = p.ai = 0; p.late = rng.choice([0, 0, 0, 500000]); p.ended = False
-    if i in open_ or len(open_) < 4: open_[i] = p
+    if i in open_ or len(open_) < 16: open_[i] = p
     cmd(i, 'o', ' '.join(t), rng.choice([None, 1, 2]))
 def feed(i, until):
     p = open_[i]
@@ -118,6 +118,13 @@ def edges():
     for _ in range(26): wait(100000); ask(4)
     cmd(5, 'o', 'video=h264 width=4096 height=4096 prebuffer=0'); put(5, 0, HUGE); wait(100000); ask(5)
     put(5, 0, V[0][3][:15], 200000); wait(100000); ask(5); cmd(5, 'f'); ask(5); put(5, 0, V[0][3][:15]); wait(100000); ask(5)
+    # as many as may be open and one more, whose place comes when another is closed or replaced
+    for i in range(10, 28): cmd(i, 'o', 'video=h264 width=64 height=48 prebuffer=0')
+    for i in (13, 27): cmd(i, 'o', 'video=h264 width=160 height=90 prebuffer=0')
+    apc(b'Ga=d,d=I,i=11'); cmd(27, 'o', 'video=h264 width=64 height=48 prebuffer=0')
+    for i in range(10, 28): put(i, 0, V[0][3][:4]) if i % 5 == 0 else None
+    wait(100000)
+    for i in range(10, 28): ask(i)
     # all closed at once
     apc(b'Ga=d,d=A')
     for i in range(1, 7): ask(i)

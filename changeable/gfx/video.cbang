@@ -1,7 +1,7 @@
 // GFX. Videos in the terminal (a=v, docs/video.md): what programs send and are
 // told (video.c, and process_video in graphics.c). The players: player.cbang.
 
-const int VIDEO_OPEN_MAX = 4;
+const int VIDEO_OPEN_MAX = 16;              // the C had 4; a call shows everybody's camera
 const int VIDEO_SIDE_MAX = 4096;
 const int VIDEO_TEXT_MAX = 1024;
 const int VIDEO_QUEUE_MAX = 67108864;       // bytes sent and not yet begun on, for each

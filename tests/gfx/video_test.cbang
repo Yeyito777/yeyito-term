@@ -2,7 +2,7 @@
 byte tg_file[16777216];
 int tg_at; int tg_n; int tg_good;
 bool tg_settling; bool tg_loose; bool tg_apc; byte tg_text[600]; int tg_redraw; int tg_len;
-int tg_seen[6][4]; long tg_since;
+int tg_seen[VIDEO_OPEN_MAX + 2][4]; long tg_since;
 
 void xoccludecell(Glyph g, int x, int y) { }
 

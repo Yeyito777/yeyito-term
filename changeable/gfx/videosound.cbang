@@ -18,8 +18,8 @@ struct VideoSound {
     SoundMix mixes[64]; long mix_first; long mix_end;
     bool on;                                // it is to be heard
 }
-VideoSound vm_sound[6];
-float vm_ring[6][32768];
+VideoSound vm_sound[VIDEO_OPEN_MAX + 2];
+float vm_ring[VIDEO_OPEN_MAX + 2][32768];
 float vm_piece[1024]; float vm_read[512];
 long vm_given;                              // frames given to the machine since the start
 long vm_woken;                              // vm_given when sound was last put in the empty machine: it may take a while to begin
@@ -207,7 +207,7 @@ void vm_fill() {
         int queued = try vm_queued();
         if (queued >= VM_AHEAD) { return; }
         bool any = false;
-        bool ready[6];
+        bool ready[VIDEO_OPEN_MAX + 2];
         for (int p = 1; p < len(vm_sound); p++) {
             if (!try vm_sound[p].on) { continue; }
             try player_sound(p);

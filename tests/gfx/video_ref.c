@@ -6,6 +6,9 @@
 #include "../../c/render/video_linux.c"
 static int64_t clock_now = 1000000;
 static int64_t test_clock(void) { return clock_now; }
+/* as many open as the C! allows */
+#undef VIDEO_MAX_OPEN
+#define VIDEO_MAX_OPEN 16
 #include "../../c/graphics.c"
 
 static Glyph line[80];

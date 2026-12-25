@@ -85,8 +85,9 @@ video=h264 width=1280 height=720 audio=aac rate=48000 channels=2 config=1190
 | `live` | `1` shows every picture as soon as it is decoded, for a stream that is happening now: see [Live streams](#live-streams). Only the C! terminal has it, and only without `audio`; elsewhere it is ignored. |
 
 Opening an id that is already in use replaces that image or video together
-with its placements, like retransmitting an image. At most four videos may be
-open at once (`ENOSPC`). The reply is `OK` unless `q` suppresses it.
+with its placements, like retransmitting an image. At most 16 videos may be
+open at once, four in the C terminal (`ENOSPC`). The reply is `OK` unless `q`
+suppresses it.
 
 The new video has no placement; show it with an ordinary placement, for
 example `ESC _ G a=p,i=31,p=1,c=80,r=24,C=1,q=2 ESC \`. Until the first frame
