@@ -89,6 +89,8 @@ the same; if it isn't, it is a mistake.
   affected rows.
 - Copying across a soft wrap keeps spaces between words. A wholly blank
   wrapped row still gives a line break.
+- Copying a selection ignores a pending click and a selection on the other
+  screen, just as highlighting does.
 - Double-clicking a space after a wide character leaves the preceding word
   out of the selection, as it does after a narrow character.
 

@@ -41,6 +41,9 @@ change("if (gp->mode & ATTR_WIDE) {",
        "if (sel.ob.x != -1 && selected(term.c.x, term.c.y + term.scr)) selclear();\n"
        "\tif (gp->mode & ATTR_WIDE) {")
 
+# A pending click or a selection on the other screen has no text here.
+change("if (sel.ob.x == -1)\n\t\treturn NULL;", "if (!selection_active())\n\t\treturn NULL;")
+
 # The second cell of a wide character is on the word side of a space.
 change("if (!(gp->mode & ATTR_WDUMMY) && (delim != prevdelim", "if ((delim != prevdelim")
 

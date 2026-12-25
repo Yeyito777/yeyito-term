@@ -176,6 +176,22 @@ void t_grid() {
     }
     try tnew(8, 2);
 
+    // A selection on the shell screen has no bytes on the other screen.
+    try t_output("a/é");
+    try selstart(0, 0, 0);
+    int empty = try getsel();
+    try selextend(2, 0, SEL_REGULAR, 0);
+    try t_copy("a/é");
+    try t_output("\e[?1049h\e[Hb/x");
+    int hidden = try getsel();
+    try t_output("\e[?1049l");
+    try t_copy("a/é");
+    if (empty != -1 || hidden != -1) {
+        print("selection length before drag and on other screen", empty, hidden);
+        fail GridMismatch;
+    }
+    try tnew(8, 2);
+
     // The alternate screen must not insert into or overwrite shell history.
     try t_output("old\r\none\r\ntwo");
     int newest = term.histi;

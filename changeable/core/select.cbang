@@ -233,7 +233,7 @@ int core_selpacked(int y, int at) {
 }
 
 int getsel() {
-    if (sel.ob.x == -1) { return -1; }
+    if (!(try selection_active())) { return -1; }
 
     // Images that carry selection text are atomic, like one glyph: touching any
     // of their cells copies their whole text, once, and their cells' own
