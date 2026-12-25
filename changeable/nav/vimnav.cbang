@@ -767,6 +767,7 @@ void vimnav_scroll_one(bool up) {
     if (term.scr == old_scr) {
         vimnav.y = old_y;
         vimnav.x = old_x;
+        try vimnav_update_selection();
     } else if (up) {
         if (vimnav.y < term.scr + term.c.y && vimnav.y < term.row - 1) { vimnav.y++; try vimnav_land(); }
     } else if (vimnav.y > 0) {

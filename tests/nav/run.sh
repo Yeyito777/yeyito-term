@@ -49,6 +49,23 @@ part draw overlay_main.cbang "$t/nav/cmdline.cbang" "$t/nav/overlays.cbang" "$t/
 play() {        # PROGRAM: without cbang's own lines
     nice timeout 50 "$cbang" --headless --fps 0 "$1" 2>&1 | grep -v '^cbang: \(running\|stopped\)' || true
 }
+# On the middle line of A, B, C select B with v. At either scroll
+# limit Ctrl+E or Ctrl+Y must leave y copying just B.
+for key in 65 79; do
+    d=$work/limit$key; cp -R "$work/nav" "$d"
+    cat >"$d/data/script" <<EOF
+n 8 3
+w 410d0a420d0a43
+k ff1b 1 1b
+k 6b 0 6b
+k 30 0 30
+k 76 0 76
+k $key 4
+k 79 0 79
+EOF
+    play "$d"
+    grep -q ' sel:42 copy:' "$d/data/states0" || { tail -1 "$d/data/states0"; exit 1; }
+done
 navigate() {
     d=$work/run$1; cp -R "$work/nav" "$d"           # with its build
     python3 "$here/nav_cases.py" "$1" "$steps" >"$d/data/script"

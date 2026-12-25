@@ -149,7 +149,12 @@ key(unsigned long k, unsigned int st, const char *text, int n)
 		else { vimnav.forced = 1; tfulldirt(); }
 		return;
 	}
-	if (tisvimnav() && vimnav_handle_key(k, st)) return;
+	/* At the scroll limit the C restores the cursor alone. */
+	int before = term.scr, finding = vimnav.pending_find;
+	if (tisvimnav() && vimnav_handle_key(k, st)) {
+		if (!finding && (st & 4) && (k == 'e' || k == 'y') && term.scr == before) ref_update();
+		return;
+	}
 	call("key", text, n);
 }
 
