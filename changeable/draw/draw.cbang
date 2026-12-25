@@ -150,7 +150,7 @@ void draw_content(Glyph g, int cx, int cy, int cw, int uw, int ch, int base, int
 
 // One cell with its background, whatever that is: over an image, under the cursor.
 void draw_cell(Glyph g, int x, int y, bool highlights) {
-    if (g.mode == ATTR_WDUMMY) { return; }
+    if ((g.mode & ATTR_WDUMMY) != 0) { return; }
     if (highlights && !try smoothscroll_plain()) {
         if (draw_selon && try selected(x, y)) { g.mode |= ATTR_SELECTED; }
         if (draw_matchon && try search_matched(x, y)) { g.mode |= ATTR_MATCH; }
@@ -211,7 +211,7 @@ void draw_segment(int line, int x1, int y, int x2) {
             text = draw_lanen[DRAW_TEXT];
             continue;
         }
-        if (g.mode == ATTR_WDUMMY) { continue; }
+        if ((g.mode & ATTR_WDUMMY) != 0) { continue; }
         if (selon && try selected(x, y)) { g.mode |= ATTR_SELECTED; }
         if (matchon && try search_matched(x, y)) { g.mode |= ATTR_MATCH; }
         int fg; int bg;

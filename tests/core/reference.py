@@ -106,4 +106,15 @@ empty = "if (ptr == rowstart)\n\t\t\tcontinue;"
 change(empty, empty + "\n\t\tif (sel.type == SEL_REGULAR && y < sel.ne.y && "
        "(TLINE(y)[term.col - 1].mode & ATTR_WRAP)) ptr = untrimmed;")
 
+# The rightmost cell marks a wrap even if the cursor is on the leading half.
+change("gp->mode |= ATTR_WRAP;\n\t\ttnewline(1);",
+       "gp[term.c.x == term.col - 2 && (gp->mode & ATTR_WIDE)].mode |= ATTR_WRAP;\n\t\ttnewline(1);", 2)
+# Count actual output rows when the C reflow leaves gaps before wide glyphs.
+change("\t\trfpush(rf, line);\n\t}\n\n\tif (cursor_in_line) {\n"
+       "\t\t*cursor_abs = first + cursor_off / newcol;\n"
+       "\t\t*cursor_x = cursor_off % newcol;\n\t}",
+       "\t\tif (cursor_in_line && off <= cursor_off && cursor_off < off + n) {\n"
+       "\t\t\t*cursor_abs = rf->total;\n\t\t\t*cursor_x = cursor_off - off;\n"
+       "\t\t}\n\t\trfpush(rf, line);\n\t}")
+
 Path(sys.argv[1]).write_text(src)

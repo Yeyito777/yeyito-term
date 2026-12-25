@@ -168,7 +168,7 @@ int core_run(const byte[] buf, int from, int end, int reserve) {
             try core_wrote(line, x + 3);
             core_pos = at;
             term.c.x = x;
-            if (full) { try glyphs[line].g[x].mode |= ATTR_WRAP; }
+            if (full) { try core_markwrap(line, x); }
             try tnewline(true);
             full = false;
             x = 0;
@@ -213,6 +213,15 @@ int core_run(const byte[] buf, int from, int end, int reserve) {
     term.c.x = x;
     if (full) { term.c.state |= CURSOR_WRAPNEXT; } else { term.c.state &= ~CURSOR_WRAPNEXT; }
     return at;
+}
+
+// The cursor stays on the first half of a wide glyph, but the wrap
+// belongs to its last cell for selection, history and reflow.
+void core_markwrap(int line, int x) {
+    int last = x;
+    if (x == term.col - 2 && (try glyphs[line].g[x].mode & ATTR_WIDE) != 0) { last++; }
+    try core_wrote(line, last + 1);
+    try glyphs[line].g[last].mode |= ATTR_WRAP;
 }
 
 // The cell at x is written over and was half of a wide character: the other
@@ -374,8 +383,7 @@ void core_putchar(int u) {
     if (width < 0) { width = 1; }
 
     if ((term.mode & MODE_WRAP) != 0 && (term.c.state & CURSOR_WRAPNEXT) != 0) {
-        try core_wrote(try term.line[term.c.y], term.c.x + 1);
-        try glyphs[term.line[term.c.y]].g[term.c.x].mode |= ATTR_WRAP;
+        try core_markwrap(try term.line[term.c.y], term.c.x);
         try tnewline(true);
     }
 

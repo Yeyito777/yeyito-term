@@ -120,14 +120,19 @@ void core_rfunwrap() {
     core_pkwraps = false;
 }
 
+struct CoreFold { int rows; int cursorrow; int cursorx; }
+
 // Fold the old lines a to b, one logical line, as far as the room of `cap` new
-// lines goes. It has `have` cells, and blanks up to `length`. Returns how many
-// lines it makes in all.
-int core_rffold(int a, int b, int have, int length, int newcol, int cap) {
+// lines goes. It has `have` cells, and blanks up to `length`. Returns the row count and the
+// cursor position accounting for any gaps left before wide characters.
+CoreFold core_rffold(int a, int b, int have, int length, int newcol, int cap, int cursoroff) {
+    CoreFold fold;
+    fold.rows = 1;
+    fold.cursorx = cursoroff;
     // One old line that stays one line: it is only cleaned up, if it needs it.
     if (a == b && length <= newcol) {
         HistLine h = try core_rfsrc[a];
-        if (core_rfnout >= cap) { try core_rfgive(a); return 1; }
+        if (core_rfnout >= cap) { try core_rfgive(a); return fold; }
         if (h.wraps || h.runs < 0 || h.fg != defaultfg || h.bg != defaultbg || try core_histend(h) > have) {
             try core_pknew();
             try core_pkline(h, 0, have);
@@ -139,7 +144,7 @@ int core_rffold(int a, int b, int have, int length, int newcol, int cap) {
         try core_rfsrc[a] = none;
         try core_rfout[core_rfnout] = h;
         core_rfnout++;
-        return 1;
+        return fold;
     }
 
     int m = 0;
@@ -154,6 +159,10 @@ int core_rffold(int a, int b, int have, int length, int newcol, int cap) {
             int wide = try core_histmode(core_rfsrc[at], off + n - 1 - try core_rfoffset[at]);
             int half = try core_histmode(core_rfsrc[next], off + n - try core_rfoffset[next]);
             if ((wide & ATTR_WIDE) != 0 && (half & ATTR_WDUMMY) != 0) { n--; }
+        }
+        if (cursoroff >= off && cursoroff < off + n) {
+            fold.cursorrow = m;
+            fold.cursorx = cursoroff - off;
         }
         try core_rfstart[m % RF_MAX] = off;
         m++;
@@ -186,7 +195,8 @@ int core_rffold(int a, int b, int have, int length, int newcol, int cap) {
         core_rfnout++;
     }
     for (int k = a; k <= last; k++) { try core_rfgive(k); }
-    return m;
+    fold.rows = m;
+    return fold;
 }
 
 bool core_hascontent(int line, int col) {
@@ -259,11 +269,11 @@ bool tresize_reflow(int newcol, int newrow) {
             cursoroff = try core_rfoffset[cursorline] + term.c.x;
             length = try imax(length, cursoroff + 1);
         }
-        int before = made;
-        made += try core_rffold(a, b, have, length, newcol, cap);
+        CoreFold fold = try core_rffold(a, b, have, length, newcol, cap, cursoroff);
+        made += fold.rows;
         if (here) {
-            cursorback = made - try (cursoroff / newcol);
-            cursorx = try (cursoroff % newcol);
+            cursorback = made - fold.cursorrow;
+            cursorx = fold.cursorx;
         }
         if (core_rfimages) {
             for (int k = a; k <= b; k++) { try core_rffirst[k] = (long)made; }

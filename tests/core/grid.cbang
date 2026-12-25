@@ -91,6 +91,41 @@ void t_grid() {
     try selextend(7, 2, SEL_RECTANGULAR, 0);
     try t_copy("<1> plus\nok\n");
 
+    try tnew(80, 24);
+    // A wide character filling the right margin still wraps into the next row.
+    try tresize(4, 3);
+    try t_output("ab日x");
+    try selstart(0, 0, SNAP_LINE);
+    int n = try getsel();
+    bool joined = try sis(seltext, 0, n, "ab日x\n");
+    try tresize(8, 3);
+    if (!joined || try glyphs[term.line[0]].g[4].u != 'x') {
+        print("wrapped selection bytes", n, "reflowed character", try glyphs[term.line[0]].g[4].u);
+        fail GridMismatch;
+    }
+    try treset();
+    // Keep a selection elsewhere to exercise single-character output.
+    // After the scroll, the same selection text comes from packed history.
+    try tresize(4, 2);
+    try selstart(0, 1, SNAP_LINE);
+    try t_output("ab日x\r\n");
+    try kscrollup(1);
+    try selstart(0, 0, SNAP_LINE);
+    if (!try sis(seltext, 0, try getsel(), "ab日x\n")) { fail GridMismatch; }
+    try kscrolldown(1);
+    try tresize(8, 3);
+    try treset();
+
+    // When a wide character would be split, reflow skips a cell before
+    // it. Output at the cursor must still follow X, never replace it.
+    try t_output("abc日X");
+    try tresize(4, 3);
+    try t_output("Y");
+    if (try glyphs[term.line[1]].g[2].u != 'X' || try glyphs[term.line[1]].g[3].u != 'Y') {
+        print("after reflow X Y", try glyphs[term.line[1]].g[2].u, try glyphs[term.line[1]].g[3].u);
+        fail GridMismatch;
+    }
+    try treset();
     try t_wrap_selection();
 
     // Either half of 日 belongs to the word. The space after it does not.
