@@ -10,8 +10,11 @@ cbang=${CBANG:-$HOME/Workspace/active-development/cbang/cbang}
 seed=${1:-1}
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/o"
+python3 "$st/tests/core/reference.py" "$work/st.c"
 for f in st vimnav search graphics render/smoothscroll render/smoothscroll_term; do
-    cc -c -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -DVERSION='"x"' -I"$st/c" -o "$work/o/$(basename $f).o" "$st/c/$f.c" &
+    src=$st/c/$f.c
+    if [ "$f" = st ]; then src=$work/st.c; fi
+    cc -c -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -DVERSION='"x"' -I"$st/c" -o "$work/o/$(basename $f).o" "$src" &
 done
 wait
 cc -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -I"$st/c" -o "$work/ref" "$here/ref.c" "$here/stubs.c" "$work"/o/*.o -lm -lz
