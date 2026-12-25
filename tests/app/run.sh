@@ -1,6 +1,6 @@
 #!/bin/sh
 # The tests of app/: the same input to the C and to the C!, compared.
-#   sh tests/app/run.sh [SEED]
+#   sh tests/app/run.sh [SEED | idle]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../c" && pwd)
@@ -10,6 +10,14 @@ top=${APP_TEST_DIR:-$HOME/.cache/st-app-test}      # not /tmp: that is memory, a
 mkdir -p "$top/c" "$top/tmp"
 export TMPDIR=$top/tmp
 export CBANG_BUDGET=2000000000
+
+idle() {
+    sh "$here/../prog.sh" "$top/idle" "$here/idle.cbang"
+    "$cbang" --headless --fps 0 "$top/idle" > "$top/idle.out" 2>&1 || { cat "$top/idle.out"; exit 1; }
+    grep -q '^idle passed' "$top/idle.out" || { cat "$top/idle.out"; exit 1; }
+    echo "hidden window sleeps when a font arrives"
+}
+if [ "$seed" = idle ]; then idle; exit; fi
 
 # app/ and the memory it shares, without the other parts
 part() {        # OUT MAIN MOCKS... : a program of app/ with this main and these mocks
@@ -133,6 +141,6 @@ saves() {
     CBANG="$cbang" sh "$here/yank.sh" || bad=1
     return $bad
 }
-start saves; start input "$seed"; start input $((seed + 1000)); start clip "$seed"; start mac "$seed"
+start saves; start idle; start input "$seed"; start input $((seed + 1000)); start clip "$seed"; start mac "$seed"
 finish
 exit $bad

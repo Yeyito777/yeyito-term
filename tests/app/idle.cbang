@@ -1,0 +1,15 @@
+// A fallback font became available after the window was hidden. No frame
+// can consume the answer until the window is shown again.
+void init() {
+    draw_waiting = true;
+    draw_fontversion = try font_version();
+    win.mode = MODE_VISIBLE | MODE_ONSCREEN;
+    if (try xneedframe()) { print("frame requested before the answer"); return; }
+    win.mode &= ~MODE_VISIBLE;
+    stand_version++;
+    if (try xneedframe()) { print("frame requested while hidden"); return; }
+    win.mode |= MODE_VISIBLE;
+    if (!try xneedframe()) { print("lost the answer while hidden"); return; }
+    print("idle passed");
+}
+void tick() { quit(); }
