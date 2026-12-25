@@ -7,15 +7,17 @@ import sys
 import tempfile
 import time
 
-with tempfile.TemporaryDirectory() as directory:
+def run(directory, seek):
     clip = directory + '/short.mp4'
-    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+    subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i',
                     'color=size=64x48:rate=10:duration=0.5', '-c:v', 'libx264',
                     '-threads', '1', '-bf', '0', '-g', '10', clip], check=True)
     play = subprocess.Popen([sys.argv[1], '--pipe', '--id', '1', '--link', 'local',
-                             '--copy', clip], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                             '--copy', '--start', str(seek), clip], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     pending = b''
     commands = []
+    start = 0
+    shown = []
     deadline = time.monotonic() + 10
     try:
         while True:
@@ -36,6 +38,15 @@ with tempfile.TemporaryDirectory() as directory:
                     break
                 reply = b'OK ' + base64.b64decode(apc.split(b';')[1]) + b' state=buffering pos=-1'
             else:
+                if kind == b'f':
+                    value = base64.b64decode(apc.split(b';')[1])
+                    assert value.startswith(b'start=')
+                    start = int(value[6:])
+                elif kind == b'd':
+                    packet = base64.b64decode(apc.split(b';')[1])
+                    pts = int.from_bytes(packet[2:10], 'big', signed=True)
+                    if pts >= start:
+                        shown.append(pts)
                 commands.append(kind)
                 continue
             play.stdin.write(b'\033_Gi=1;' + reply + b'\033\\')
@@ -43,9 +54,15 @@ with tempfile.TemporaryDirectory() as directory:
         play.stdin.write(b'\033_!quit\033\\')
         play.stdin.flush()
         assert play.wait(timeout=3) == 0
-        assert b''.join(commands) == b'oddddde', commands
-        print('st-play: all five packets before end')
+        assert shown == list(range(int(seek * 1e6), 500000, 100000)), shown
+        assert b''.join(commands).replace(b'f', b'') == b'oddddde', commands
+        print('st-play: all five packets before end, first shown at', shown[0])
     finally:
         if play.poll() is None:
             play.kill()
             play.wait()
+
+
+with tempfile.TemporaryDirectory() as directory:
+    run(directory, 0)
+    run(directory, 0.2)

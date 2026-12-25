@@ -761,6 +761,15 @@ clear_area(App *a)
 		queue_text(a, 0, "\033[H\033[2J");
 }
 
+/* Passthrough begins at the preceding keyframe. Tell the terminal which
+ * pictures to skip even on a fresh open. */
+static void
+seek_media(App *a, int64_t target)
+{
+	video_command(a, "f", 1, "start=%lld", (long long)target);
+	media_seek(a->media, target);
+}
+
 /* Restart the stream at `target`: a flush (or a reopen) and an IDR. */
 static void
 restart_stream(App *a, int64_t target, int reopen, double now)
@@ -772,9 +781,7 @@ restart_stream(App *a, int64_t target, int reopen, double now)
 	out_drop_media(&a->out);
 	if (reopen)
 		open_video(a);
-	else
-		video_command(a, "f", 1, "start=%lld", (long long)target);
-	media_seek(a->media, target);
+	seek_media(a, target);
 	media_set_audio_kbps(a->media, a->info.has_audio ?
 	    (int)choose_audio_kbps(a) : 0);
 	a->media_done = a->media_failed = a->eof_sent = 0;
@@ -1772,8 +1779,8 @@ main(int argc, char **argv)
 	open_video(a);
 	a->seg_start = 0;
 	if (a->start > 0 && a->info.seekable) {
-		media_seek(a->media, (int64_t)(a->start * 1e6));
 		a->seg_start = (int64_t)(a->start * 1e6);
+		seek_media(a, a->seg_start);
 		a->last_seek_target = a->seg_start;
 	}
 	a->pos = a->seg_start;
