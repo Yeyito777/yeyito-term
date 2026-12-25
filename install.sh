@@ -60,13 +60,17 @@ if [ -z "$try" ]; then
 fi
 
 # The command: a copy of cbang under the name st, and what it starts with.
-cp "$cbang" "$home/st.new"
-mv -f "$home/st.new" "$home/st"
+# cbang rejects the waiting copy if the launcher's inode has changed.
+if [ ! -x "$home/st" ] || ! cmp -s "$cbang" "$home/st"; then
+    cp "$cbang" "$home/st.new"
+    mv -f "$home/st.new" "$home/st"
+fi
 start() {
     printf '%s\n' --many --spare --bare --hidden --allow pty,clipboard,files --class st-256color,st-256color "$home/term" --
     [ -z "$mac" ] || printf '%s\n' --helpers "$app/Contents/Resources/bin"
 }
-start > "$home/st.start"
+start > "$home/st.start.new"
+mv -f "$home/st.start.new" "$home/st.start"
 
 # The source, compiled before it takes its place: a terminal wanted meanwhile starts at once.
 rm -rf "${home:?}/next"
