@@ -92,6 +92,25 @@ void t_grid() {
     try t_copy("<1> plus\nok\n");
 
     try tnew(80, 24);
+    // Output paused immediately after filling the row. A resize in the
+    // pause cannot make the next byte overwrite the previous one.
+    try tresize(4, 2);
+    try t_output("abcd");
+    try tresize(5, 2);
+    try t_output("e");
+    int fourth = try glyphs[term.line[0]].g[3].u;
+    int fifth = try glyphs[term.line[0]].g[4].u;
+    try treset();
+    try tresize(4, 2);
+    try t_output("ab日");
+    try tresize(4, 3);
+    try t_output("x");
+    if (fourth != 'd' || fifth != 'e' || try glyphs[term.line[0]].g[2].u != 0x65e5 || try glyphs[term.line[1]].g[0].u != 'x') {
+        print("after resize d, 日, x", fourth, try glyphs[term.line[0]].g[2].u, try glyphs[term.line[1]].g[0].u);
+        fail GridMismatch;
+    }
+    try treset();
+
     // A wide character filling the right margin still wraps into the next row.
     try tresize(4, 3);
     try t_output("ab日x");

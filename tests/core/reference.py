@@ -117,4 +117,13 @@ change("\t\trfpush(rf, line);\n\t}\n\n\tif (cursor_in_line) {\n"
        "\t\t\t*cursor_abs = rf->total;\n\t\t\t*cursor_x = cursor_off - off;\n"
        "\t\t}\n\t\trfpush(rf, line);\n\t}")
 
+# A pending wrap denotes the position after the last glyph, even on resize.
+change("\ttmoveto(term.c.x, term.c.y);\n\tLIMIT(term.ocx, 0, newcol - 1);",
+       "\tint pending = (c.state & CURSOR_WRAPNEXT) && term.c.y >= 0;\n"
+       "\ttmoveto(term.c.x, term.c.y);\n"
+       "\tif (pending) {\n"
+       "\t\tint next = term.c.x + ((term.line[term.c.y][term.c.x].mode & ATTR_WIDE) ? 2 : 1);\n"
+       "\t\tif (next < newcol) term.c.x = next; else term.c.state |= CURSOR_WRAPNEXT;\n"
+       "\t}\n\tLIMIT(term.ocx, 0, newcol - 1);")
+
 Path(sys.argv[1]).write_text(src)

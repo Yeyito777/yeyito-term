@@ -345,7 +345,15 @@ bool tresize_reflow(int newcol, int newrow) {
         term.c.y = onscreen - cursorback;
         term.c.x = cursorx;
     }
+    // A full row leaves the cursor on the glyph just printed. Continue
+    // after that glyph if it now fits, or keep its pending wrap.
+    bool pending = (term.c.state & CURSOR_WRAPNEXT) != 0 && term.c.y >= 0;
     try tmoveto(term.c.x, term.c.y);
+    if (pending) {
+        int width = (try glyphs[term.line[term.c.y]].g[term.c.x].mode & ATTR_WIDE) != 0 ? 2 : 1;
+        if (term.c.x + width < newcol) { term.c.x += width; }
+        else { term.c.state |= CURSOR_WRAPNEXT; }
+    }
     term.ocx = try iclamp(term.ocx, 0, newcol - 1);
     term.ocy = try iclamp(term.ocy, 0, newrow - 1);
     return true;
