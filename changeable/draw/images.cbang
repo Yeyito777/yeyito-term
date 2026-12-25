@@ -46,26 +46,28 @@ void draw_imagesready() {
     for (int i = 0; i < draw_imgn; i++) { try gpu_write_floats(draw_imgbuf, i * 48, draw_img[i]); }
 }
 
-void draw_unbindall() {
+// Those of images, or of videos.
+void draw_unbind(bool video) {
     for (int i = 0; i < len(draw_binds); i++) {
-        if (try draw_binds[i].tex != 0) { gpu_free(try draw_binds[i].bind) catch { } }
+        if (try draw_binds[i].tex == 0 || (try draw_binds[i].cb != 0) != video) { continue; }
+        gpu_free(try draw_binds[i].bind) catch { }
         DrawBind none;
         try draw_binds[i] = none;
     }
 }
 
+// What the frame has of the other kind stays as it is: images that are already
+// in it when the first video comes.
 void draw_imagepipes(bool video) {
     if (draw_imgpipe == 0 || draw_imgseen != asset_version("image.wgsl")) {
-        try draw_unbindall();
         int p = try draw_pipe("image.wgsl", 4, 3);
-        if (draw_imgpipe != 0) { gpu_free(draw_imgpipe) catch { } }
+        if (draw_imgpipe != 0) { try draw_unbind(false); gpu_free(draw_imgpipe) catch { } }
         draw_imgpipe = p;
         draw_imgseen = asset_version("image.wgsl");
     }
     if (video && (draw_vidpipe == 0 || draw_vidseen != asset_version("video.wgsl"))) {
-        try draw_unbindall();
         int p = try draw_pipe("video.wgsl", 4, 3);
-        if (draw_vidpipe != 0) { gpu_free(draw_vidpipe) catch { } }
+        if (draw_vidpipe != 0) { try draw_unbind(true); gpu_free(draw_vidpipe) catch { } }
         draw_vidpipe = p;
         draw_vidseen = asset_version("video.wgsl");
     }

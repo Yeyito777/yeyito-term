@@ -35,6 +35,18 @@ built() {
     rm -rf "$b/changeable/text"; cp "$here/font_dumped.cbang" "$b/changeable/"
     "$cbang" build "$b" > /dev/null; touch "$b/done"
 }
+# The terminal itself: its first video comes into a frame that has an image already.
+first_video() {
+    d=$top/term; rm -rf "$d/changeable"; mkdir -p "$d"; cp -R "$here/../../changeable" "$d/"
+    "$cbang" build "$d" > /dev/null
+    "$cbang" "$d" --headless --size 900x600 --allow pty,clipboard,files -- -e python3 "$here/first_video.py" "$top/first.h264" > "$d/log" 2>&1 & p=$!
+    i=0; until "$cbang" dump "$d" gfx_video_count 2>/dev/null | grep -q '= 1'; do sleep 0.1; i=$((i + 1)); [ $i -lt 600 ] || { cat "$d/log"; kill $p; return 1; }; done
+    sleep 1.5; wrong=$("$cbang" errors "$d" | grep -v '^no unc') || true
+    drawn=$("$cbang" gpu "$d" | sed -n 's/.* \([0-9]*\) frames drawn.*/\1/p')
+    "$cbang" quit "$d" > /dev/null; wait $p || true
+    [ -z "$wrong" ] && [ "${drawn:-0}" -gt 10 ] || { echo "$wrong ($drawn frames)"; return 1; }
+    echo "first video beside an image: every frame drawn"
+}
 set=${1:-}; jobs=''
 start() { n=$1$2; "$@" > "$top/$n.log" 2>&1 & jobs="$jobs $!:$n"; }
 bad=0
@@ -51,6 +63,7 @@ start frame tall 901 359 1 6 15 "0 0 0 0 0 0 0"
 finish
 start frame pictures 700 431 1 2 14 "0 0 0 0 0 0 0"
 start frame composing 640 480 1 2 14 "0 0 0 0 0 0 0 1" '\033[3;40H'
+start first_video ''
 finish
 diff "$here/colours_want.txt" "$top/block/data/out.txt" && echo "colours: $(wc -l < "$here/colours.txt") read as X reads them" || bad=1
 exit $bad
