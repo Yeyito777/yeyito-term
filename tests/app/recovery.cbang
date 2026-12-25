@@ -1,0 +1,55 @@
+// A session with one line of history. The next terminal fails to start its
+// child, or cannot write a part of the replacement save.
+void ttynew(const byte[] args, int n, const byte[] env, int m, const byte[] dir) { fail IoError; }
+
+void init() {
+    byte arg[32];
+    int n = try arg_read(0, arg);
+    try tnew(8, 2);
+    if (try sis(arg, 0, n, "fresh")) {
+        try ttyparse("A\r\nB\r\nC", 7);
+        try persist_set_cwd("dir", 0, 3);
+        try persist_set_save_cmd("cmd", 0, 3);
+        ps_namen = try sputs(ps_name, 0, "st-next");
+        try persist_save(true);
+        quit();
+        return;
+    }
+    if (try sis(arg, 0, n, "screen")) {
+        if (!try persist_restore("st-next", 7) || !try persist_load()) { fail IoError; }
+        if (term.col != 8 || term.row != 2 || term.c.y != 1
+            || try glyphs[term.line[0]].g[0].u != 'B' || try glyphs[term.line[1]].g[0].u != 'C'
+            || !try sis(ps_cwd, 0, ps_cwdn, "dir") || !try sis(ps_altcmd, 0, ps_altcmdn, "cmd")) { fail IoError; }
+        print("screen checked");
+        quit();
+        return;
+    }
+    if (try sis(arg, 0, n, "seed")) {
+        try ttyparse("A\r\nB\r\nC", 7);
+        ps_namen = try sputs(ps_name, 0, "st-old");
+        if (term.histn != 1 || !try persist_save(true)) { fail IoError; }
+        // Both are old enough for cleanup, only one is being restored.
+        int size = try file_read("st-old.save", ps_buf);
+        try put_int(ps_buf, 8, 1);
+        try file_write("st-old.save", ps_buf, size);
+        try file_write("st-end.save", ps_buf, size);
+        quit();
+        return;
+    }
+    if (!try persist_restore("st-old", 6) || !try persist_load()) { fail IoError; }
+    if (term.histn != 1 || try glyphs[try thistline(term.histi)].g[0].u != 'A') { fail IoError; }
+    try persist_init();
+    if (try sis(arg, 0, n, "launch")) { try start_program(""); return; }
+    ps_namen = try sputs(ps_name, 0, "st-next");
+    bool saved = try persist_save(true);
+    if (saved != try sis(arg, 0, n, "success")) { fail IoError; }
+    if (try sis(arg, 0, n, "h0")) {
+        if (!ps_touched[0]) { fail IoError; }
+        for (int i = 0; i < 8 && ps_sweepat > 0.0d; i++) { try persist_sweep(ps_sweepat, false); }
+        if (ps_sweepat > 0.0d) { fail IoError; }
+    }
+    print("save checked");
+    quit();
+}
+
+void tick() { }
