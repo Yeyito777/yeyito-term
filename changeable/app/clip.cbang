@@ -22,9 +22,13 @@ const int JOB_5522 = 3;             // the slot is OSC 5522's
 
 // ---- copying ----
 
+void clip_cancel_image() {
+    if (clip_making) { clip_making = false; try graphics_selection_drop(); }
+}
+
 void xsetsel(const byte[] s, int n) {
     if (n < 0) { return; }
-    if (clip_making) { clip_making = false; try graphics_selection_drop(); }
+    try clip_cancel_image();
     clip_primaryn = try imin(n, len(clip_primary));
     try sput(clip_primary, 0, s, 0, clip_primaryn);
     clip_imagen = 0;
@@ -53,16 +57,22 @@ void clipcopy() { try clip_offer(CLIP_COPIED); clip_makecopy = clip_making; }
 
 // What is selected now goes where the middle button and clipcopy() find it. A
 // large picture takes some ticks to make and comes later.
-void takeselection() {
-    int m = try getselimage();
-    int n = try getsel();
-    clip_making = false;
+void xsetselection(int n, int m) {
+    if (n < 0 && m == 0) { return; }     // a click without a selection leaves the previous copy alone
+    // getselimage already replaced the old job. Keep the new one while setting its text.
+    if (m < 0) { clip_making = false; }
     if (n >= 0) { try xsetsel(seltext, n); }
     try xsetimage(selpng, m);
     clip_making = m < 0;
     clip_makecopy = false;
+    if (clip_making) { clip_more = true; }
 }
 void xclipcopy() { try clipcopy(); }
+
+void takeselection() {
+    int m = try getselimage();
+    try xsetselection(try getsel(), m);
+}
 
 int b64digit(int c) {
     if (c >= 'A' && c <= 'Z') { return c - 'A'; }
@@ -85,6 +95,7 @@ int osc52_digit(const byte[] s) {
 }
 
 void osc52(const byte[] s, int at, int n) {
+    try clip_cancel_image();
     osc52_at = at;
     osc52_end = at + n;
     int k = 0;

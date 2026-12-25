@@ -3,7 +3,10 @@ int fake_image;                 // whether the selection has a picture; 2: it is
 
 int graphics_selection_png(int alt) { if (fake_image == 0) { return 0; } try sputs(selpng, 0, "PNG!"); return fake_image == 2 ? -1 : 4; }
 void xsetsel(const byte[] s, int n) { try t_call("sel", s, n); }
-void xsetimage(const byte[] png, int n) { try t_call("image", png, n < 0 ? 4 : n); }
+void xsetselection(int n, int m) {
+    if (n >= 0) { try xsetsel(seltext, n); }
+    if (m != 0) { try t_call("image", selpng, m < 0 ? 4 : m); }
+}
 void xclipcopy() { try t_call("copy", t_in, 0); }
 void clippaste() { try t_call(try tisvimnav_paste() ? "strippaste" : "paste", t_in, 0); }
 bool xismode(int flags) { return (win.mode & flags) != 0; }
