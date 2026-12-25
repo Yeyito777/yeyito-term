@@ -1,5 +1,5 @@
 // The C! side of real/ref.c: the terminal's own source, with what would draw
-// printing instead (run.sh renames those functions of draw/).
+// printing instead (run.sh renames the window and drawing functions).
 
 byte t_script[16777216];
 int t_len; int t_at;
@@ -15,6 +15,8 @@ int b2i(bool b) { return b ? 1 : 0; }
 int nearest(double v) { return v < 0.0d ? -(int)floor(0.5d - v) : (int)floor(v + 0.5d); }
 int micro(double v) { return try nearest(v * 1000000.0d); }
 
+// As in ref.c, accept placements without asking a graphics driver.
+bool xgraphicsavailable() { return true; }
 bool xstartdraw() { return true; }
 void xfinishdraw() { }
 int hashof(int l, int a, int b) {
