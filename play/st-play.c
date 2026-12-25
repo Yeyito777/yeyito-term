@@ -522,7 +522,13 @@ terminal_ahead(App *a, double now)
 static double
 ahead_cap(App *a, double now)
 {
-	return a->ahead_cap + (adapt_probing(&a->adapt, now) ? 1.0 : 0);
+	double cap = a->ahead_cap + (adapt_probing(&a->adapt, now) ? 1.0 : 0);
+
+	/* A buffering terminal cannot advance its clock until it gets its
+	 * prebuffer, or the end. Allow for audio lagging the newest video PTS. */
+	if (a->state == STATE_UNKNOWN || a->state == ST_BUFFERING)
+		cap = fmax(cap, a->prebuffer_ms / 1000.0 + 0.5);
+	return cap;
 }
 
 static int

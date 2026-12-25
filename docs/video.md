@@ -223,7 +223,9 @@ make every pause or seek wait behind it. `st-play` therefore:
    last half second. Pause, seek and quit commands go ahead of queued
    packets and reach the terminal within about that time.
 3. Keeps at most a few seconds of media ahead of the reported `pos` (5 s
-   over a link, 2 s locally).
+   over a link, 2 s locally). While buffering, the sender allows at least
+   the requested prebuffer plus half a second for interleaved audio, even
+   when `--ahead` is shorter.
 4. Measures the delivery rate as acknowledged bytes per second over the
    last 3 s, counting only intervals in which it always had media to send
    (not app-limited), because replies arrive in bursts and short spans
