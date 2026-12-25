@@ -379,13 +379,7 @@ void core_putchar(int u) {
         try tnewline(true);
     }
 
-    if ((term.mode & MODE_INSERT) != 0 && term.c.x + width < term.col) {
-        int line = try term.line[term.c.y];
-        try core_forget(line);
-        for (int x = term.col - 1; x - width >= term.c.x; x--) { try glyphs[line].g[x] = glyphs[line].g[x - width]; }
-        try glyphs[line].g[term.c.x].mode &= ~ATTR_WIDE;
-    }
-
+    bool insert = (term.mode & MODE_INSERT) != 0 && term.c.x + width < term.col;
     if (term.c.x + width > term.col) {
         if ((term.mode & MODE_WRAP) != 0) { try tnewline(true); }
         else { try tmoveto(term.col - width, term.c.y); }
@@ -397,6 +391,14 @@ void core_putchar(int u) {
         int y = term.c.y + term.scr;
         if (try selected(x, y) || (width == 2 && x + 1 < term.col && try selected(x + 1, y))) { try selclear(); }
     }
+
+    if (insert) {
+        int line = try term.line[term.c.y];
+        try core_forget(line);
+        for (int i = term.col - 1; i - width >= x; i--) { try glyphs[line].g[i] = glyphs[line].g[i - width]; }
+        try glyphs[line].g[x].mode &= ~ATTR_WIDE;
+    }
+
     try tsetchar(u, x, term.c.y);
     term.lastc = u;
 
