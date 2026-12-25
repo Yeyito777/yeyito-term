@@ -214,7 +214,7 @@ void start_program(const byte[] dir) {
     ttynew(args, k, env, m, dir) catch (e) {
         print("st: the program cannot be started:", e);
         app_state = 2;
-        try persist_cleanup();
+        try persist_cleanup(false);
         exit_status(1);
         quit();
         return;
@@ -438,7 +438,7 @@ void app_tick() {
         // that the pty is closed can be known a moment before how the program ended
         if (app_ended == 0.0d) { app_ended = try now_ms(); }
         if (try ttystatus() < 0 && try now_ms() - app_ended < 500.0d) { tick_wait(1); return; }
-        try persist_cleanup();
+        try persist_cleanup(true);
         exit_status(try ttystatus() != 0 ? 1 : 0);
         app_state = 2;
         quit();
@@ -519,7 +519,11 @@ void app_tick() {
         else if (try persist_save(false)) {
             app_lastsave = now;
             app_unsaved = false;
-        } else { app_sleep = 0; }
+        } else if (ps_saving) { app_sleep = 0; }
+        else {                          // failed write: retry at the next interval
+            app_lastsave = now;
+            try sleep_atmost(PERSIST_INTERVAL);
+        }
     }
     double sweepwait = try persist_sweep(now, show);
     if (sweepwait >= 0.0d) { try sleep_atmost(sweepwait); }

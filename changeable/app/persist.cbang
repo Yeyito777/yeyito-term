@@ -152,7 +152,7 @@ void ps_writeblock(int block) {
         try ps_putline(try ps_valid(i) ? try thistline(i) : NOLINE, term.col);
     }
     try ps_file(ps_name, ps_namen, block);
-    file_write(ps_path, ps_buf, ps_bufn) catch { }
+    try file_write(ps_path, ps_buf, ps_bufn);
     try ps_touched[block] = false;
 }
 
@@ -178,14 +178,14 @@ void ps_writescreen() {
     ps_bufn = try sput(ps_buf, ps_bufn, cmd, 0, n);
     for (int y = 0; y < term.row; y++) { try ps_putline(alt ? try term.alt[y] : try term.line[y], term.col); }
     try ps_file(ps_name, ps_namen, -1);
-    file_write(ps_path, ps_buf, ps_bufn) catch { }
+    try file_write(ps_path, ps_buf, ps_bufn);
 }
 
 // Save, from the newest lines back. What the tick has no budget for is left to
 // the next call; true when all is written. last: there is no next call.
 bool persist_save(bool last) {
     if (ps_namen == 0) { return true; }
-    ps_saving = true;
+    ps_saving = false;
     int newest = term.histi / PS_BLOCK;
     int cost = PS_BLOCK * (term.col + 8);
     bool left = false;
@@ -193,12 +193,12 @@ bool persist_save(bool last) {
         int block = (newest - i + PS_BLOCKS) % PS_BLOCKS;
         if (!try ps_touched[block]) { continue; }
         if (budget_left() < cost + (last ? 1000000 : PS_SPARE)) { left = true; break; }
-        try ps_writeblock(block);
+        ps_writeblock(block) catch { return false; }
         if (!last) { left = true; break; }          // one a tick, so that keys never wait for it
     }
-    if (left && !last) { return false; }
-    try ps_writescreen();
-    ps_saving = false;
+    if (left && !last) { ps_saving = true; return false; }
+    if (left && ps_oldn > 0) { return false; }     // keep the complete save
+    ps_writescreen() catch { return false; }
     if (ps_oldn > 0) { try ps_remove(ps_old, ps_oldn); ps_oldn = 0; }
     return true;
 }
@@ -481,11 +481,11 @@ int persist_find_orphan(byte[] dst) {
     return bestn;
 }
 
-// The program ended by itself: nothing to come back to.
-void persist_cleanup() {
+// An ended program leaves nothing. If it never started, keep the save it came from.
+void persist_cleanup(bool ended) {
     if (ps_namen == 0) { return; }
     try ps_remove(ps_name, ps_namen);
-    if (ps_oldn > 0 && ps_loading == 0) { try ps_remove(ps_old, ps_oldn); }
+    if (ended && ps_oldn > 0 && ps_loading == 0) { try ps_remove(ps_old, ps_oldn); }
     try ps_copyfile();
     file_remove(ps_path) catch { }
     ps_namen = 0;
