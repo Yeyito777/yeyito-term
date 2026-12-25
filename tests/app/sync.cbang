@@ -1,0 +1,42 @@
+// A glide and short synchronized updates that straddle successive refreshes.
+// Count frames at the scheduler, without a display.
+bool t_early;
+int t_frames;
+void t_frame() {
+    try tview();
+    try smoothscroll_frame();
+    t_frames++;
+}
+
+void t_tick(double ms, bool early, const byte[] output) {
+    clock_test = ms;
+    t_early = early;
+    core_inat = 0;
+    core_inend = try sputs(core_in, 0, output);
+    try app_tick();
+}
+
+void init() {
+    clock_set = true;
+    app_state = 1;
+    app_w = window_width(); app_h = window_height(); app_scale = window_scale();
+    if (window_visible()) { win.mode |= MODE_VISIBLE; }
+    try tnew(8, 3);
+    try smoothscroll_configure(true, 100.0d, 1);
+    try t_tick(0.0d, false, "\e[?2032h\e]2032;r;1,1,3,8\e\\\e[1S\e]2032;m;0;1000;100\e\\");
+    if (t_frames != 1 || !app_inframe) { print("no glide"); return; }
+
+    // An update entirely before the refresh still waits for it.
+    try t_tick(3.0d, true, "\e[?2026hA\e[?2026l");
+    if (t_frames != 1) { print("early frame"); return; }
+    for (int i = 1; i <= 4; i++) {
+        double due = (double)i * 16.0d;
+        try t_tick(due - 1.0d, true, "\e[?2026hB");
+        try t_tick(due, false, "");
+        if (t_frames != i) { print("partial update"); return; }
+        try t_tick(due + 1.0d, true, "\e[?2026l");
+        if (t_frames != i + 1) { print("missed completed update", i); return; }
+    }
+    print("sync passed");
+}
+void tick() { quit(); }

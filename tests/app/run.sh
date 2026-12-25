@@ -34,6 +34,8 @@ run() {         # compiled first: on a busy machine that takes longer than the t
     nice timeout 50 "$cbang" --headless --fps 0 "$@" 2>&1 | grep -v '^cbang: \(running\|stopped\)' || true
 }
 
+CBANG="$cbang" sh "$here/sync.sh"
+
 # The C st's objects, but for x.c, which the test includes
 cd "$root"
 for f in st graphics video clipboard5522 vimnav sshind notif persist cmdline search render/video_linux render/image_occlusion render/smoothscroll render/smoothscroll_term; do

@@ -505,7 +505,8 @@ void app_tick() {
     // A synchronized update shows when it is over; one that never ends, after 150 ms.
     if ((win.mode & MODE_SYNC) != 0) {
         double left = SYNC_TIMEOUT - (now - sync_start);
-        if (left > 0.0d && gliding && inframe) { try frame_wait(more); return; }
+        // A frame due inside the update waits for its end. Waiting for the
+        // next refresh instead can miss every gap between updates.
         if (left > 0.0d) { tick_wait(more ? 0 : try imax(1, (int)ceil(left))); return; }
         try xsetmode(0, MODE_SYNC);
     }
