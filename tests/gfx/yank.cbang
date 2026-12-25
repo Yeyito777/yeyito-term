@@ -29,6 +29,10 @@ void init() {
     // A second yank may also replace an unfinished one.
     try vimnav_yank_selection();
     try vimnav_yank_selection();
+    // A plain click creates no replacement selection.
+    try selstart(1, 1, 0);
+    try selextend(1, 1, SEL_REGULAR, 1);
+    try takeselection();
     try selclear();
     test_hold = false;
 }

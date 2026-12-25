@@ -58,6 +58,7 @@ void clipcopy() { try clip_offer(CLIP_COPIED); clip_makecopy = clip_making; }
 // What is selected now goes where the middle button and clipcopy() find it. A
 // large picture takes some ticks to make and comes later.
 void xsetselection(int n, int m) {
+    if (n < 0 && m == 0) { return; }     // a click without a selection leaves the previous copy alone
     // getselimage already replaced the old job. Keep the new one while setting its text.
     if (m < 0) { clip_making = false; }
     if (n >= 0) { try xsetsel(seltext, n); }
