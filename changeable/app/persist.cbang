@@ -193,14 +193,17 @@ bool persist_save(bool last) {
         int block = (newest - i + PS_BLOCKS) % PS_BLOCKS;
         if (!try ps_touched[block]) { continue; }
         if (budget_left() < cost + (last ? 1000000 : PS_SPARE)) { left = true; break; }
-        ps_writeblock(block) catch { return false; }
+        ps_writeblock(block) catch {
+            if (!last || ps_oldn > 0) { return false; }
+            left = true;                // no earlier save: keep what we can on close
+        }
         if (!last) { left = true; break; }          // one a tick, so that keys never wait for it
     }
     if (left && !last) { ps_saving = true; return false; }
     if (left && ps_oldn > 0) { return false; }     // keep the complete save
     ps_writescreen() catch { return false; }
     if (ps_oldn > 0) { try ps_remove(ps_old, ps_oldn); ps_oldn = 0; }
-    return true;
+    return !left;
 }
 
 // ---- coming back ----

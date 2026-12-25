@@ -10,8 +10,16 @@ sed 's/^void ttynew(/void unused_ttynew(/' "$d/changeable/core/tty.cbang" > "$d/
 mv "$d/tty" "$d/changeable/core/tty.cbang"
 "$cbang" build "$d"
 run() { HOME="$d" "$cbang" --headless --fps 0 --ticks 3 "$d" -- "$1"; }
-run seed
 cd "$d/data"
+# No source to fall back on. A failed history write must still leave the screen.
+mkdir st-next.h0
+run fresh
+rmdir st-next.h0
+test -s st-next.save
+run screen > "$d/log" 2>&1
+grep -q "screen checked" "$d/log"
+mv st-next.save "$d/fresh.save"
+run seed
 cp st-old.h0 "$d/history"
 status=0
 run launch > "$d/log" 2>&1 || status=$?

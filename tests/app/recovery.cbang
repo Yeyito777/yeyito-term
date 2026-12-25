@@ -6,6 +6,24 @@ void init() {
     byte arg[32];
     int n = try arg_read(0, arg);
     try tnew(8, 2);
+    if (try sis(arg, 0, n, "fresh")) {
+        try ttyparse("A\r\nB\r\nC", 7);
+        try persist_set_cwd("dir", 0, 3);
+        try persist_set_save_cmd("cmd", 0, 3);
+        ps_namen = try sputs(ps_name, 0, "st-next");
+        try persist_save(true);
+        quit();
+        return;
+    }
+    if (try sis(arg, 0, n, "screen")) {
+        if (!try persist_restore("st-next", 7) || !try persist_load()) { fail IoError; }
+        if (term.col != 8 || term.row != 2 || term.c.y != 1
+            || try glyphs[term.line[0]].g[0].u != 'B' || try glyphs[term.line[1]].g[0].u != 'C'
+            || !try sis(ps_cwd, 0, ps_cwdn, "dir") || !try sis(ps_altcmd, 0, ps_altcmdn, "cmd")) { fail IoError; }
+        print("screen checked");
+        quit();
+        return;
+    }
     if (try sis(arg, 0, n, "seed")) {
         try ttyparse("A\r\nB\r\nC", 7);
         ps_namen = try sputs(ps_name, 0, "st-old");
