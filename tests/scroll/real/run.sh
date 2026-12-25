@@ -19,8 +19,8 @@ done
 wait
 cc -w -O1 -D_XOPEN_SOURCE=600 -D_DEFAULT_SOURCE -I"$st/c" -o "$work/ref" "$here/ref.c" "$here/stubs.c" "$work"/o/*.o -lm -lz
 sh "$st/tests/prog.sh" "$work/prog" "$here/main.cbang"
-for f in $(find "$work/prog/changeable/draw" -name '*.cbang'); do
-    sed -E 's/^(void|bool) (xstartdraw|xdrawline|xdrawcursor|xfinishdraw)\(/\1 drawn_\2(/' "$f" >"$work/f" && cp "$work/f" "$f"
+for f in $(find "$work/prog/changeable/draw" -name '*.cbang') "$work/prog/changeable/app/window.cbang"; do
+    sed -E 's/^(void|bool) (xstartdraw|xdrawline|xdrawcursor|xfinishdraw|xgraphicsavailable)\(/\1 drawn_\2(/' "$f" >"$work/f" && cp "$work/f" "$f"
 done
 "$cbang" build "$work/prog" >"$work/log" 2>&1 || { cat "$work/log"; exit 1; }
 one() {     # name, then play.py's arguments

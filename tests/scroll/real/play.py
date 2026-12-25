@@ -90,3 +90,5 @@ else:
     for n in (1, 1, 2, -3): say(f'\x1b[1;20r\x1b[{abs(n)}{"S" if n > 0 else "T"}\x1b[r'); frame(); frame()
     say('\x1b[1;20r\x1b[S\x1b[r'); frame(); say('\x1b[?1049l'); rest(100)
     say('\x1b[?1049h\x1b[?2032h\x1b]2032;r;1,1,20,80\x07\x1b[1;20r\x1b[2S\x1b[r\x1b]2032;m;0;2000;100\x07'); frame(); frame(); say('\x1bc'); rest(100); text(5); rest(50)
+    # A four-column, two-row placement advances the cursor even without a display.
+    send(b'\x1b[H\x1b_Ga=T,f=24,s=1,v=1,c=4,r=2,q=2;/wAA\x1b\\'); frame()
