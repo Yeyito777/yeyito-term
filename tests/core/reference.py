@@ -24,4 +24,11 @@ change("if (term.scr > 0 && term.scr < HISTSIZE)\n"
        "if (copyhist && !IS_SET(MODE_ALTSCREEN) && term.scr > 0 && term.scr < term.histn)\n"
        "\t\tterm.scr++;")
 
+# Spaces at a soft wrap are inside the copied text, except on blank rows.
+change("while (last >= gp && last->u == ' ')",
+       "if (sel.type == SEL_REGULAR && y < sel.ne.y && (last->mode & ATTR_WRAP)) {\n"
+       "\t\t\t\twhile (last >= TLINE(y) && last->u == ' ') --last;\n"
+       "\t\t\t\tif (last >= TLINE(y)) last = &TLINE(y)[term.col - 1];\n"
+       "\t\t\t} else while (last >= gp && last->u == ' ')")
+
 Path(sys.argv[1]).write_text(src)

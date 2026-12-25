@@ -203,11 +203,14 @@ int core_seltextappend(int at, int rowstart, int object) {
     return try graphics_object_text(try graphics_objects[object].serial, seltext, p == at ? rowstart : at);
 }
 
-// What getsel() does for a row without text objects, for one of the history.
+// A soft wrap inside the selection keeps even the spaces at the margin.
+// Trim back to column zero to tell a wholly blank row, which gives a newline.
+// Do the same on the screen and in packed history.
 int core_selpacked(int y, int at) {
     int i = (y + term.histi - term.scr + HISTSIZE + 1) % HISTSIZE;
     HistLine h = try core_hist[i];
-    int linelen = h.wraps && (try core_histmode(h, term.col - 1) & ATTR_WRAP) != 0 ? term.col : try core_rftext(h, term.col);
+    bool joined = h.wraps && (try core_histmode(h, term.col - 1) & ATTR_WRAP) != 0;
+    int linelen = joined ? term.col : try core_rftext(h, term.col);
     if (linelen == 0) { try seltext[at] = '\n'; return at + 1; }
     int firstx = 0; int lastx = term.col - 1;
     if (sel.type == SEL_RECTANGULAR) { firstx = sel.nb.x; lastx = sel.ne.x; }
@@ -215,8 +218,11 @@ int core_selpacked(int y, int at) {
         if (sel.nb.y == y) { firstx = sel.nb.x; }
         if (sel.ne.y == y) { lastx = sel.ne.x; }
     }
+    bool across = y < sel.ne.y && sel.type == SEL_REGULAR && joined;
+    int stop = across ? 0 : firstx;
     int last = try imin(lastx, linelen - 1);
-    while (last >= firstx && (try core_histchar(h, last) & HIST_CHAR) == ' ') { last--; }
+    while (last >= stop && (try core_histchar(h, last) & HIST_CHAR) == ' ') { last--; }
+    if (across && last >= 0) { last = term.col - 1; }
     int end = try core_histtext(i, firstx, last + 1, seltext, at);
     bool wraps = last >= 0 && (try core_histmode(h, last) & ATTR_WRAP) != 0;
     if ((y < sel.ne.y || lastx >= linelen) && (!wraps || sel.type == SEL_RECTANGULAR)) { try seltext[end] = '\n'; end++; }
@@ -262,8 +268,11 @@ int getsel() {
         }
 
         if (!objectrow) {
+            bool across = y < sel.ne.y && sel.type == SEL_REGULAR && (try glyphs[line].g[term.col - 1].mode & ATTR_WRAP) != 0;
+            int stop = across ? 0 : firstx;
             int last = try imin(lastx, linelen - 1);
-            while (last >= firstx && try glyphs[line].g[last].u == ' ') { last--; }
+            while (last >= stop && try glyphs[line].g[last].u == ' ') { last--; }
+            if (across && last >= 0) { last = term.col - 1; }
             for (int x = firstx; x <= last; x++) {
                 Glyph g = try glyphs[line].g[x];
                 if ((g.mode & ATTR_WDUMMY) == 0) { at += try utf8encode(g.u, seltext, at); }

@@ -3,8 +3,37 @@ error GridMismatch;
 
 void t_output(const byte[] text) { try ttyparse(text, len(text)); }
 
+void t_copy(const byte[] want) {
+    int n = try getsel();
+    if (!try sis(seltext, 0, n, want)) {
+        try seltext[try imax(n, 0)] = 0;
+        print("wanted", want, "copied", seltext, "bytes", n);
+        fail GridMismatch;
+    }
+}
+
 void t_grid() {
     try tresize(8, 2);
+    // Spaces between words are still part of the command at a soft wrap.
+    try t_output("echo    ok");
+    try selstart(0, 0, 0);
+    try selextend(1, 1, SEL_REGULAR, 0);
+    try t_copy("echo    ok");
+    try selclear();
+    try t_output("\r\nnext");
+    try kscrollup(1);
+    try selstart(0, 0, 0);
+    try selextend(1, 1, SEL_REGULAR, 0);
+    try t_copy("echo    ok");
+    try selclear();
+    try kscrolldown(1);
+    try treset();
+    try t_output("        ok");
+    try selstart(0, 0, 0);
+    try selextend(1, 1, SEL_REGULAR, 0);
+    try t_copy("\nok");
+    try tnew(8, 2);
+
     // The alternate screen must not insert into or overwrite shell history.
     try t_output("old\r\none\r\ntwo");
     int newest = term.histi;

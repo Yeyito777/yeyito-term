@@ -82,7 +82,8 @@ the same; if it isn't, it is a mistake.
   doesn't paint it, so old colours can show there.
 - Scrolling the alternate screen leaves the shell history alone. Deleting
   lines on the screen while reading history keeps the view in place.
-- Selecting over a row that is blank but wrapped always copies a line break.
+- Copying across a soft wrap keeps spaces between words. A wholly blank
+  wrapped row still gives a line break.
 
 **Limits**
 
