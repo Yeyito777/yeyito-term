@@ -23,10 +23,11 @@ widths() { if [ $me = 2 ]; then echo -; else echo "$here/widths$1.txt"; fi; }
 # Built again only when something they are made of is newer.
 old() { out=$1; shift; [ ! -e "$out" ] || [ -n "$(find "$@" -newer "$out")" ]; }
 if old gen "$here/gen.c"; then cc -O2 -w -o gen.new "$here/gen.c"; mv gen.new gen; fi
+python3 "$here/reference.py" st-ref.c
 for v in $platforms; do
-	old ref$v "$here/ref.c" "$st"/c/*.c "$st"/c/*.h "$st"/c/macos/emoji.c "$st"/c/render || continue
+	old ref$v "$here/ref.c" "$here/reference.py" "$st"/c/*.c "$st"/c/*.h "$st"/c/macos/emoji.c "$st"/c/render || continue
 	f=; [ $v = 2 ] && f=-DST_NATIVE_MACOS
-	cc -O2 -fwrapv -w -I"$st/c" $f "$here/ref.c" "$st/c/macos/emoji.c" -o ref$v.new; mv ref$v.new ref$v
+	cc -O2 -fwrapv -w -I. -I"$st/c" $f "$here/ref.c" "$st/c/macos/emoji.c" -o ref$v.new; mv ref$v.new ref$v
 done
 rm -rf p/changeable; mkdir p/changeable
 cp -R "$st/changeable/core" p/changeable/
@@ -59,12 +60,13 @@ file) for v in $platforms; do (lane file$v; ../gen file "$2" "$3" "$4" $v >s; if
 esac
 (lane grid
  "$cbang" p --headless --fps 0 -- grid tests only >grid.log 2>&1 || { cat grid.log; exit 1; }
+ if grep -Eq "failed|returned Error" grid.log; then cat grid.log; exit 1; fi
  grep -q '^grid passed' grid.log || { cat grid.log; exit 1; })
 if [ "${1:-}" = grid ]; then echo "grid passed"; exit; fi
 full=''; if [ "${1:-}" = full ]; then full=full; shift; set -- "$1" "$2" "${3:-200}"; fi
 if [ "${1:-}" = bench ]; then
 	# As config.mk builds it.
-	cc -O3 -march=native -flto -w -I"$st/c" "$here/ref.c" "$st/c/macos/emoji.c" -o refb
+	cc -O3 -march=native -flto -w -I. -I"$st/c" "$here/ref.c" "$st/c/macos/emoji.c" -o refb
 	lane bench; cp "$2" p/data/script; printf '%-3s %-3s 8  ' "$3" "$4" >p/data/bench
 	for k in 1 2 3; do
 		../refb bench "$2" "$3" "$4" 8 "$here/widths1.txt"

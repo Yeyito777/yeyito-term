@@ -80,6 +80,8 @@ the same; if it isn't, it is a mistake.
   63232), and for the keypad's Enter 3 instead of 13.
 - Half of a wide character whose other half was overwritten is empty here. The C
   doesn't paint it, so old colours can show there.
+- Scrolling the alternate screen leaves the shell history alone. Deleting
+  lines on the screen while reading history keeps the view in place.
 - Selecting over a row that is blank but wrapped always copies a line break.
 
 **Limits**

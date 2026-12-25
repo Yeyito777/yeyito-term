@@ -18,7 +18,8 @@ mkdir -p "$work/c" "$work/nav/changeable" "$work/nav/data"
 o="-O1 -w -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=600 -I$st/c"
 m="-Dmalloc=ref_malloc -Drealloc=ref_realloc -Dfree=ref_free -Dstrdup=ref_strdup"
 cd "$work/c"
-cc $o $m -Dwrite=ref_write -c "$st/c/st.c" -o st.o &
+python3 "$st/tests/core/reference.py" st.c
+cc $o $m -Dwrite=ref_write -c st.c -o st.o &
 cc $o $m -Dregcomp=ref_regcomp -c "$st/c/search.c" -o search.o &
 cc $o $m -c "$here/nav_vim.c" & cc $o $m -c "$here/nav_cl.c" & cc $o -c "$here/nav_c.c" &
 cc -O2 -w -I"$st/c" "$here/regex_c.c" -o regex_c &

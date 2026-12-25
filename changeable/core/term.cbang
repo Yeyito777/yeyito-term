@@ -381,9 +381,10 @@ void tscrolldown(int orig, int by, bool copyhist) {
     bool hadgraphics = try graphics_placement_count() != 0;
     int bot = term.bot;
     int n = try iclamp(by, 0, bot - orig + 1);
-    try smoothscroll_region(term.top, bot, orig, -n, copyhist);
+    bool history = copyhist && (term.mode & MODE_ALTSCREEN) == 0;
+    try smoothscroll_region(term.top, bot, orig, -n, history);
 
-    if (copyhist) {
+    if (history) {
         term.histi = (term.histi - 1 + HISTSIZE) % HISTSIZE;
         if (hadgraphics) { try graphics_recycle_line(try term.hist[term.histi]); }
         try core_histswap(term.histi, try term.line[bot]);
@@ -414,9 +415,10 @@ void tscrollup(int orig, int by, bool copyhist) {
     bool hadgraphics = try graphics_placement_count() != 0;
     int bot = term.bot;
     int n = try iclamp(by, 0, bot - orig + 1);
-    try smoothscroll_region(term.top, bot, orig, n, copyhist);
+    bool history = copyhist && (term.mode & MODE_ALTSCREEN) == 0;
+    try smoothscroll_region(term.top, bot, orig, n, history);
 
-    if (copyhist) {
+    if (history) {
         term.histi = (term.histi + 1) % HISTSIZE;
         if (hadgraphics) { try graphics_recycle_line(try term.hist[term.histi]); }
         try core_histswap(term.histi, try term.line[orig]);
@@ -425,9 +427,8 @@ void tscrollup(int orig, int by, bool copyhist) {
         for (int i = orig; i < orig + n; i++) { try graphics_recycle_line(try core_number[try term.line[i]]); }
     }
 
-    // Not above the oldest line, though the C goes there (and crashes) when lines
-    // are deleted without going into the history.
-    if (term.scr > 0 && term.scr < HISTSIZE) { term.scr = try imin(term.scr + n, try imin(term.histn, HISTSIZE - 1)); }
+    // Only an appended history row moves the reader's offset.
+    if (history && term.scr > 0 && term.scr < term.histn) { term.scr++; }
 
     try tclearregion(0, orig, term.col - 1, orig + n - 1);
     try tsetdirt(orig + n, bot);

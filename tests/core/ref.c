@@ -32,7 +32,7 @@ static int mockwidth(wchar_t u);
 #define wcwidth(u) mockwidth(u)
 #define fprintf(...) ((void)0)
 #define putc(...) ((void)0)
-#include "st.c"
+#include "st-ref.c"
 #undef write
 #undef fprintf
 #undef putc

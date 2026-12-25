@@ -1,12 +1,34 @@
 // Headless checks of behaviour that cannot be compared to the C terminal.
 error GridMismatch;
 
+void t_output(const byte[] text) { try ttyparse(text, len(text)); }
+
 void t_grid() {
+    try tresize(8, 2);
+    // The alternate screen must not insert into or overwrite shell history.
+    try t_output("old\r\none\r\ntwo");
+    int newest = term.histi;
+    try t_output("\e[?1049h\e[Happ\r\nx\r\ny");
+    bool forward = term.histn == 1 && term.histi == newest;
+    try t_output("\e[H\eM\e[?1049l");
+    if (!forward || term.histn != 1 || term.histi != newest || try glyphs[try thistline(newest)].g[0].u != 'o') {
+        print("alt forward kept history", forward, "lines after reverse", term.histn);
+        fail GridMismatch;
+    }
+    try treset();
+
+    // A screen-only delete must not move a history reader to older lines.
+    try t_output("a\r\nb\r\nc\r\nd");
+    try kscrollup(1);
+    try t_output("\e[H\e[M");
+    if (term.scr != 1) { print("offset after delete", term.scr); fail GridMismatch; }
+    try kscrolldown(1);
+
     // A full ring at maximum height uses every line number. A selection
     // makes scrolling read back the line that is about to be recycled.
     try tresize(8, MAXROW);
     for (int i = 0; i < HISTSIZE; i++) { try tscrollup(0, 1, true); }
-    try ttyparse("A", 1);
+    try t_output("\e[HA");
     try selstart(0, 3, SNAP_LINE);
     try tscrollup(0, 1, true);
     if (core_nfreenum != 0 || core_nfree != SLOT_VIEW - 2 * MAXROW
