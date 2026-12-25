@@ -83,7 +83,8 @@ the same; if it isn't, it is a mistake.
 - Scrolling the alternate screen leaves the shell history alone. Deleting
   lines on the screen while reading history keeps the view in place.
   Live writes and erases clear a selection on the row they touch, even
-  while the view is scrolled back.
+  while the view is scrolled back. A write checks both cells of a wide
+  character at its destination after wrapping.
 - Copying across a soft wrap keeps spaces between words. A wholly blank
   wrapped row still gives a line break.
 

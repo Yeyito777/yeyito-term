@@ -373,8 +373,6 @@ void core_putchar(int u) {
     int width = u < 127 || (term.mode & MODE_UTF8) == 0 ? 1 : try runewidth(u);
     if (width < 0) { width = 1; }
 
-    if (sel.ob.x != -1 && try selected(term.c.x, term.c.y + term.scr)) { try selclear(); }
-
     if ((term.mode & MODE_WRAP) != 0 && (term.c.state & CURSOR_WRAPNEXT) != 0) {
         try core_wrote(try term.line[term.c.y], term.c.x + 1);
         try glyphs[term.line[term.c.y]].g[term.c.x].mode |= ATTR_WRAP;
@@ -393,7 +391,12 @@ void core_putchar(int u) {
         else { try tmoveto(term.col - width, term.c.y); }
     }
 
+    // A pending wrap or a wide character can move the write to another row.
     int x = term.c.x;
+    if (sel.ob.x != -1) {
+        int y = term.c.y + term.scr;
+        if (try selected(x, y) || (width == 2 && x + 1 < term.col && try selected(x + 1, y))) { try selclear(); }
+    }
     try tsetchar(u, x, term.c.y);
     term.lastc = u;
 
