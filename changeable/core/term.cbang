@@ -364,7 +364,7 @@ void kscrolldown(int by) {
     if (n > term.scr) { n = term.scr; }
     if (term.scr > 0) {
         term.scr -= n;
-        try selscroll(0, -n);
+        try selscroll(0, term.row - 1, -n);
         try tfulldirt();
     }
 }
@@ -374,7 +374,7 @@ void kscrollup(int by) {
     if (n > term.histn - term.scr) { n = term.histn - term.scr; }
     if (n > 0) {
         term.scr += n;
-        try selscroll(0, n);
+        try selscroll(0, term.row - 1, n);
         try tfulldirt();
     }
 }
@@ -409,7 +409,7 @@ void tscrolldown(int orig, int by, bool copyhist) {
         try term.line[i - n] = line;
     }
 
-    if (term.scr == 0) { try selscroll(orig, n); }
+    if (!history || term.scr == 0) { try selscroll(orig + term.scr, bot + term.scr, n); }
     if (hadgraphics) { try tfulldirt(); }
 }
 
@@ -454,7 +454,7 @@ void tscrollup(int orig, int by, bool copyhist) {
         }
     }
 
-    if (term.scr == 0) { try selscroll(orig, -n); }
+    if (!history || term.scr == 0) { try selscroll(orig + term.scr, bot + term.scr, -n); }
     if (hadgraphics) { try tfulldirt(); }
 }
 

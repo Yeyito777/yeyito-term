@@ -110,15 +110,17 @@ Point selsnap(Point p, int direction) {
 }
 
 // The selection moves with the text it is on, and ends when that leaves.
-void selscroll(int orig, int n) {
+void selscroll(int orig, int bot, int n) {
     if (sel.ob.x == -1 || sel.alt != try tisaltscreen()) { return; }
-    bool first = sel.nb.y >= orig && sel.nb.y <= term.bot;
-    bool last = sel.ne.y >= orig && sel.ne.y <= term.bot;
+    // A live region can extend below the view while reading history.
+    bot = try imin(bot, term.row - 1);
+    bool first = sel.nb.y >= orig && sel.nb.y <= bot;
+    bool last = sel.ne.y >= orig && sel.ne.y <= bot;
     if (first != last) { try selclear(); }
     else if (first) {
         sel.ob.y += n;
         sel.oe.y += n;
-        if (sel.ob.y < term.top || sel.ob.y > term.bot || sel.oe.y < term.top || sel.oe.y > term.bot) { try selclear(); }
+        if (sel.ob.y < orig || sel.ob.y > bot || sel.oe.y < orig || sel.oe.y > bot) { try selclear(); }
         else { try selnormalize(); }
     }
 }
