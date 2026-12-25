@@ -1,0 +1,15 @@
+// Headless checks of behaviour that cannot be compared to the C terminal.
+error GridMismatch;
+
+void t_grid() {
+    // A full ring at maximum height uses every line number. A selection
+    // makes scrolling read back the line that is about to be recycled.
+    try tresize(8, MAXROW);
+    for (int i = 0; i < HISTSIZE; i++) { try tscrollup(0, 1, true); }
+    try ttyparse("A", 1);
+    try selstart(0, 3, SNAP_LINE);
+    try tscrollup(0, 1, true);
+    if (core_nfreenum != 0 || core_nfree != SLOT_VIEW - 2 * MAXROW
+        || try glyphs[try thistline(term.histi)].g[0].u != 'A') { fail GridMismatch; }
+    try t_store();
+}

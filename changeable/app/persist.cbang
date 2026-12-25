@@ -261,10 +261,10 @@ bool persist_load() {
         bool good = size > 0;
         for (int i = first; i < first + PS_BLOCK; i++) {
             if (!try ps_valid(i)) { if (good) { try ps_skipline(); } continue; }
-            int line = try tnewslot(term.maxcol);
+            int line = try core_scratchslot(term.maxcol);
             if (good) { ps_getline(line) catch { good = false; } }
             try thistput(i, line);
-            try tfreeslot(line);
+            try core_returnscratch(line);
         }
     }
     return true;
@@ -337,7 +337,7 @@ bool ps_loadc() {
         int size = disk_read(ps_old, (long)ps_cskip + (long)ps_next * 16L * ps_col, ps_buf) catch { size = 0; }
         for (int i = 0; i < lines; i++) {
             bool history = ps_next < term.histn;
-            int line = history ? try tnewslot(term.maxcol) : try term.line[ps_next - term.histn];
+            int line = history ? try core_scratchslot(term.maxcol) : try term.line[ps_next - term.histn];
             int at = i * 16 * ps_col;
             if (at + 16 * ps_col <= size) {
                 try core_forget(line);
@@ -352,7 +352,7 @@ bool ps_loadc() {
                     at += 16;
                 }
             }
-            if (history) { try thistput(ps_next, line); try tfreeslot(line); }
+            if (history) { try thistput(ps_next, line); try core_returnscratch(line); }
             ps_next++;
         }
     }

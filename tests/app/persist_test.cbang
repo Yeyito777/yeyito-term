@@ -71,6 +71,14 @@ void init() {
     }
     t_seed = try satoi(arg, 0, n) * 7919 + 1;
     try persist_init();
+    if (try sis(arg, 0, n, "full")) {
+        try tresize(8, MAXROW);
+        for (int i = 0; i < HISTSIZE; i++) {
+            try ttyparse("row\r", 4);
+            try tscrollup(0, 1, true);
+        }
+        t_step = 199;
+    }
 }
 
 void tick() {
@@ -105,6 +113,9 @@ void tick() {
     bool same = t_head[0] == term.col && t_head[1] == term.row && t_head[2] == term.histn && t_head[3] == term.c.y
         && ps_ephemeral && try persist_get_cwd(s) == 6 && try persist_get_altcmd(s) == 9;
     int bad = 0;
+    for (int i = 0; i < term.histn; i++) {
+        if (try term.hist[try thistplace(i)] == NOLINE) { bad++; }
+    }
     for (int i = 0; i < t_lines; i++) { if (try t_hash[i] != try t_line(i)) { bad++; } }
     bool blinks = false;
     for (int y = 0; y < term.row; y++) { if (try core_lineattr(try term.line[y], ATTR_BLINK)) { blinks = true; } }

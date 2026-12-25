@@ -127,7 +127,7 @@ persist() {
 # The saves need the program that persist makes; the rest runs meanwhile.
 saves() {
     persist
-    start csave "$seed"; start csave $((seed * 4)); start own "$seed"; start own $((seed + 1))
+    start csave "$seed"; start csave $((seed * 4)); start own "$seed"; start own $((seed + 1)); start own full
     finish
     return $bad
 }

@@ -546,7 +546,7 @@ void core_histswap(int i, int line) {
     int beyond = NOLINE;
     int from = sel.ob.x != -1 ? 0 : term.col;
     if (from < term.maxcol) {
-        beyond = try tnewslot(term.maxcol);
+        beyond = try core_scratchslot(term.maxcol);
         if (try term.hist[i] != NOLINE) { try core_forget(beyond); try thistcells(i, glyphs[beyond].g, term.maxcol); }
     }
     int number = try core_number[line];
@@ -558,7 +558,7 @@ void core_histswap(int i, int line) {
     if (beyond != NOLINE) {
         try core_forget(line);
         for (int x = from; x < term.maxcol; x++) { try glyphs[line].g[x] = try glyphs[beyond].g[x]; }
-        try tfreeslot(beyond);
+        try core_returnscratch(beyond);
     }
 }
 

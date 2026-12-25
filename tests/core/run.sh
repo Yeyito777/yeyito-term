@@ -3,6 +3,7 @@
 # after every step. No window.
 #
 #   sh tests/core/run.sh             a minute of random scripts
+#   sh tests/core/run.sh grid        grid and scrollback regressions only
 #   sh tests/core/run.sh FROM TO [OPS]    those seeds, on both platforms
 #   sh tests/core/run.sh full FROM TO [OPS]         the same with a full history
 #   sh tests/core/run.sh show SEED PLATFORM [OPS]   the first difference of one; `full` after OPS: of one of those
@@ -30,7 +31,7 @@ done
 rm -rf p/changeable; mkdir p/changeable
 cp -R "$st/changeable/core" p/changeable/
 cp "$st"/changeable/schema.cbang "$st"/changeable/config.cbang "$st"/changeable/util.cbang p/changeable/
-cp "$here/main.cbang" "$here/mocks.cbang" "$here/pty.cbang" "$here/worst.cbang" p/changeable/
+cp "$here/main.cbang" "$here/mocks.cbang" "$here/pty.cbang" "$here/worst.cbang" "$here/grid.cbang" p/changeable/
 "$cbang" build p >build.log 2>&1 || { cat build.log; exit 1; }
 
 # Each lane has a copy of the built program, so that several run at once.
@@ -56,6 +57,10 @@ case "${1:-}" in
 show) lane show$2; ../gen "$2" "${4:-3000}" "$3" ${5:-} >s; if both s "$3"; then echo same; else first s "$3"; fi; exit ;;
 file) for v in $platforms; do (lane file$v; ../gen file "$2" "$3" "$4" $v >s; if both s $v; then echo "same ($2, platform $v)"; else first s $v; exit 1; fi); done; exit ;;
 esac
+(lane grid
+ "$cbang" p --headless --fps 0 -- grid tests only >grid.log 2>&1 || { cat grid.log; exit 1; }
+ grep -q '^grid passed' grid.log || { cat grid.log; exit 1; })
+if [ "${1:-}" = grid ]; then echo "grid passed"; exit; fi
 full=''; if [ "${1:-}" = full ]; then full=full; shift; set -- "$1" "$2" "${3:-200}"; fi
 if [ "${1:-}" = bench ]; then
 	# As config.mk builds it.

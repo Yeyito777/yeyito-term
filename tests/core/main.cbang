@@ -262,6 +262,12 @@ void init() {
 }
 
 void tick() {
+    if (arg_count() > 2) {
+        t_grid() catch (e) { print("grid failed", e); quit(); return; }
+        print("grid passed");
+        quit();
+        return;
+    }
     if (arg_count() > 1) { try t_worsttick(); return; }
     if (arg_count() > 0) { try t_ptytick(); return; }
     while (t_at < t_size && budget_left() > 50000000) {

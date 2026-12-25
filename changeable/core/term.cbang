@@ -88,20 +88,31 @@ Glyph blankglyph() {
     return g;
 }
 
-// A new line of `col` blank cells (the C's newlineblank).
-int tnewslot(int col) {
+// A temporary copy for packing or unpacking history needs a slot but no
+// line number. At MAXROW with a full history every number is already in use.
+int core_scratchslot(int col) {
     core_nfree--;
     int line = try core_free[core_nfree];
-    try core_number[line] = try core_newnumber();
     try core_blank(line, 0, col, defaultfg, defaultbg);
+    return line;
+}
+
+void core_returnscratch(int line) {
+    try core_free[core_nfree] = line;
+    core_nfree++;
+}
+
+// A new line of `col` blank cells (the C's newlineblank).
+int tnewslot(int col) {
+    int line = try core_scratchslot(col);
+    try core_number[line] = try core_newnumber();
     return line;
 }
 
 void tfreeslot(int line) {
     if (line == NOLINE) { return; }
     try core_freenumber(core_number[line]);
-    try core_free[core_nfree] = line;
-    core_nfree++;
+    try core_returnscratch(line);
 }
 
 // Smooth scrolling keeps a line that is about to be cleared, and gives a slot
