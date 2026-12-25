@@ -318,7 +318,10 @@ void app_begin() {
     window_class(opt_name, opt_class) catch { }
 
     if (term.col == 0) { try tnew(try imax(opt_cols, 1), try imax(opt_rows, 1)); }
-    else { try tresize(try imax(opt_cols, 1), try imax(opt_rows, 1)); }
+    else {
+        try tresize(try imax(opt_cols, 1), try imax(opt_rows, 1));
+        try tdefaulttabs();     // the spacing may have changed while this copy waited
+    }
     if (opt_orphan && opt_saven == 0) { opt_saven = try persist_find_orphan(opt_save); }
     if (opt_saven > 0) { app_saved = try persist_restore(opt_save, opt_saven); }
     try aero_begin();
@@ -393,10 +396,16 @@ void frame_wait(bool more) {
 bool app_cursor_known;
 void app_settings() {
     bool changed = try smoothscroll_settings(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
-    if (try draw_newcolours()) { changed = true; }
     if (!app_cursor_known) {
-        core_cursor_set = win.cursor != CURSOR_SHAPE;
+        if (app_state == 4) { try xloadcols(); }
+        else { core_cursor_set = win.cursor != CURSOR_SHAPE; }
         app_cursor_known = true;
+    }
+    if (try draw_newcolours()) { changed = true; }
+    if (borderpx != BORDER_POINTS * draw_pt) {
+        borderpx = BORDER_POINTS * draw_pt;
+        if (app_state == 1 || app_state == 3) { try leastsize(); try cresize(0, 0); }
+        changed = true;
     }
     if (!core_cursor_set && win.cursor != CURSOR_SHAPE) {
         win.cursor = CURSOR_SHAPE;

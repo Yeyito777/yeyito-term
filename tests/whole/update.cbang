@@ -1,20 +1,38 @@
-// An open terminal with both defaults and colours chosen by its application.
-void init() { try app_init(); }
-bool sampled;
+// One open terminal, one waiting to start. The next spare can exit at once.
+bool t_warm;
+bool t_sampled;
+bool t_sent;
+void init() {
+    t_warm = spare();
+    if (t_warm && SMOOTHSCROLL_MS == 171.0d) { quit(); return; }
+    try app_init();
+}
 void tick() {
     try app_tick();
+    if (app_state == 4) {
+        if (!t_sampled) { try file_write("waiting", "1", 1); t_sampled = true; }
+        return;
+    }
     if (app_state != 1) { return; }
-    if (!sampled) {
+    if (t_warm) {
+        try ttyparse("\t", 1);
+        print("warm", borderpx, term.c.x, win.cursor, try xgetcolor(defaultbg), (int)ss.duration);
+        quit();
+        return;
+    }
+    if (!t_sampled) {
         try ttyparse("keep", 4);
         try xsetcolorname(1, "#123456", 7);
         try smoothscroll_decsclm(1);
         try smoothscroll_app_mode(1);
-        sampled = true;
+        t_sampled = true;
         try file_write("ready", "1", 1);
         return;
     }
     if (SMOOTHSCROLL_MS == 171.0d) {
-        print("settings", (int)ss.duration, ss.regions, win.cursor, try xgetcolor(defaultbg));
+        if (!t_sent) { try ttywrite("!\n", 2, 1); t_sent = true; return; }
+        if ((try core_viewcell(4, 0)).u != '!') { return; }      // the pty still works
+        print("settings", (int)ss.duration, ss.regions, win.cursor, try xgetcolor(defaultbg), borderpx);
         print("kept", ss.decsclm, try smoothscroll_app_state(), try xgetcolor(1), (try core_viewcell(0, 0)).u);
         quit();
     }

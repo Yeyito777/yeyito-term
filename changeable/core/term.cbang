@@ -325,6 +325,10 @@ void tnew(int col, int row) {
     try treset();
 }
 
+void tdefaulttabs() {
+    for (int i = 0; i < term.col; i++) { try term.tabs[i] = i > 0 && i % TABSPACES == 0; }
+}
+
 void treset() {
     try graphics_reset();
     try smoothscroll_decsclm(0);
@@ -333,7 +337,7 @@ void treset() {
     c.attr.fg = defaultfg;
     c.attr.bg = defaultbg;
     term.c = c;
-    for (int i = 0; i < term.col; i++) { try term.tabs[i] = i > 0 && i % TABSPACES == 0; }
+    try tdefaulttabs();
     term.top = 0;
     term.bot = term.row - 1;
     term.mode = MODE_WRAP | MODE_UTF8;
