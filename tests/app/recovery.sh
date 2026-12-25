@@ -33,6 +33,7 @@ for part in h0 save; do
     test -s st-old.save
     test -s st-old.h0
 done
+test ! -e st-end.save
 run success > "$d/log" 2>&1
 grep -q "save checked" "$d/log"
 test -s st-next.save

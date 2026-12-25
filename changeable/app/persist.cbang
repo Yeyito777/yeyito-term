@@ -430,6 +430,11 @@ double persist_sweep(double now, bool busy) {
         byte name[64];
         int n = try ps_nextname(name, false);
         if (n == 0 || try ps_alive(name, n)) { continue; }
+        if (n == ps_oldn) {            // the replacement may still be unwritten
+            int k = 0;
+            while (k < n && try name[k] == try ps_old[k]) { k++; }
+            if (k == n) { continue; }
+        }
         // the save's time, or if only its history is left, the time in its name
         int time = try ps_time(name, n);
         for (int k = 3; time == 0 && k < n && try name[k] >= '0' && try name[k] <= '9'; k++) {

@@ -10,6 +10,11 @@ void init() {
         try ttyparse("A\r\nB\r\nC", 7);
         ps_namen = try sputs(ps_name, 0, "st-old");
         if (term.histn != 1 || !try persist_save(true)) { fail IoError; }
+        // Both are old enough for cleanup, only one is being restored.
+        int size = try file_read("st-old.save", ps_buf);
+        try put_int(ps_buf, 8, 1);
+        try file_write("st-old.save", ps_buf, size);
+        try file_write("st-end.save", ps_buf, size);
         quit();
         return;
     }
@@ -20,7 +25,11 @@ void init() {
     ps_namen = try sputs(ps_name, 0, "st-next");
     bool saved = try persist_save(true);
     if (saved != try sis(arg, 0, n, "success")) { fail IoError; }
-    if (try sis(arg, 0, n, "h0") && !ps_touched[0]) { fail IoError; }
+    if (try sis(arg, 0, n, "h0")) {
+        if (!ps_touched[0]) { fail IoError; }
+        for (int i = 0; i < 8 && ps_sweepat > 0.0d; i++) { try persist_sweep(ps_sweepat, false); }
+        if (ps_sweepat > 0.0d) { fail IoError; }
+    }
     print("save checked");
     quit();
 }
