@@ -58,6 +58,17 @@ void t_grid() {
     try t_output("\r\nmore");
     try t_copy("end");
 
+    // E moves to the last visible row. F is pushed out of view, so
+    // selections that include it must end instead of moving onto H.
+    bool left = try t_insert_line(5, 5);
+    bool forward_drag = try t_insert_line(4, 5);
+    bool backward_drag = try t_insert_line(5, 4);
+    bool stayed = try t_insert_line(4, 4);
+    if (!left || !forward_drag || !backward_drag || !stayed) {
+        print("left", left, "forward", forward_drag, "backward", backward_drag, "stayed", stayed);
+        fail GridMismatch;
+    }
+
     // History moves the entire view, even with application margins.
     try tnew(8, 6);
     try t_output("A\r\nB\r\nC\r\nD\r\nE\r\nF\r\nG\e[3;5r");
@@ -111,4 +122,21 @@ void t_grid() {
     if (core_nfreenum != 0 || core_nfree != SLOT_VIEW - 2 * MAXROW
         || try glyphs[try thistline(term.histi)].g[0].u != 'A') { fail GridMismatch; }
     try t_store();
+}
+
+bool t_insert_line(int from, int to) {
+    try tnew(8, 6);
+    try t_output("A\r\nB\r\nC\r\nD\r\nE\r\nF\r\nG\r\nH\e[3;5r");
+    try kscrollup(2);
+    try selstart(0, from, 0);
+    try selextend(0, to, SEL_REGULAR, 0);
+    if (from == to) { try t_copy(from == 5 ? "F" : "E"); }
+    else { try t_copy("E\nF"); }
+    try t_output("\e[3;1H\e[L");
+    bool active = try selection_active();
+    bool moved = sel.nb.y == 5;
+    try kscrolldown(1);
+    if (from == 5 || to == 5) { return !active && !try selection_active(); }
+    try t_copy("E");
+    return active && moved && sel.nb.y == 4;
 }

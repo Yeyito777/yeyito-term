@@ -39,7 +39,7 @@ for delta in ("n", "-n"):
     change(f"selscroll(0, {delta});", f"selscroll(0, term.row - 1, {delta});")
     change(f"if (term.scr == 0)\n\t\tselscroll(orig, {delta});",
            "if (!copyhist || IS_SET(MODE_ALTSCREEN) || term.scr == 0)\n"
-           f"\t\tselscroll(orig + term.scr, term.bot + term.scr, {delta});")
+           f"\t\tselscroll(orig + term.scr, MIN(term.bot + term.scr, term.row - 1), {delta});")
 scroll = src[src.index("selscroll(int orig, int n)"):src.index("\nvoid\ntnewline(")]
 change(scroll, scroll.replace("int orig, int n", "int orig, int bot, int n")
        .replace("term.top", "orig").replace("term.bot", "bot"))
