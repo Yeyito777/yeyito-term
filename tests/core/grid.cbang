@@ -12,8 +12,25 @@ void t_copy(const byte[] want) {
     }
 }
 
+// Selecting from the newline after B through C, then deleting B while
+// scrolled back, must give the same result with or without a glide.
+int t_scroll_selection(bool swap) {
+    try tnew(8, 3);
+    try t_output("A\r\nB\r\nC\r\nD");
+    try kscrollup(1);
+    try selstart(1, 1, 0);
+    try selextend(0, 2, SEL_REGULAR, 0);
+    t_noswap = !swap;
+    try t_output("\e[H\e[M");
+    t_noswap = false;
+    return try getsel();
+}
+
 void t_grid() {
-    try tresize(8, 2);
+    int plain = try t_scroll_selection(false);
+    int glide = try t_scroll_selection(true);
+    if (plain != glide) { print("selection lengths without and with glide", plain, glide); fail GridMismatch; }
+    try tnew(8, 2);
     // Spaces between words are still part of the command at a soft wrap.
     try t_output("echo    ok");
     try selstart(0, 0, 0);
