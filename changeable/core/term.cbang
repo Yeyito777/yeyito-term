@@ -428,9 +428,12 @@ void tscrollup(int orig, int by, bool copyhist) {
     }
 
     // Only an appended history row moves the reader's offset.
-    if (history && term.scr > 0 && term.scr < term.histn) { term.scr++; }
+    bool pinned = history && term.scr > 0 && term.scr < term.histn;
+    if (pinned) { term.scr++; }
 
-    try tclearregion(0, orig, term.col - 1, orig + n - 1);
+    // While reading history the selection stayed put. The recycled line
+    // being cleared no longer belongs to the view.
+    try core_clearregion(0, orig, term.col - 1, orig + n - 1, !pinned);
     try tsetdirt(orig + n, bot);
 
     if (n == 1) {
@@ -466,6 +469,10 @@ void tsetscroll(int t, int b) {
 // Cells ---------------------------------------------------------------------
 
 void tclearregion(int xa, int ya, int xb, int yb) {
+    try core_clearregion(xa, ya, xb, yb, true);
+}
+
+void core_clearregion(int xa, int ya, int xb, int yb, bool checksel) {
     int x1 = try iclamp(try imin(xa, xb), 0, term.maxcol - 1);
     int x2 = try iclamp(try imax(xa, xb), 0, term.maxcol - 1);
     int y1 = try iclamp(try imin(ya, yb), 0, term.row - 1);
@@ -476,9 +483,9 @@ void tclearregion(int xa, int ya, int xb, int yb) {
         try term.dirty[y] = true;
         int line = try term.line[y];
         int x = x1;
-        if (sel.ob.x != -1) { try core_forget(line); }
-        while (sel.ob.x != -1 && x <= x2) {     // until the selection is touched
-            if (try selected(x, y)) { try selclear(); }
+        if (checksel && sel.ob.x != -1) { try core_forget(line); }
+        while (checksel && sel.ob.x != -1 && x <= x2) {     // until the selection is touched
+            if (try selected(x, y + term.scr)) { try selclear(); }
             try glyphs[line].g[x] = g;
             x++;
         }

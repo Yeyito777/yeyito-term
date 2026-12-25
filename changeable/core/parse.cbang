@@ -373,7 +373,7 @@ void core_putchar(int u) {
     int width = u < 127 || (term.mode & MODE_UTF8) == 0 ? 1 : try runewidth(u);
     if (width < 0) { width = 1; }
 
-    if (sel.ob.x != -1 && try selected(term.c.x, term.c.y)) { try selclear(); }
+    if (sel.ob.x != -1 && try selected(term.c.x, term.c.y + term.scr)) { try selclear(); }
 
     if ((term.mode & MODE_WRAP) != 0 && (term.c.state & CURSOR_WRAPNEXT) != 0) {
         try core_wrote(try term.line[term.c.y], term.c.x + 1);

@@ -21,8 +21,17 @@ change("if (copyhist) {", "if (copyhist && !IS_SET(MODE_ALTSCREEN)) {", 2)
 # Preserve the same history row at the top when the live grid changes.
 change("if (term.scr > 0 && term.scr < HISTSIZE)\n"
        "\t\tterm.scr = MIN(term.scr + n, MIN(term.histn, HISTSIZE-1));",
-       "if (copyhist && !IS_SET(MODE_ALTSCREEN) && term.scr > 0 && term.scr < term.histn)\n"
-       "\t\tterm.scr++;")
+       "int pinned = copyhist && !IS_SET(MODE_ALTSCREEN) && term.scr > 0 && term.scr < term.histn;\n"
+       "\tif (pinned) term.scr++;")
+
+# Live rows are offset in the view. The recycled row has already left it.
+change("selected(term.c.x, term.c.y)", "selected(term.c.x, term.c.y + term.scr)", 2)
+change("if (selected(x, y))", "if (selected(x, y + term.scr))")
+change("tclearregion(0, orig, term.col-1, orig+n-1);",
+       "int saved = sel.ob.x;\n"
+       "\tif (pinned) sel.ob.x = -1;\n"
+       "\ttclearregion(0, orig, term.col-1, orig+n-1);\n"
+       "\tif (pinned) sel.ob.x = saved;")
 
 # Spaces at a soft wrap are inside the copied text, except on blank rows.
 change("while (last >= gp && last->u == ' ')",

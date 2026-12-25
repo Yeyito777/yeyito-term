@@ -32,6 +32,31 @@ void t_grid() {
     try selstart(0, 0, 0);
     try selextend(1, 1, SEL_REGULAR, 0);
     try t_copy("\nok");
+
+    // A write or erase at home touches "two" while "one" is in history.
+    try tnew(8, 3);
+    try t_output("one\r\ntwo\r\nend\r\nlast");
+    try kscrollup(1);
+    try selstart(0, 0, SNAP_WORD);
+    try t_output("\e[HX");
+    bool kept = try selection_active();
+    try selstart(0, 1, SNAP_WORD);
+    try t_output("\e[Ht");
+    bool cleared = !try selection_active();
+    try selstart(0, 0, SNAP_WORD);
+    try t_output("\e[2K");
+    bool erased = try selection_active();
+    try selstart(0, 0, SNAP_WORD);
+    try t_output("\e[3;1H\r\nnext");
+    bool appended = try selection_active();
+    if (!kept || !cleared || !erased || !appended) {
+        print("kept history", kept, "cleared overwritten", cleared, "kept on erase", erased, "kept on scroll", appended);
+        fail GridMismatch;
+    }
+    try t_copy("one");
+    try selstart(0, 2, SNAP_WORD);
+    try t_output("\r\nmore");
+    try t_copy("end");
     try tnew(8, 2);
 
     // The alternate screen must not insert into or overwrite shell history.
