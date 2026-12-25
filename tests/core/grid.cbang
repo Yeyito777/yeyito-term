@@ -66,6 +66,24 @@ void t_wrap_selection() {
 
 void t_grid() {
     try t_wrap_selection();
+
+    // Either half of 日 belongs to the word. The space after it does not.
+    try tnew(8, 3);
+    try t_output("A日 B");
+    try selstart(1, 0, SNAP_WORD);
+    try t_copy("A日");
+    try selstart(2, 0, SNAP_WORD);
+    try t_copy("A日");
+    try selstart(3, 0, SNAP_WORD);
+    try t_copy("");
+    try selclear();
+    try t_output("\r\n1\r\n2\r\n3");
+    try kscrollup(1);
+    try selstart(3, 0, SNAP_WORD);
+    try t_copy("");
+    try selstart(2, 0, SNAP_WORD);
+    try t_copy("A日");
+
     int plain = try t_scroll_selection(false);
     int glide = try t_scroll_selection(true);
     if (plain != glide) { print("selection lengths without and with glide", plain, glide); fail GridMismatch; }

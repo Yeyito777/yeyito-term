@@ -87,6 +87,8 @@ the same; if it isn't, it is a mistake.
   character at its destination after wrapping.
 - Copying across a soft wrap keeps spaces between words. A wholly blank
   wrapped row still gives a line break.
+- Double-clicking a space after a wide character leaves the preceding word
+  out of the selection, as it does after a narrow character.
 
 **Limits**
 

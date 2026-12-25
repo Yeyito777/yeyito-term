@@ -90,7 +90,8 @@ Point selsnap(Point p, int direction) {
 
             Glyph g = try core_viewcell(newx, newy);
             bool delim = try isdelim(g.u);
-            if ((g.mode & ATTR_WDUMMY) == 0 && (delim != prevdelim || (delim && g.u != prev.u))) { break; }
+            // The second cell of a wide character is part of the word.
+            if (delim != prevdelim || (delim && g.u != prev.u)) { break; }
             p.x = newx;
             p.y = newy;
             prev = g;
