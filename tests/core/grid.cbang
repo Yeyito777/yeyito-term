@@ -26,7 +26,73 @@ int t_scroll_selection(bool swap) {
     return try getsel();
 }
 
+// The next printable cell is on the row below the pending wrap.
+void t_wrap_selection() {
+    try tnew(4, 3);
+    try t_output("old\r\nrow\r\ncat\r\nend");
+    try kscrollup(1);
+    try t_output("\e[Habcd");
+    try selstart(0, 2, SNAP_WORD);
+    try t_copy("cat");
+    try t_output("X");
+    bool word = try selection_active();
+
+    try t_output("\e[Habcd");
+    try selstart(0, 1, 0);
+    try selextend(1, 2, SEL_RECTANGULAR, 0);
+    try selextend(1, 2, SEL_RECTANGULAR, 1);
+    try t_copy("ab\nXa");
+    try t_output("Y");
+    bool block = try selection_active();
+
+    // Only the second cell of the incoming wide character is selected.
+    try t_output("\e[1;4H");
+    try selstart(1, 2, 0);
+    try selextend(1, 2, SEL_REGULAR, 0);
+    try t_copy("a");
+    try t_output("日");
+    bool wide = try selection_active();
+    if (word || block || wide) {
+        print("still selected after wrap", word, block, wide);
+        fail GridMismatch;
+    }
+
+    try t_output("\e[Habcd");
+    try selstart(3, 1, 0);
+    try selextend(3, 1, SEL_REGULAR, 0);
+    try t_output("Z");
+    try t_copy("d");
+
+    // In insert mode, shifting the last letter off the edge can make the
+    // selected space look like padding before the write reaches it.
+    try tnew(8, 3);
+    try t_output("       Z\e[1;4H\e[4h");
+    try selstart(2, 0, 0);
+    try selextend(7, 0, SEL_REGULAR, 0);
+    try t_output("A");
+    if (try selection_active()) { print("still selected after insert"); fail GridMismatch; }
+}
+
 void t_grid() {
+    try t_wrap_selection();
+
+    // Either half of 日 belongs to the word. The space after it does not.
+    try tnew(8, 3);
+    try t_output("A日 B");
+    try selstart(1, 0, SNAP_WORD);
+    try t_copy("A日");
+    try selstart(2, 0, SNAP_WORD);
+    try t_copy("A日");
+    try selstart(3, 0, SNAP_WORD);
+    try t_copy("");
+    try selclear();
+    try t_output("\r\n1\r\n2\r\n3");
+    try kscrollup(1);
+    try selstart(3, 0, SNAP_WORD);
+    try t_copy("");
+    try selstart(2, 0, SNAP_WORD);
+    try t_copy("A日");
+
     int plain = try t_scroll_selection(false);
     int glide = try t_scroll_selection(true);
     if (plain != glide) { print("selection lengths without and with glide", plain, glide); fail GridMismatch; }

@@ -83,10 +83,14 @@ the same; if it isn't, it is a mistake.
 - Scrolling the alternate screen leaves the shell history alone. Deleting
   lines on the screen while reading history keeps the view in place.
   Live writes and erases clear a selection on the row they touch, even
-  while the view is scrolled back. History scrolling moves selections on
-  the whole screen. Line edits move them within the affected rows.
+  while the view is scrolled back. A write checks both cells of a wide
+  character at its destination after wrapping. History scrolling moves
+  selections on the whole screen. Line edits move them within the
+  affected rows.
 - Copying across a soft wrap keeps spaces between words. A wholly blank
   wrapped row still gives a line break.
+- Double-clicking a space after a wide character leaves the preceding word
+  out of the selection, as it does after a narrow character.
 
 **Limits**
 
