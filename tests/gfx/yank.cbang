@@ -1,0 +1,43 @@
+// A compacted PNG in history has to be decoded again when yanked.
+bool test_hold;
+int test_copies;
+void test_write(int which, const byte[] kind, const byte[] data, int n) {
+    if (which == CLIP_COPIED && try sis(kind, 0, len(kind), "image/png") && n > 8 && try data[0] == 137) {
+        test_copies++;
+    }
+}
+
+void test_image(const byte[] picture) {
+    try graphics_apc_begin();
+    try graphics_apc_data(picture, 0, len(picture));
+    GraphicsCommandResult r = try graphics_apc_end(try tviewnumber(0), 0, 0, 8, 16, 2, true);
+    if (r.redraw == 0) { print("image not placed"); quit(); return; }
+}
+
+void init() {
+    try tnew(8, 2);
+    try test_image("a=T,f=100,i=9,C=1;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
+    try gfx_compact();
+    try tscrollup(0, 1, true);
+    try kscrollup(1);
+    try selstart(0, 0, SNAP_LINE);
+    test_hold = true;
+    // A newer text copy wins even if the mouse selection is still being encoded.
+    try takeselection();
+    try osc52("YQ==", 0, 4);
+    if (clip_making || gfx_copy_image != 0) { print("pending image after text copy", gfx_copy_image); }
+    // A second yank may also replace an unfinished one.
+    try vimnav_yank_selection();
+    try vimnav_yank_selection();
+    try selclear();
+    test_hold = false;
+}
+
+void tick() {
+    try clip_tick();
+    if (clip_more) { return; }
+    if (test_copies != 1 || gfx_copy_image != 0) {
+        print("copied PNGs", test_copies, "pending image", gfx_copy_image);
+    } else { print("image yank passed"); }
+    quit();
+}
