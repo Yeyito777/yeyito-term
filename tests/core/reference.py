@@ -24,8 +24,27 @@ change("if (term.scr > 0 && term.scr < HISTSIZE)\n"
        "int pinned = copyhist && !IS_SET(MODE_ALTSCREEN) && term.scr > 0 && term.scr < term.histn;\n"
        "\tif (pinned) { term.scr++; if (vimnav.mode >= 2) vimnav.anchor_abs_y--; }")
 
+# In both output paths it is the destination after wrapping that can
+# overwrite the selection, including the second cell of a wide character.
+change("if (selected(term.c.x, term.c.y))\n\t\tselclear();", "")
+# Check before moving cells in insert mode, while the row has its old length.
+insert = "IS_SET(MODE_INSERT) && term.c.x+width < term.col"
+shift = src[src.index("if (" + insert + ") {"):src.index("if (term.c.x+width > term.col) {")]
+change(shift, "int inserting = " + insert + ";\n\t")
+change("tsetchar(u, &term.c.attr, term.c.x, term.c.y);",
+       "if (selected(term.c.x, term.c.y + term.scr) ||\n"
+       "\t    (width == 2 && term.c.x + 1 < term.col && selected(term.c.x + 1, term.c.y + term.scr)))\n"
+       "\t\tselclear();\n"
+       "\t" + shift.replace(insert, "inserting") + "tsetchar(u, &term.c.attr, term.c.x, term.c.y);")
+change("if (sel.ob.x != -1 && selected(term.c.x, term.c.y))\n\t\tselclear();", "")
+change("if (gp->mode & ATTR_WIDE) {",
+       "if (sel.ob.x != -1 && selected(term.c.x, term.c.y + term.scr)) selclear();\n"
+       "\tif (gp->mode & ATTR_WIDE) {")
+
+# The second cell of a wide character is on the word side of a space.
+change("if (!(gp->mode & ATTR_WDUMMY) && (delim != prevdelim", "if ((delim != prevdelim")
+
 # Live rows are offset in the view. The recycled row has already left it.
-change("selected(term.c.x, term.c.y)", "selected(term.c.x, term.c.y + term.scr)", 2)
 change("if (selected(x, y))", "if (selected(x, y + term.scr))")
 change("tclearregion(0, orig, term.col-1, orig+n-1);",
        "int saved = sel.ob.x;\n"
