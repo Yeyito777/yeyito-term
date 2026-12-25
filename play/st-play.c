@@ -1858,8 +1858,9 @@ main(int argc, char **argv)
 		if (!a->pipe && input_pending_escape(&a->in) &&
 		    a->esc_time + INPUT_ESC_TIMEOUT < next)
 			next = a->esc_time + INPUT_ESC_TIMEOUT;
-		{
-			double ping_at = a->flow.last_ping_time + FLOW_PING_SENDING;
+		if (!a->ping_queued) {
+			double ping_at = flow_ping_at(&a->flow,
+			    a->out.media_count || producing);
 			if (ping_at < next)
 				next = ping_at;
 		}

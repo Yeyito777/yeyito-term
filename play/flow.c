@@ -85,24 +85,26 @@ ping_patience(const Flow *flow)
 	return patience < 1.0 ? 1.0 : patience;
 }
 
-int
-flow_ping_due(const Flow *flow, double now, int sending)
+double
+flow_ping_at(const Flow *flow, int sending)
 {
-	double since = now - flow->last_ping_time;
 	uint64_t bytes = flow->written - flow->last_ping_offset;
 
 	if (flow->ping_count >= FLOW_OUTSTANDING) {
 		/* A reply that never comes must not stop the stream: after a
 		 * while ask again (a later reply covers the earlier bytes). */
-		if (now - flow->pings[flow->ping_first].sent < ping_patience(flow))
-			return 0;
-		return 1;
+		return flow->pings[flow->ping_first].sent + ping_patience(flow);
 	}
 	if ((double)bytes >= ping_bytes(flow))
-		return 1;
-	if (sending && bytes && since >= FLOW_PING_SENDING)
-		return 1;
-	return since >= FLOW_PING_IDLE;
+		return flow->last_ping_time;
+	return flow->last_ping_time + (sending && bytes ?
+	    FLOW_PING_SENDING : FLOW_PING_IDLE);
+}
+
+int
+flow_ping_due(const Flow *flow, double now, int sending)
+{
+	return now >= flow_ping_at(flow, sending);
 }
 
 uint32_t

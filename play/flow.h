@@ -82,6 +82,7 @@ void flow_wrote(Flow *flow, size_t bytes);
 /* Nothing to send while the window was open. */
 void flow_idle(Flow *flow);
 /* `sending`: media is queued or being produced. */
+double flow_ping_at(const Flow *flow, int sending);
 int flow_ping_due(const Flow *flow, double now, int sending);
 uint32_t flow_next_seq(Flow *flow);
 /* The ping with `seq` is about to be written (all earlier bytes are). */
