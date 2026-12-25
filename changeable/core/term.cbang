@@ -429,7 +429,11 @@ void tscrollup(int orig, int by, bool copyhist) {
 
     // Only an appended history row moves the reader's offset.
     bool pinned = history && term.scr > 0 && term.scr < term.histn;
-    if (pinned) { term.scr++; }
+    if (pinned) {
+        term.scr++;
+        // Visual mode rebuilds the selection from anchor_abs_y + term.scr.
+        if (vimnav.mode >= VIMNAV_VISUAL) { vimnav.anchor_abs_y--; }
+    }
 
     // While reading history the selection stayed put. The recycled line
     // being cleared no longer belongs to the view.

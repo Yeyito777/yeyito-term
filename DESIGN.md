@@ -116,7 +116,8 @@ the same; if it isn't, it is a mistake.
 **Keys, search and messages**
 
 - `n`, `N` and live search in visual mode move the selection's end at once.
-  Ctrl+E and Ctrl+Y at a scroll limit leave it with the cursor.
+  Ctrl+E and Ctrl+Y at a scroll limit leave it with the cursor. When new
+  output arrives while reading history, the visual anchor stays on its row.
 - The command line's cursor never stops inside a multi-byte character.
 - Overlays follow the zoom on Linux too. Notifications move at once when the
   ssh name comes or goes, and a second ssh name leaves no old box.

@@ -22,7 +22,7 @@ change("if (copyhist) {", "if (copyhist && !IS_SET(MODE_ALTSCREEN)) {", 2)
 change("if (term.scr > 0 && term.scr < HISTSIZE)\n"
        "\t\tterm.scr = MIN(term.scr + n, MIN(term.histn, HISTSIZE-1));",
        "int pinned = copyhist && !IS_SET(MODE_ALTSCREEN) && term.scr > 0 && term.scr < term.histn;\n"
-       "\tif (pinned) term.scr++;")
+       "\tif (pinned) { term.scr++; if (vimnav.mode >= 2) vimnav.anchor_abs_y--; }")
 
 # Live rows are offset in the view. The recycled row has already left it.
 change("selected(term.c.x, term.c.y)", "selected(term.c.x, term.c.y + term.scr)", 2)

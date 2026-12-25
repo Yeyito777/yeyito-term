@@ -66,6 +66,24 @@ EOF
     play "$d"
     grep -q ' sel:42 copy:' "$d/data/states0" || { tail -1 "$d/data/states0"; exit 1; }
 done
+# Select B in history (gg j 0 v), let output append a line, then extend
+# right and yank. The anchor should still be on B.
+d=$work/anchor; cp -R "$work/nav" "$d"
+cat >"$d/data/script" <<EOF
+n 8 3
+w 410d0a42430d0a440d0a45
+k ff1b 1 1b
+k 67 0 67
+k 67 0 67
+k 6a 0 6a
+k 30 0 30
+k 76 0 76
+w 0d0a46
+k 6c 0 6c
+k 79 0 79
+EOF
+play "$d"
+grep -q ' sel:4243 copy:' "$d/data/states0" || { tail -1 "$d/data/states0"; exit 1; }
 navigate() {
     d=$work/run$1; cp -R "$work/nav" "$d"           # with its build
     python3 "$here/nav_cases.py" "$1" "$steps" >"$d/data/script"
