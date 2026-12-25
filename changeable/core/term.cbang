@@ -116,11 +116,13 @@ void tfreeslot(int line) {
 }
 
 // Smooth scrolling keeps a line that is about to be cleared, and gives a slot
-// for it: only what lies beyond the right edge is moved there. Returns the line.
+// for it. Erasing checks the old cells for a selection. Otherwise only
+// what lies beyond the right edge needs to be kept.
 int tswapline(int y, int slot) {
     int line = try term.line[y];
     try core_forget(slot);
-    for (int x = term.col; x < term.maxcol; x++) { try glyphs[slot].g[x] = try glyphs[line].g[x]; }
+    int from = sel.ob.x != -1 ? 0 : term.col;
+    if (from < term.maxcol) { try copy(glyphs[slot].g, from, glyphs[line].g, from, term.maxcol - from); }
     try core_number[slot] = try core_number[line];
     try term.line[y] = slot;
     return line;
