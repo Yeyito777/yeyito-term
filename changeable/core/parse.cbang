@@ -29,6 +29,7 @@ int core_csinarg;
 bool core_csipriv;
 int core_csimode;
 int core_csimode2;
+bool core_cursor_set;              // DECSCUSR chose a shape, even if it was the default
 
 // An APC sequence that begins with G is on its way to gfx/, which takes its
 // payload as it comes. Longer than any picture it could be, it is dropped.
@@ -799,7 +800,7 @@ void csihandle() {
             }
         case 's': try tcursor(true);                            // DECSC (ANSI.SYS)
         case 'u': if (!core_csipriv) { try tcursor(false); }    // DECRC (ANSI.SYS)
-        case ' ': if (core_csimode2 == 'q') { try xsetcursor(a); }      // DECSCUSR
+        case ' ': if (core_csimode2 == 'q' && try xsetcursor(a) == 0) { core_cursor_set = true; }      // DECSCUSR
         default:
     }
 }

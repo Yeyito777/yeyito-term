@@ -9,14 +9,38 @@ const int DRAW_TRUECOL = 0x1000000;         // bit 24 of a Glyph's colour: it is
 
 int draw_pal[NCOLOR];
 bool draw_pal_ok;
+bool draw_pal_owned[NCOLOR];          // changed by an OSC, until its reset
+bool draw_pal_tracked;
 
 void xloadcols() {
     for (int i = 0; i < NCOLOR; i++) {
         int c = try colorname(i);
         try draw_pal[i] = c < 0 ? 0 : c;
     }
+    fill(draw_pal_owned, false);
+    draw_pal_tracked = true;
     draw_pal_ok = true;
     draw_needclear = true;
+}
+
+// The named colours can change with the code. Leave the cube and greys
+// alone, and keep any colour the application has chosen, even the old default.
+bool draw_newcolours() {
+    if (!draw_pal_ok) { return false; }
+    bool changed = false;
+    for (int i = 0; i < NCOLOR; i++) {
+        if (i == 16) { i = 256; }
+        if (try draw_pal_owned[i]) { continue; }
+        int c = try colorname(i);
+        if (try draw_pal[i] == c) { continue; }
+        // A window from before we kept track: keep its non-default colours.
+        if (!draw_pal_tracked) { try draw_pal_owned[i] = true; continue; }
+        try draw_pal[i] = c;
+        changed = true;
+    }
+    draw_pal_tracked = true;
+    if (changed) { draw_needclear = true; }
+    return changed;
 }
 
 int xgetcolor(int i) {
@@ -30,6 +54,7 @@ int xsetcolorname(int i, const byte[] name, int n) {
     if (i < 0 || i >= NCOLOR) { return 1; }
     int c = n == 0 ? try colorname(i) : try xparsecolor(name, 0, n);
     if (c < 0) { return 1; }
+    try draw_pal_owned[i] = n != 0;
     if (try draw_pal[i] != c) { draw_needclear = true; }
     try draw_pal[i] = c;
     return 0;

@@ -310,6 +310,20 @@ void smoothscroll_configure(bool enabled, double duration_ms, int regions) {
     ss.glide = none;
 }
 
+// A new duration or choice of regions applies to the next scroll. Only a
+// switch on or off retires the copies and glides in progress.
+bool smoothscroll_settings(bool enabled, double duration_ms, int regions) {
+    if (enabled != ss.enabled) {
+        bool requested = ss.decsclm;
+        try smoothscroll_configure(enabled, duration_ms, regions);
+        ss.decsclm = requested;
+        return true;
+    }
+    ss.duration = duration_ms > 0.0d ? duration_ms : 0.0d;
+    ss.regions = regions;
+    return false;
+}
+
 bool smoothscroll_enabled() { return ss.enabled; }
 
 // CSI ? 4 h: an application asks for its regions to glide. Resetting it takes

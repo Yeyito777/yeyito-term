@@ -246,6 +246,7 @@ bool app_ready;                     // app_ahead() is done
 void app_init() {
     app_mac = try on_mac();
     win.cursor = CURSOR_SHAPE;
+    app_cursor_known = true;
     win.mode = MODE_VISIBLE | MODE_ONSCREEN;
     if (!app_mac) { win.mode |= MODE_NUMLOCK; }     // a Mac's keypad has no num lock: programs get its own codes
     mouse_shape(SHAPE_TEXT);
@@ -388,6 +389,22 @@ void frame_wait(bool more) {
     try video_wait_frame();
 }
 
+// An apply wakes even a sleeping terminal, without running init again.
+bool app_cursor_known;
+void app_settings() {
+    bool changed = try smoothscroll_settings(SMOOTHSCROLL, SMOOTHSCROLL_MS, SMOOTHSCROLL_REGIONS);
+    if (try draw_newcolours()) { changed = true; }
+    if (!app_cursor_known) {
+        core_cursor_set = win.cursor != CURSOR_SHAPE;
+        app_cursor_known = true;
+    }
+    if (!core_cursor_set && win.cursor != CURSOR_SHAPE) {
+        win.cursor = CURSOR_SHAPE;
+        changed = true;
+    }
+    if (changed) { try xneedclear(); app_drawing = true; }
+}
+
 void app_tick() {
     if (app_state == 2) { return; }
     if (closing()) {                    // the window was closed, or the session ends
@@ -395,6 +412,7 @@ void app_tick() {
         app_state = 2;
         return;
     }
+    try app_settings();
     if (app_state == 4) {
         if (!app_ready) { try app_ahead(); }
         if (spare()) { try aero_ahead(); tick_wait(-1); return; }
