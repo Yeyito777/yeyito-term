@@ -1,0 +1,29 @@
+// State that takes many hours to reach, or needs the limits of the store.
+void xoccludecell(Glyph g, int x, int y) { }
+void init() { }
+
+bool long_audio() {
+    // A continuous 48 kHz stream at the piece just before 2^31 frames.
+    long at = 2147483648L - VM_PIECE;
+    vm_given = at; vd_end = at; vd_heard = at;
+    vm_sound[1].end = at + VM_PIECE;
+    vm_sound[1].given = at;
+    vm_sound[1].run_end = 1L;
+    vm_sound[1].mix_end = 1L;
+    vm_sound[1].mixes[0].n = (int)at;
+    try vm_add(1, 1.0);
+    vm_given += (long)(try vm_push(vm_piece));
+    long pos = try vm_position(1, tg_now, false);
+    try vm_take_back();
+    long given = vm_sound[1].given;
+    if (pos != at * 1000L / 48L || given != at) {
+        print("long audio: pos", pos, "given after pause", given);
+        return false;
+    }
+    return true;
+}
+
+void tick() {
+    if (try long_audio()) { print("lifecycle ok"); }
+    quit();
+}

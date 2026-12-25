@@ -153,7 +153,8 @@ void vm_add(int p, float volume) {
     if (last >= try vm_sound[p].mix_first) {
         int i = (int)(last & 63L);
         SoundMix m = try vm_sound[p].mixes[i];
-        if (m.at + (long)m.n == at && m.start + (long)m.n == vm_given) {
+        // At 48 kHz a continuous run fills a signed int in just over 12 hours.
+        if (m.n <= 2147483647 - n && m.at + (long)m.n == at && m.start + (long)m.n == vm_given) {
             try vm_sound[p].mixes[i].n = m.n + n;
             try vm_sound[p].given = at + (long)n;
             return;

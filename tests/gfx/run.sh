@@ -73,6 +73,7 @@ start build_png build png
 start build_occ build occ
 start build_gfx build gfx
 start build_video build video video_device.cbang
+start lifecycle sh "$here/lifecycle.sh"
 finish
 [ $bad = 0 ] || exit 1
 start png1 png "$seed"
