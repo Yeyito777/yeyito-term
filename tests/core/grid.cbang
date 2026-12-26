@@ -195,6 +195,31 @@ void t_grid() {
         print("selection length before drag and on other screen", empty, hidden);
         fail GridMismatch;
     }
+
+    // A cursor report scrolls the shell view to the bottom even while
+    // the alternate screen is showing. Only text still in view survives.
+    try tnew(8, 3);
+    try t_output("alpha\r\nbravo\r\ncedar\r\ndelta");
+    try kscrollup(1);
+    try selstart(0, 0, SNAP_WORD);
+    try t_copy("alpha");
+    try t_output("\e[?1049h");
+    try kscrollup(1); // already at the top
+    try t_output("\e[?1049l");
+    try t_copy("alpha");
+    try t_output("\e[?1049h\e[6n\e[?1049l");
+    if (term.scr != 0 || try selection_active()) { print("selection moved onto another word"); fail GridMismatch; }
+
+    try kscrollup(1);
+    try selstart(0, 1, SNAP_WORD);
+    try t_copy("bravo");
+    try t_output("\e[?1049h\e[Hx\e[6n\e[?1049l");
+    try t_copy("bravo");
+    try t_output("\e[?1049h");
+    try kscrolldown(1); // already at the bottom
+    try kscrollup(1);
+    try t_output("\e[?1049l");
+    try t_copy("bravo");
     try tnew(8, 2);
 
     // The alternate screen must not insert into or overwrite shell history.

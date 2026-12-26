@@ -117,6 +117,17 @@ Point selsnap(Point p, int direction) {
     return p;
 }
 
+// A reply to a program on the alternate screen can scroll the shell view.
+// Move a hidden shell selection without snapping it to the program's text.
+void selviewscroll(int n) {
+    if (sel.ob.x == -1) { return; }
+    if (sel.alt != 0 || try tisaltscreen() == 0) { try selscroll(0, term.row - 1, n); return; }
+    if (n == 0) { return; }
+    if (sel.nb.y + n < 0 || sel.ne.y + n >= term.row) { try selclear(); return; }
+    sel.ob.y += n; sel.oe.y += n;
+    sel.nb.y += n; sel.ne.y += n;
+}
+
 // The selection moves with the text it is on, and ends when that leaves.
 void selscroll(int orig, int bot, int n) {
     if (sel.ob.x == -1 || sel.alt != try tisaltscreen()) { return; }

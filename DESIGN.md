@@ -91,7 +91,9 @@ the same; if it isn't, it is a mistake.
   wrapped row still gives a line break.
 - Copying a selection ignores a pending click and a selection on the other
   screen, just as highlighting does. Releasing a drag on the other screen
-  leaves the selection at its last visible extent.
+  leaves the selection at its last visible extent. If a reply scrolls the
+  hidden shell view, its selection follows the text or clears when it
+  leaves the view.
 - Double-clicking a space after a wide character leaves the preceding word
   out of the selection, as it does after a narrow character.
 
