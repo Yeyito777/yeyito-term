@@ -31,6 +31,13 @@ void selextend(int col, int row, int type, int done) {
     if (sel.mode == SEL_IDLE) { return; }
     if (done != 0 && sel.mode == SEL_EMPTY) { try selclear(); return; }
 
+    // Finish a hidden drag at its last visible extent. The other screen
+    // has different line lengths and word boundaries.
+    if (sel.alt != try tisaltscreen()) {
+        if (done != 0) { sel.mode = SEL_IDLE; }
+        return;
+    }
+
     int oldey = sel.oe.y; int oldex = sel.oe.x;
     int oldsby = sel.nb.y; int oldsey = sel.ne.y; int oldtype = sel.type;
 

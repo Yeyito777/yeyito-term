@@ -44,6 +44,13 @@ change("if (gp->mode & ATTR_WIDE) {",
 # A pending click or a selection on the other screen has no text here.
 change("if (sel.ob.x == -1)\n\t\treturn NULL;", "if (!selection_active())\n\t\treturn NULL;")
 
+# Keep the last visible extent if the screen changes during a drag.
+change("oldey = sel.oe.y;",
+       "if (sel.alt != IS_SET(MODE_ALTSCREEN)) {\n"
+       "\t\tif (done) sel.mode = SEL_IDLE;\n"
+       "\t\treturn;\n"
+       "\t}\n\toldey = sel.oe.y;")
+
 # The second cell of a wide character is on the word side of a space.
 change("if (!(gp->mode & ATTR_WDUMMY) && (delim != prevdelim", "if ((delim != prevdelim")
 

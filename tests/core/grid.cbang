@@ -177,15 +177,20 @@ void t_grid() {
     try tnew(8, 2);
 
     // A selection on the shell screen has no bytes on the other screen.
-    try t_output("a/é");
+    try t_output("a/é more");
     try selstart(0, 0, 0);
     int empty = try getsel();
     try selextend(2, 0, SEL_REGULAR, 0);
     try t_copy("a/é");
     try t_output("\e[?1049h\e[Hb/x");
     int hidden = try getsel();
+    // Releasing over a shorter row must not extend the original drag to EOL.
+    try t_output("\e[H\e[2Kx");
+    try selextend(4, 0, SEL_REGULAR, 0);
+    try selextend(2, 0, SEL_REGULAR, 1);
     try t_output("\e[?1049l");
     try t_copy("a/é");
+    if (sel.mode != SEL_IDLE) { print("drag still active after release"); fail GridMismatch; }
     if (empty != -1 || hidden != -1) {
         print("selection length before drag and on other screen", empty, hidden);
         fail GridMismatch;
