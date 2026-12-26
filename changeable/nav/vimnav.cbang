@@ -642,13 +642,16 @@ void vimnav_paste_done() {
 void vimnav_yank_selection() {
     int n = try getsel();
     int png = try getselimage();        // -1: its PNG is still being made, xsetselection waits for it
-    if (n >= 0) { n = try imin(n, try slen(seltext)); }
-    // A piece of one line is copied without its newline.
-    if (n > 0 && try seltext[n - 1] == '\n') {
-        int i = 0;
-        while (i < n - 1 && try seltext[i] != '\n') { i++; }
-        if (i == n - 1) { n--; }
+    // A long wrapped line can take a tick to scan twice. Look for the
+    // first newline and the end of the text in the same pass.
+    int firstlf = -1;
+    for (int i = 0; i < n; i++) {
+        int c = try seltext[i];
+        if (c == 0) { n = i; break; }
+        if (c == '\n' && firstlf < 0) { firstlf = i; }
     }
+    // A piece of one line is copied without its newline.
+    if (n > 0 && firstlf == n - 1) { n--; }
     // An image alone is still one character to whoever wants text.
     if (png != 0 && n <= 0) {
         seltext[0] = 0xef; seltext[1] = 0xbf; seltext[2] = 0xbc;

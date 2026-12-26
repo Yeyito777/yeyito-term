@@ -130,6 +130,7 @@ saves() {
     start csave "$seed"; start csave $((seed * 4)); start own "$seed"; start own $((seed + 1)); start own full
     finish
     CBANG="$cbang" sh "$here/recovery.sh" || bad=1
+    CBANG="$cbang" sh "$here/yank.sh" || bad=1
     return $bad
 }
 start saves; start input "$seed"; start input $((seed + 1000)); start clip "$seed"; start mac "$seed"
