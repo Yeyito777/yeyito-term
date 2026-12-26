@@ -64,8 +64,27 @@ change("tclearregion(0, orig, term.col-1, orig+n-1);",
 
 # History scrolls the whole view. Line edits move a region in view coordinates.
 change("static void selscroll(int, int);", "static void selscroll(int, int, int);")
+view = "void\nkscrolldown(const Arg* a)"
+change(view, """static void
+selviewscroll(int n)
+{
+    if (sel.ob.x == -1) return;
+    if (sel.alt || !IS_SET(MODE_ALTSCREEN)) {
+        selscroll(0, term.row - 1, n);
+        return;
+    }
+    if (!n) return;
+    if (sel.nb.y + n < 0 || sel.ne.y + n >= term.row) {
+        selclear();
+        return;
+    }
+    sel.ob.y += n; sel.oe.y += n;
+    sel.nb.y += n; sel.ne.y += n;
+}
+
+""" + view)
 for delta in ("n", "-n"):
-    change(f"selscroll(0, {delta});", f"selscroll(0, term.row - 1, {delta});")
+    change(f"selscroll(0, {delta});", f"selviewscroll({delta});")
     change(f"if (term.scr == 0)\n\t\tselscroll(orig, {delta});",
            "if (!copyhist || IS_SET(MODE_ALTSCREEN) || term.scr == 0)\n"
            f"\t\tselscroll(orig + term.scr, MIN(term.bot + term.scr, term.row - 1), {delta});")
