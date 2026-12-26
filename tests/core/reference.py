@@ -99,4 +99,11 @@ change("while (last >= gp && last->u == ' ')",
        "\t\t\t\tif (last >= TLINE(y)) last = &TLINE(y)[term.col - 1];\n"
        "\t\t\t} else while (last >= gp && last->u == ' ')")
 
+# The same applies on rows containing an image with selection text.
+trim = "while (ptr > textend && ptr[-1] == ' ')"
+change(trim, "char *untrimmed = ptr;\n\t\t" + trim)
+empty = "if (ptr == rowstart)\n\t\t\tcontinue;"
+change(empty, empty + "\n\t\tif (sel.type == SEL_REGULAR && y < sel.ne.y && "
+       "(TLINE(y)[term.col - 1].mode & ATTR_WRAP)) ptr = untrimmed;")
+
 Path(sys.argv[1]).write_text(src)
