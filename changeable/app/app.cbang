@@ -485,7 +485,7 @@ void app_tick() {
     }
     // While something glides there is one frame for each refresh. What comes in
     // between is taken in, and shows in the frame at the next one.
-    if (gliding && inframe && tick_early()) { try frame_wait(more); return; }
+    if (seen && gliding && inframe && tick_early()) { try frame_wait(more); return; }
 
     bool video = false;
     double videowait = -1.0d;
@@ -513,7 +513,7 @@ void app_tick() {
 
     bool show = app_drawing || video || gliding || try xneedframe();
     app_sleep = app_mac ? try aero_wait() : TICK_NOTHING;
-    if (try tattrset(ATTR_BLINK) != 0) {
+    if (seen && try tattrset(ATTR_BLINK) != 0) {
         double left = BLINK_TIMEOUT - (now - app_lastblink);
         if (left <= 0.0d) {
             if (-left > BLINK_TIMEOUT) { win.mode |= MODE_BLINK; }      // begin visible
@@ -556,13 +556,11 @@ void app_tick() {
     double sweepwait = try persist_sweep(now, show);
     if (sweepwait >= 0.0d) { try sleep_atmost(sweepwait); }
 
-    // draw() is where a new scroll is noticed. While something moves, a frame
-    // each refresh.
+    // draw() may have noticed a new scroll. Keep the touchpad settle timer
+    // while hidden, but wait for refreshes only while visible.
     glide = try smoothscroll_timeout();
-    if (glide >= 0.0d) {
-        if (glide < 1.0d) { try frame_wait(more); return; }
-        try sleep_atmost(glide);
-    }
+    if (glide >= 1.0d) { try sleep_atmost(glide); }
+    else if (seen && glide >= 0.0d) { try frame_wait(more); return; }
     if (videowait >= 0.0d && videowait < 1.0d) { try video_wait_frame(); return; }
     if (try xneedframe()) { try sleep_atmost(1.0d); }
     if (more) { app_sleep = 0; }

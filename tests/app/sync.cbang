@@ -1,6 +1,7 @@
 // A glide and short synchronized updates that straddle successive refreshes.
 // Count frames at the scheduler, without a display.
 bool t_early;
+bool t_seen = true;
 int t_frames;
 void t_frame() {
     try tview();
@@ -20,7 +21,7 @@ void init() {
     clock_set = true;
     app_state = 1;
     app_w = window_width(); app_h = window_height(); app_scale = window_scale();
-    if (window_visible()) { win.mode |= MODE_VISIBLE; }
+    win.mode = MODE_VISIBLE | MODE_ONSCREEN;
     try tnew(8, 3);
     try smoothscroll_configure(true, 100.0d, 1);
     try t_tick(0.0d, false, "\e[?2032h\e]2032;r;1,1,3,8\e\\\e[1S\e]2032;m;0;1000;100\e\\");
@@ -36,6 +37,24 @@ void init() {
         if (t_frames != i) { print("partial update"); return; }
         try t_tick(due + 1.0d, true, "\e[?2026l");
         if (t_frames != i + 1) { print("missed completed update", i); return; }
+    }
+    // Hide in mid-glide. Keep accepting updates, but neither the glide nor
+    // the blinking text needs to wake a hidden window.
+    t_seen = false;
+    try t_tick(68.0d, true, "");
+    bool rearmed = app_inframe;
+    try t_tick(72.0d, true, "\e[?2026h\e[H\e[5mX\e[0m");
+    try t_tick(78.0d, true, "\e[?2026l");
+    try t_tick(79.0d, false, "");
+    if (rearmed || app_inframe || app_sleep != TICK_NOTHING) {
+        print("hidden glide or blink", rearmed, app_inframe, app_sleep); return;
+    }
+    int before = t_frames;
+    t_seen = true;
+    try t_tick(250.0d, true, "");
+    try t_tick(253.0d, false, "");
+    if (t_frames <= before || try glyphs[term.line[0]].g[0].u != 'X' || app_sleep <= 0 || app_inframe) {
+        print("missed update or blink on return"); return;
     }
     print("sync passed");
 }
