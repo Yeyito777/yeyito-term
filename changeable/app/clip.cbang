@@ -29,8 +29,8 @@ void clip_cancel_image() {
 void xsetsel(const byte[] s, int n) {
     if (n < 0) { return; }
     try clip_cancel_image();
-    clip_primaryn = try imin(n, len(clip_primary));
-    try sput(clip_primary, 0, s, 0, clip_primaryn);
+    // A history yank can fill the buffer. Copy it within this tick.
+    clip_primaryn = copy(clip_primary, 0, s, 0, n);
     clip_imagen = 0;
     clip_fresh = true;
 }

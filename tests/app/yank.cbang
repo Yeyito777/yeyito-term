@@ -1,0 +1,40 @@
+// A visual yank of a long log must finish in one ordinary tick.
+// sh tests/prog.sh DIR tests/app/yank.cbang
+// CBANG_BUDGET=20000000 cbang --headless --fps 0 DIR
+int t_lines;
+bool t_yanked;
+
+void init() { try tnew(320, 32); }
+
+void tick() {
+    if (t_lines < 32000) {
+        byte line[322];
+        fill(line, 'x');
+        line[320] = '\r'; line[321] = '\n';
+        while (t_lines < 32000 && budget_left() > 10000000) {
+            try ttyparse(line, len(line));
+            t_lines++;
+        }
+        if (t_lines < 32000) { return; }
+        try ttyparse("end", 3);
+        try vimnav_force_enter();
+        try vimnav_handle_key('g', 0);
+        try vimnav_handle_key('g', 0);
+        try vimnav_handle_key('V', 0);
+        try vimnav_handle_key('G', 0);
+        return;
+    }
+    if (!t_yanked) {
+        t_yanked = true;
+        try vimnav_handle_key('y', 0);
+        int n = t_lines * 321 + 4;
+        if (clip_primaryn == n && try sis(clip_primary, n - 4, 4, "end\n")) {
+            print("history yank passed");
+            quit();
+            return;
+        }
+    }
+    print("incomplete history yank", clip_primaryn);
+    exit_status(1);
+    quit();
+}
