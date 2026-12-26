@@ -74,6 +74,23 @@ void t_wrap_selection() {
 }
 
 void t_grid() {
+    // A PNG with selection text stands for one glyph. Keep spaces between
+    // words at the wrap, but skip the row holding only the rest of the PNG.
+    try tnew(8, 3);
+    try t_output("* plus  ");
+    try t_output("        ok\r\nnext");
+    try kscrollup(1);
+    TPlace picture;
+    picture.on = true; picture.id = 1; picture.cols = 1; picture.rows = 2;
+    picture.anchor = try tviewnumber(0);
+    t_place[0] = picture;
+    try selstart(0, 0, 0);
+    try selextend(1, 2, SEL_REGULAR, 0);
+    try t_copy("<1> plus  ok");
+    try selstart(0, 0, 0);
+    try selextend(7, 2, SEL_RECTANGULAR, 0);
+    try t_copy("<1> plus\nok\n");
+
     try t_wrap_selection();
 
     // Either half of 日 belongs to the word. The space after it does not.

@@ -310,11 +310,14 @@ int getsel() {
             Glyph g = try glyphs[line].g[x];
             if ((g.mode & ATTR_WDUMMY) == 0 && x <= lastx) { at += try utf8encode(g.u, seltext, at); }
         }
+        int untrimmed = at;
         while (at > textend && try seltext[at - 1] == ' ') { at--; }
         // A row holding only the rest of an already copied object adds nothing,
         // not even a line break.
         if (at == rowstart) { continue; }
         bool goeson = (try glyphs[line].g[term.col - 1].mode & ATTR_WRAP) != 0;
+        // As on an ordinary row, spaces inside a soft wrap separate words.
+        if (goeson && y < sel.ne.y && sel.type == SEL_REGULAR) { at = untrimmed; }
         if ((y < sel.ne.y || lastx >= linelen) && (!goeson || sel.type == SEL_RECTANGULAR)) { try seltext[at] = '\n'; at++; }
     }
     return at;
