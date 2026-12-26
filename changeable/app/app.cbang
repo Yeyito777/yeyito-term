@@ -559,7 +559,7 @@ void app_tick() {
     // draw() may have noticed a new scroll. Keep the touchpad settle timer
     // while hidden, but wait for refreshes only while visible.
     glide = try smoothscroll_timeout();
-    if (glide >= 1.0d) { try sleep_atmost(glide); }
+    if (glide >= 1.0d || (!seen && glide > 0.0d)) { try sleep_atmost(glide); }
     else if (seen && glide >= 0.0d) { try frame_wait(more); return; }
     if (videowait >= 0.0d && videowait < 1.0d) { try video_wait_frame(); return; }
     if (try xneedframe()) { try sleep_atmost(1.0d); }

@@ -56,6 +56,20 @@ void init() {
     if (t_frames <= before || try glyphs[term.line[0]].g[0].u != 'X' || app_sleep <= 0 || app_inframe) {
         print("missed update or blink on return"); return;
     }
+    // Hide just before a released touchpad settles. Its last fraction of a
+    // millisecond still needs a timer, or the snap starts on return.
+    try t_tick(300.0d, true, "\e[?2032l\e[H\e[2Jone\r\ntwo\r\nthree\r\nfour");
+    try t_tick(303.0d, false, "");
+    if (!try smoothscroll_pixels(7.0d, 20.0d, false) || ss.glide.offset == 0.0d) { print("no offset"); return; }
+    double due = clock_test + SS_SETTLE_MS;
+    t_seen = false;
+    try t_tick(due - 0.5d, true, "");
+    if (app_sleep != 1 || app_inframe) { print("lost settle timer", app_sleep); return; }
+    try t_tick(due + 0.5d, false, "");
+    if (app_sleep != TICK_NOTHING || app_inframe) { print("hidden snap kept waking"); return; }
+    t_seen = true;
+    try t_tick(due + 12800.0d, true, "");
+    if (try smoothscroll_pending()) { print("late snap on return"); return; }
     print("sync passed");
 }
 void tick() { quit(); }
