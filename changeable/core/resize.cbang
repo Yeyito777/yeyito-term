@@ -407,10 +407,18 @@ void tresize(int cols, int rows) {
     int minrow = try imin(row, term.row);
     int mincol = try imin(col, term.maxcol);
     if (newcol < 1 || row < 1) { return; }
-    if (sel.ob.x != -1 && (sel.ne.y >= row || sel.ob.y >= row || sel.oe.y >= row)) { try selclear(); }
 
-    // slide screen to keep cursor where we expect it
+    // Slide both screens to keep the cursor in view. Only live rows slide,
+    // including those below a hidden shell's scrollback.
     int gone = try imax(term.c.y - row + 1, 0);
+    if (sel.ob.x != -1) {
+        int scr = sel.alt == 0 && core_shell_scr > 0 ? core_shell_scr : term.scr;
+        if (gone > 0 && sel.ne.y >= scr) {
+            if (sel.nb.y < scr + gone) { try selclear(); }
+            else { try selmove(-gone); }
+        }
+        if (sel.ne.y >= row || sel.ne.x >= newcol || sel.ob.x >= newcol || sel.oe.x >= newcol) { try selclear(); }
+    }
     for (int i = 0; i < term.row; i++) {
         if (i < gone || i >= gone + row) {
             int line = try term.line[i]; int alt = try term.alt[i];

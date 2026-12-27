@@ -122,7 +122,7 @@ void selmove(int n) {
     if (sel.nb.y + n < 0 || sel.ne.y + n >= term.row) { try selclear(); return; }
     sel.ob.y += n; sel.oe.y += n;
     sel.nb.y += n; sel.ne.y += n;
-    if (vimnav.mode >= VIMNAV_VISUAL && try tisaltscreen() == 0) {
+    if (vimnav.mode >= VIMNAV_VISUAL && sel.alt == try tisaltscreen()) {
         vimnav.anchor_abs_y += n;
         vimnav.y += n;
     }

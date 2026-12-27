@@ -191,8 +191,6 @@ main(int argc, char **argv)
 			break;
 		case 'w': n = unhex(line + 2, bytes); ttyparse(bytes, n); break;
 		case 'r': sscanf(line + 1, "%d %d", &a, &b);
-			/* core's: a selection the smaller other screen has no rows for goes */
-			if ((term.mode & MODE_ALTSCREEN) && sel.ob.x != -1 && (sel.ne.y >= b || sel.ob.y >= b || sel.oe.y >= b)) selclear();
 			tresize(a, b);
 			break;
 		case 'i': sscanf(line + 1, "%d", &image); break;

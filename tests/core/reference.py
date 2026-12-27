@@ -84,7 +84,7 @@ selmove(int n)
     }
     sel.ob.y += n; sel.oe.y += n;
     sel.nb.y += n; sel.ne.y += n;
-    if (vimnav.mode >= 2 && !IS_SET(MODE_ALTSCREEN)) {
+    if (vimnav.mode >= 2 && sel.alt == IS_SET(MODE_ALTSCREEN)) {
         vimnav.anchor_abs_y += n;
         vimnav.y += n;
     }
@@ -129,6 +129,19 @@ change("if (term.scr == 0)\n\t\tselscroll(orig, -n);", """
 scroll = src[src.index("selscroll(int orig, int n)"):src.index("\nvoid\ntnewline(")]
 change(scroll, scroll.replace("int orig, int n", "int orig, int bot, int n")
        .replace("term.top", "orig").replace("term.bot", "bot"))
+
+# The alternate screen slides live rows in both grids on a shrink.
+slide = "for (i = 0; i <= term.c.y - row; i++) {"
+change(slide, """if (sel.ob.x != -1) {
+        int gone = MAX(term.c.y - row + 1, 0);
+        int scr = !sel.alt && shellscr ? shellscr : term.scr;
+        if (gone && sel.ne.y >= scr) {
+            if (sel.nb.y < scr + gone) selclear();
+            else selmove(-gone);
+        }
+        if (sel.ne.y >= row || sel.ne.x >= tmp || sel.ob.x >= tmp || sel.oe.x >= tmp) selclear();
+    }
+    """ + slide)
 
 # Spaces at a soft wrap are inside the copied text, except on blank rows.
 change("while (last >= gp && last->u == ' ')",

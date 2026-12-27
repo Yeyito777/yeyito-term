@@ -207,7 +207,35 @@ void t_pinned_region() {
     if (try selection_active()) { print("selected an evicted row"); fail GridMismatch; }
 }
 
+// A shorter alternate screen slides both live grids up to keep the
+// cursor in view. The hidden shell's history doesn't slide with them.
+void t_slide_selection() {
+    for (int i = 0; i < 3; i++) {
+        try tnew(8, 3);
+        try t_output("A\r\nB\r\nC\r\nD");
+        try kscrollup(1);
+        try selstart(0, i, SNAP_WORD);
+        try t_output("\e[?1049h\e[3;1H");
+        try tresize(8, 2);
+        try t_output("\e[?1049l");
+        if (i == 0) { try t_copy("A"); }
+        if (i == 1 && try selection_active()) { print("lost B became another selection"); fail GridMismatch; }
+        if (i == 2) { try t_copy("C"); }
+    }
+    try tnew(8, 3);
+    try t_output("\e[?1049h\e[Hone\r\ntwo\r\nthree");
+    try selstart(0, 1, SNAP_WORD);
+    try tresize(8, 2);
+    try t_copy("two");
+    try t_output("\e[Habcdef");
+    try selstart(5, 0, 0);
+    try selextend(5, 0, SEL_REGULAR, 0);
+    try tresize(4, 2);
+    if (try selection_active()) { print("selection off right edge"); fail GridMismatch; }
+}
+
 void t_grid() {
+    try t_slide_selection();
     try t_pinned_region();
     try t_wide_gap();
     try t_scrolled_alt();
