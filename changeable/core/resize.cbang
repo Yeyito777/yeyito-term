@@ -120,7 +120,29 @@ void core_rfunwrap() {
     core_pkwraps = false;
 }
 
-struct CoreFold { int rows; int cursorrow; int cursorx; }
+struct CoreFold { int rows; int cursorrow; int cursorx; int at; int off; }
+
+// Locate one row, keeping both cells of a wide glyph together.
+CoreFold core_rfstep(CoreFold fold, int b, int have, int length, int newcol, int cursoroff) {
+    int off = fold.off;
+    int n = try imin(newcol, length - off);
+    if (n == newcol && off + n < have) {
+        int at = try core_rffind(fold.at, b, off + n - 1);
+        fold.at = at;
+        int next = try core_rffind(at, b, off + n);
+        int wide = try core_histmode(core_rfsrc[at], off + n - 1 - try core_rfoffset[at]);
+        int half = try core_histmode(core_rfsrc[next], off + n - try core_rfoffset[next]);
+        if ((wide & ATTR_WIDE) != 0 && (half & ATTR_WDUMMY) != 0) { n--; }
+    }
+    if (cursoroff >= off && cursoroff < off + n) {
+        fold.cursorrow = fold.rows;
+        fold.cursorx = cursoroff - off;
+    }
+    try core_rfstart[fold.rows % RF_MAX] = off;
+    fold.rows++;
+    fold.off += n;
+    return fold;
+}
 
 // Fold the old lines a to b, one logical line, as far as the room of `cap` new
 // lines goes. It has `have` cells, and blanks up to `length`. Returns the row count and the
@@ -147,32 +169,29 @@ CoreFold core_rffold(int a, int b, int have, int length, int newcol, int cap, in
         return fold;
     }
 
-    int m = 0;
-    int off = 0;
     int at = a;
-    while (off < length) {
-        int n = try imin(newcol, length - off);
-        // Do not split a wide glyph across a newly wrapped row.
-        if (n > 1 && n == newcol && off + n < have) {
-            at = try core_rffind(at, b, off + n - 1);
-            int next = try core_rffind(at, b, off + n);
-            int wide = try core_histmode(core_rfsrc[at], off + n - 1 - try core_rfoffset[at]);
-            int half = try core_histmode(core_rfsrc[next], off + n - try core_rfoffset[next]);
-            if ((wide & ATTR_WIDE) != 0 && (half & ATTR_WDUMMY) != 0) { n--; }
+    int m = length;
+    if (newcol == 1) {
+        // Every cell starts a row. There can be sixteen million of them.
+        fold.cursorrow = cursoroff;
+        fold.cursorx = 0;
+    } else {
+        fold.rows = 0;
+        fold.at = a;
+        // Two rows per iteration to stay within a tick even when a very
+        // long line wraps every two cells.
+        while (fold.off < length) {
+            fold = try core_rfstep(fold, b, have, length, newcol, cursoroff);
+            if (fold.off < length) { fold = try core_rfstep(fold, b, have, length, newcol, cursoroff); }
         }
-        if (cursoroff >= off && cursoroff < off + n) {
-            fold.cursorrow = m;
-            fold.cursorx = cursoroff - off;
-        }
-        try core_rfstart[m % RF_MAX] = off;
-        m++;
-        off += n;
+        at = fold.at;
+        m = fold.rows;
     }
 
     int stop = length;
     int last = b;                               // the newest old line not freed yet
     for (int j = m - 1; j >= 0 && core_rfnout < cap; j--) {
-        int start = try core_rfstart[j % RF_MAX];
+        int start = newcol == 1 ? j : try core_rfstart[j % RF_MAX];
         int copied = 0;
         try core_pknew();
         while (start + copied < stop && start + copied < have) {

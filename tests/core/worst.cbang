@@ -23,8 +23,8 @@ int t_kind; int t_to;
 // One resize a tick, each with a tick's budget.
 void t_worsttick() {
     int cols = 512;
-    int widths[] = { 511, 80, 10 };
-    if (t_to < 3) {
+    int widths[] = { 511, 80, 10, 2, 1 };
+    if (t_to < 5) {
         try t_fill(t_kind, cols, 60);
         int there = try widths[t_to];
         int before = budget_left();
