@@ -319,7 +319,7 @@ void krelease(int ksym, int state) {
     try kittykbd_write(ksym, state, 3);
 }
 
-void in_keydown(int k, int place, int mods, bool repeat, int plain, int typed) {
+void in_keydown(int k, int place, int mods, bool repeat, int plain, int typed, bool filtered) {
     int state = try x11state(mods);
     int ksym = try keysymof(k, typed, state);
     // X11 gives a key the modifiers held before it
@@ -328,7 +328,9 @@ void in_keydown(int k, int place, int mods, bool repeat, int plain, int typed) {
     in_wait = false;
     in_eat = 0;
     in_eatall = false;
-    if (ksym == 0) { return; }              // it types nothing, or says so by itself (an accent)
+    // XIM took the key, even if SDL also reported its physical press.
+    // Only the text it commits should reach the terminal.
+    if (filtered || ksym == 0) { return; }
     try keytext(ksym, plain, typed, state);
     if (app_mac) {
         bool nav = try tisvimnav();
@@ -579,12 +581,12 @@ void focuschange(bool on) {
 // Handle what this tick brought. Whether there was anything the picture may
 // change by.
 bool input_tick() {
-    int ev[8];
+    int ev[9];
     bool any = false;
     while (input_next(ev)) {
         int state = try x11state(ev[3]);
         switch (ev[0]) {
-            case INPUT_KEY: any = true; try in_keydown(ev[1], ev[2], ev[3], ev[4] != 0, ev[5], ev[6]);
+            case INPUT_KEY: any = true; try in_keydown(ev[1], ev[2], ev[3], ev[4] != 0, ev[5], ev[6], ev[8] != 0);
             case INPUT_KEY_UP: try in_keyup(ev[1], ev[3], ev[5], ev[6]);
             case INPUT_TEXT: any = true; try in_typed(ev[1], ev[3]);
             case INPUT_MOUSE: in_x = ev[5]; in_y = ev[6]; if (try bmotion(state, ev[5], ev[6])) { any = true; }

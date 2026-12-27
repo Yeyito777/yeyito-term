@@ -13,7 +13,9 @@ and what differs from the C one.
 
 It needs `cbang` with level 31 or later: clone and `make` it in
 `~/Workspace/active-development/cbang` or `~/Desktop/cbang`, have it on the
-`PATH`, or name one with `CBANG`.
+`PATH`, or name one with `CBANG`. For dead keys and Compose on X11 with
+classic SDL2, rebuild the latest `cbang` before installing and open a new
+window. An existing window keeps the input driver it started with.
 
 ```sh
 ./install.sh             # install, or update: open windows change to the new code

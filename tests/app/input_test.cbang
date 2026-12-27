@@ -6,7 +6,7 @@ void init() {
     clock_set = true;
     // SDL3 sends no text for Alt+j. After its release an input method
     // can commit a j and a combining accent without another key press.
-    try in_keydown(KEY_J, KEY_J, MOD_ALT, false, 'j', 'j');
+    try in_keydown(KEY_J, KEY_J, MOD_ALT, false, 'j', 'j', false);
     try in_keyup(KEY_J, MOD_ALT, 'j', 'j');
     try in_typed('j', 0);
     try in_typed(0x301, 0);
