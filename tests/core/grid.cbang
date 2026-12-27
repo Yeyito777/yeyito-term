@@ -144,6 +144,29 @@ void t_grid() {
         print("after reflow X Y", try glyphs[term.line[1]].g[2].u, try glyphs[term.line[1]].g[3].u);
         fail GridMismatch;
     }
+    try tresize(8, 3);
+    if (try glyphs[term.line[0]].g[3].u != 0x65e5 || term.c.x != 7 || term.c.y != 0) {
+        print("after widening abc日XY", try glyphs[term.line[0]].g[3].u, term.c.x, term.c.y);
+        fail GridMismatch;
+    }
+    // A space from the application in the same column must survive.
+    try treset();
+    try t_output("abc 日X");
+    try tresize(4, 3);
+    try tresize(8, 3);
+    if (try glyphs[term.line[0]].g[4].u != 0x65e5 || term.c.x != 7 || term.c.y != 0) {
+        print("after widening abc 日X", try glyphs[term.line[0]].g[4].u, term.c.x, term.c.y);
+        fail GridMismatch;
+    }
+    // Keep the distinction even while the wrapped rows are in history.
+    try tnew(8, 3);
+    try t_output("abc日XY\r\n");
+    try tresize(4, 1);
+    try tresize(8, 3);
+    if (try glyphs[term.line[0]].g[3].u != 0x65e5 || term.c.y != 1) {
+        print("after widening from history", try glyphs[term.line[0]].g[3].u, term.c.y);
+        fail GridMismatch;
+    }
     try treset();
     try t_wrap_selection();
 

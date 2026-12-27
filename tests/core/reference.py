@@ -117,6 +117,14 @@ change("\t\trfpush(rf, line);\n\t}\n\n\tif (cursor_in_line) {\n"
        "\t\t\t*cursor_abs = rf->total;\n\t\t\t*cursor_x = cursor_off - off;\n"
        "\t\t}\n\t\trfpush(rf, line);\n\t}")
 
+# The padding cell before a wide character belongs to this width alone.
+change("line[i].mode &= ~ATTR_WRAP;", "line[i].mode &= ~(ATTR_WRAP | 16384);")
+change("line[newcol - 1].mode |= ATTR_WRAP;",
+       "line[newcol - 1].mode |= ATTR_WRAP | (n < newcol ? 16384 : 0);")
+for row in ("oldhist[idx]", "oldline[y]"):
+    change(f"append_len = wrapped ? oldcol : linelenwidth({row}, oldcol);",
+           f"append_len = wrapped ? oldcol - !!({row}[oldcol - 1].mode & 16384) : linelenwidth({row}, oldcol);")
+
 # A pending wrap denotes the position after the last glyph, even on resize.
 change("\ttmoveto(term.c.x, term.c.y);\n\tLIMIT(term.ocx, 0, newcol - 1);",
        "\tint pending = (c.state & CURSOR_WRAPNEXT) && term.c.y >= 0;\n"

@@ -45,6 +45,7 @@ const int ATTR_WDUMMY = 1024;
 const int ATTR_SELECTED = 2048;
 const int ATTR_MATCH = 4096;
 const int ATTR_EMOJI = 8192;
+const int ATTR_RFPAD = 16384;      // reflow left this cell empty before a wide glyph
 const int ATTR_BOLD_FAINT = 3;
 
 // term.mode

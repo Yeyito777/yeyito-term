@@ -70,6 +70,7 @@ int core_rfmeasure(int a, int b, int oldcol) {
     int total = 0;
     for (int k = a; k <= b; k++) {
         int n = try core_rfwrap[k] ? oldcol : try core_rftext(core_rfsrc[k], oldcol);
+        if (try core_rfwrap[k] && (try core_histmode(core_rfsrc[k], oldcol - 1) & ATTR_RFPAD) != 0) { n--; }
         n = try imax(n, try core_rflen[k]);
         try core_rflen[k] = n;
         try core_rfoffset[k] = total;
@@ -107,16 +108,17 @@ bool core_rfdrop() {
 void core_rfunwrap() {
     if (!core_pkwraps) { return; }
     int n = core_pkn;
+    int keep = ~(HIST_WRAP | HIST_RFPAD);
     int x = 0;
     if (n > MAXCOL) { return; }
     while (x + 8 <= n) {
-        try core_pkch[x] &= ~HIST_WRAP; try core_pkch[x + 1] &= ~HIST_WRAP;
-        try core_pkch[x + 2] &= ~HIST_WRAP; try core_pkch[x + 3] &= ~HIST_WRAP;
-        try core_pkch[x + 4] &= ~HIST_WRAP; try core_pkch[x + 5] &= ~HIST_WRAP;
-        try core_pkch[x + 6] &= ~HIST_WRAP; try core_pkch[x + 7] &= ~HIST_WRAP;
+        try core_pkch[x] &= keep; try core_pkch[x + 1] &= keep;
+        try core_pkch[x + 2] &= keep; try core_pkch[x + 3] &= keep;
+        try core_pkch[x + 4] &= keep; try core_pkch[x + 5] &= keep;
+        try core_pkch[x + 6] &= keep; try core_pkch[x + 7] &= keep;
         x += 8;
     }
-    while (x < n) { try core_pkch[x] &= ~HIST_WRAP; x++; }
+    while (x < n) { try core_pkch[x] &= keep; x++; }
     core_pkwraps = false;
 }
 
@@ -206,6 +208,7 @@ CoreFold core_rffold(int a, int b, int have, int length, int newcol, int cap, in
         if (stop < length) {
             try core_pkblanks(newcol - copied, 0, defaultfg, defaultbg);
             try core_pkch[newcol - 1] |= HIST_WRAP;
+            if (stop - start < newcol) { try core_pkch[newcol - 1] |= HIST_RFPAD; }
             core_pkwraps = true;
         }
         stop = start;

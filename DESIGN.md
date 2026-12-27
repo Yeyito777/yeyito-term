@@ -83,6 +83,7 @@ the same; if it isn't, it is a mistake.
 - Resizing after writing the last cell keeps the next write after that cell.
 - A wide character at the right edge wraps as part of the same line. Reflow
   keeps the cursor with the text even when a wide character moves down.
+  Widening again removes the gap left before it, keeping real spaces.
 - Scrolling the alternate screen leaves the shell history alone. Deleting
   lines on the screen while reading history keeps the view in place.
   Live writes and erases clear a selection on the row they touch, even

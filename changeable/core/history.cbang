@@ -11,8 +11,9 @@
 // A character as it is kept: the code point, and what belongs to the cell alone.
 const int HIST_CHAR = 0x1fffff;
 const int HIST_SHIFT = 14;                      // from these bits of Glyph.mode to here
-const int HIST_MODES = 9984;                    // ATTR_WRAP | ATTR_WIDE | ATTR_WDUMMY | ATTR_EMOJI
+const int HIST_MODES = 26368;                   // ATTR_WRAP | ATTR_WIDE | ATTR_WDUMMY | ATTR_EMOJI | ATTR_RFPAD
 const int HIST_WRAP = 0x400000;
+const int HIST_RFPAD = 0x10000000;
 const int HIST_WIDE = 0x800000;
 const int HIST_WDUMMY = 0x1000000;
 
