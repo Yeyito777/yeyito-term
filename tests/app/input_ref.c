@@ -93,6 +93,13 @@ static Func log_of(Func f)
 /* The cases of clip_cases.py. */
 static int clipcases(const char *path)
 {
+	char *one = base64dec("YQ=="), *two = base64dec("YWI=");
+	if (strcmp(one, "a") || strcmp(two, "ab")) {
+		fprintf(stderr, "OSC 52 reference decoded the padding as data\n");
+		return 1;
+	}
+	free(one);
+	free(two);
 	FILE *f = fopen(path, "rb");
 	int kind;
 	while ((kind = fgetc(f)) != EOF) {

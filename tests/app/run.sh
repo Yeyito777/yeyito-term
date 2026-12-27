@@ -40,16 +40,19 @@ CBANG="$cbang" sh "$here/sync.sh"
 cd "$root"
 for f in st graphics video clipboard5522 vimnav sshind notif persist cmdline search render/video_linux render/image_occlusion render/smoothscroll render/smoothscroll_term; do
     o=$top/c/$(basename "$f").o
-    [ "$o" -nt "$f.c" ] && [ "$o" -nt config.h ] && continue
-    # shellcheck disable=SC2046
-    cc -w -O1 -fno-inline -I. $(pkg-config --cflags fontconfig freetype2 xft) -DVERSION=\"test\" -D_XOPEN_SOURCE=600 -c "$f.c" -o "$o" &
+    [ "$o" -nt "$f.c" ] && [ "$o" -nt config.h ] && [ "$o" -nt "$here/run.sh" ] && continue
+    # The archived st.c keeps the -1 for base64 padding in plain char, unsigned on ARM.
+    flags=
+    [ "$f" != st ] || flags=-fsigned-char
+    # shellcheck disable=SC2046,SC2086
+    cc -w -O1 -fno-inline $flags -I. $(pkg-config --cflags fontconfig freetype2 xft) -DVERSION=\"test\" -D_XOPEN_SOURCE=600 -c "$f.c" -o "$o" &
 done
 wait
 objcopy --globalize-symbol=base64dec "$top/c/st.o"
 pkgs="fontconfig freetype2 xft $(sed -n 's/^VIDEOPKGS *= *//p' config.mk)"
 libs="-lm -lrt -lz -lX11 -lXrandr -lutil -lXft -lGL -lpthread $(pkg-config --libs $pkgs)"
 wraps=$(sed -n 's/.*__wrap_\([a-z0-9_]*\)(.*{.*/-Wl,--wrap=\1/p;s/^void __wrap_\([a-z]*\)(.*/-Wl,--wrap=\1/p' "$here/input_ref.c" | sort -u)
-if [ ! "$top/input_ref" -nt "$here/input_ref.c" ] || [ ! "$top/input_ref" -nt x.c ]; then
+if [ ! "$top/input_ref" -nt "$here/input_ref.c" ] || [ ! "$top/input_ref" -nt x.c ] || [ ! "$top/input_ref" -nt "$here/run.sh" ]; then
     # shellcheck disable=SC2046,SC2086
     cc -w -O1 -I. $(pkg-config --cflags fontconfig freetype2 xft) -DVERSION=\"test\" -D_XOPEN_SOURCE=600 "$here/input_ref.c" "$top"/c/*.o $wraps $libs -o "$top/input_ref"
 fi
