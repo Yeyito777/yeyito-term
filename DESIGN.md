@@ -55,6 +55,7 @@ the same; if it isn't, it is a mistake.
 
 **What the C gets wrong**
 
+- Blink includes the last row and column, including a full-screen program's status line.
 - With the colours reversed (`ESC[?5h`) the C loses dark backgrounds, and the
   text on them, when it paints the whole window.
 - Right of a half overwritten wide character the C moves backgrounds by a cell,

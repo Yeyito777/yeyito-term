@@ -73,7 +73,25 @@ void t_wrap_selection() {
     if (try selection_active()) { print("still selected after insert"); fail GridMismatch; }
 }
 
+void t_blink_edges() {
+    try tnew(8, 3);
+    try t_output("\e[?1049h\e[3;1H\e[5mstatus\e[m");
+    if (try tattrset(ATTR_BLINK) == 0) { print("last row does not blink"); fail GridMismatch; }
+    term.dirty[2] = false;
+    try tsetdirtattr(ATTR_BLINK);
+    if (!term.dirty[2]) { print("last row not repainted"); fail GridMismatch; }
+
+    try t_output("\e[2J\e[1;8H\e[5m!\e[m");
+    if (try tattrset(ATTR_BLINK) == 0) { print("last column does not blink"); fail GridMismatch; }
+    term.dirty[0] = false;
+    try tsetdirtattr(ATTR_BLINK);
+    if (!term.dirty[0]) { print("last column not repainted"); fail GridMismatch; }
+    try t_output("\e[?1049l");
+    if (try tattrset(ATTR_BLINK) != 0) { print("blink survived exit"); fail GridMismatch; }
+}
+
 void t_grid() {
+    try t_blink_edges();
     // A PNG with selection text stands for one glyph. Keep spaces between
     // words at the wrap, but skip the row holding only the rest of the PNG.
     try tnew(8, 3);

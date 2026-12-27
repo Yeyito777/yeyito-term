@@ -246,7 +246,7 @@ void tsetdirt(int top, int bot) {
 void tfulldirt() { try tsetdirt(0, term.row - 1); }
 
 bool core_lineattr(int line, int attr) {
-    for (int j = 0; j < term.col - 1; j++) {
+    for (int j = 0; j < term.col; j++) {
         if ((try glyphs[line].g[j].mode & attr) != 0) { return true; }
     }
     return false;
@@ -258,14 +258,14 @@ bool core_blinkless;
 
 int tattrset(int attr) {
     if (attr == ATTR_BLINK && core_blinkless) { return 0; }
-    for (int i = 0; i < term.row - 1; i++) {
+    for (int i = 0; i < term.row; i++) {
         if (try core_lineattr(try term.line[i], attr)) { return 1; }
     }
     return 0;
 }
 
 void tsetdirtattr(int attr) {
-    for (int i = 0; i < term.row - 1; i++) {
+    for (int i = 0; i < term.row; i++) {
         if (try core_lineattr(try term.line[i], attr)) { try tsetdirt(i, i); }
     }
 }
