@@ -41,6 +41,9 @@ try 4 fast fast.py 4 & jobs="$jobs $!"
 if command -v Xvfb >/dev/null && command -v setxkbmap >/dev/null; then
     try 0 compose compose.py & jobs="$jobs $!"
 fi
+if command -v Xvfb >/dev/null && command -v xclip >/dev/null; then
+    try 0 paste paste.py & jobs="$jobs $!"
+fi
 group
 [ $bad = 0 ] && echo 'the whole: the same as the C'
 exit $bad

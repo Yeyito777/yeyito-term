@@ -116,7 +116,27 @@ int core_ntap;
 byte core_tapprn[4194304];
 int core_ntapprn;
 
+const int CORE_INPUT_LIMIT = 48 << 20;     // cbang's pty write queue
+bool core_bracketed;
+
+// A paste can span ticks. Finish it as it started, even if the program
+// changed mode or stopped reading in the meantime.
+bool ttybracket(bool opening) {
+    byte marker[] = { 27, '[', '2', '0', '0', '~' };
+    if (opening) {
+        if (core_pty != 0 && pty_queued(core_pty) > CORE_INPUT_LIMIT - 2 * len(marker)) { return false; }
+    } else {
+        if (!core_bracketed) { return true; }
+        marker[4] = '1';
+    }
+    core_bracketed = opening;
+    try ttywrite(marker, len(marker), 0);
+    return true;
+}
+
 void core_send(const byte[] s, int n) {
+    // Keep room for the closing marker, including across CRLF expansion.
+    if (core_bracketed && core_pty != 0) { n = try imin(n, CORE_INPUT_LIMIT - 6 - pty_queued(core_pty)); }
     if (core_tapped) { core_ntap = try sput(core_tap, core_ntap, s, 0, n); }
     if (core_pty != 0 && n > 0) { pty_write(core_pty, s, n) catch { } }
 }

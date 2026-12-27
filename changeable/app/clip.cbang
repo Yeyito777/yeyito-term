@@ -141,13 +141,6 @@ void selpaste() {
     try clip_paste(CLIP_SELECTED);
 }
 
-void paste_bracket(const byte[] code) {
-    if ((win.mode & MODE_BRCKTPASTE) == 0) { return; }
-    byte s[] = { 27, '[', '2', '0', '0', '~' };
-    s[4] = try code[0];
-    try ttywrite(s, 6, 0);
-}
-
 // Type the text, a piece each tick if it is long. Lines end in a carriage
 // return, as Enter does.
 void paste_type() {
@@ -164,7 +157,7 @@ void paste_type() {
         // what is echoed (mode 12) is kept until the next ttyread()
         if ((term.mode & MODE_ECHO) != 0 && clip_at < clip_end) { clip_more = true; return; }
     }
-    try paste_bracket("1");
+    try ttybracket(false);
     clip_job = JOB_NONE;
     try vimnav_paste_done();
 }
@@ -177,7 +170,10 @@ void paste_begin() {
         byte one[1];
         while (clip_end > 0 && clip_read(clip_end - 1, one) == 1 && (one[0] == '\n' || one[0] == 13)) { clip_end--; }
     }
-    try paste_bracket("0");
+    if ((win.mode & MODE_BRCKTPASTE) != 0 && !(try ttybracket(true))) {
+        clip_job = JOB_NONE;
+        try vimnav_paste_done();
+    }
 }
 
 // ---- OSC 5522: a program asks for the clipboard's types and contents ----
