@@ -170,7 +170,9 @@ void ps_writescreen() {
     try put_int(ps_buf, 16, term.row);
     try put_int(ps_buf, 20, term.histi);
     try put_int(ps_buf, 24, term.histn);
-    try put_int(ps_buf, 28, term.c.y);
+    // Save the cursor of the screen we write. Modes 47 and 1047 share it.
+    int row = alt && core_shell_cursor ? try imin(core_saved[0].y, term.row - 1) : term.c.y;
+    try put_int(ps_buf, 28, row);
     try put_int(ps_buf, 32, ps_ephemeral ? 1 : 0);
     try put_int(ps_buf, 36, ps_cwdn);
     try put_int(ps_buf, 40, n);

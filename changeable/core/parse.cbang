@@ -941,6 +941,7 @@ void tsetmode(bool set) {
                 if (alt || (set && a == 1049)) { try graphics_clear_buffer(1); }
                 if (alt) { try tclearregion(0, 0, term.col - 1, term.row - 1); }
                 if (set != alt) {
+                    core_shell_cursor = set && a == 1049;
                     if (set) { core_shell_scr = term.scr; term.scr = 0; }
                     else if (core_shell_scr > 0) { term.scr = core_shell_scr; core_shell_scr = 0; }
                     try tswapscreen();

@@ -13,8 +13,12 @@ void init() {
         quit();
         return;
     }
-    if (try sis(arg, 0, n, "fresh")) {
+    if (try sis(arg, 0, n, "fresh") || try sis(arg, 0, n, "alternate") || try sis(arg, 0, n, "shared")) {
         try ttyparse("A\r\nB\r\nC", 7);
+        // 1049 parks the shell on C while the app moves to row one.
+        // 47 shares the cursor and leaves it on C.
+        if (try sis(arg, 0, n, "alternate")) { try ttyparse("\e[?1049h\e[H", 11); }
+        if (try sis(arg, 0, n, "shared")) { try ttyparse("\e[?47h", 6); }
         try persist_set_cwd("dir", 0, 3);
         try persist_set_save_cmd("cmd", 0, 3);
         ps_namen = try sputs(ps_name, 0, "st-next");

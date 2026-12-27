@@ -332,9 +332,11 @@ void tdefaulttabs() {
 // A program can enter the alternate screen while the shell is scrolled
 // back. Keep that offset for the return, until input or a deliberate scroll.
 int core_shell_scr;
+bool core_shell_cursor;              // the alternate screen saved it on entry (1049)
 
 void treset() {
     core_shell_scr = 0;
+    core_shell_cursor = false;
     try graphics_reset();
     try smoothscroll_decsclm(0);
     try smoothscroll_app_mode(0);

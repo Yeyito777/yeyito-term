@@ -26,6 +26,13 @@ test -s st-next.save
 run screen > "$d/log" 2>&1
 grep -q "screen checked" "$d/log"
 mv st-next.save "$d/fresh.save"
+for mode in shared alternate; do
+    run "$mode"
+    run screen > "$d/log" 2>&1 || { cat "$d/log"; exit 1; }
+    grep -q "screen checked" "$d/log"
+    mv st-next.save "$d/$mode.save"
+    mv st-next.h0 "$d/$mode.h0"
+done
 run seed
 cp st-old.h0 "$d/history"
 status=0
