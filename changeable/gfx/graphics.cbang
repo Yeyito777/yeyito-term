@@ -919,8 +919,8 @@ void graphics_detach_line(int oldline, int newline, int keep_rows) {
     }
 }
 
-// The new width moved an old line's cells: treflowline() knows where.
-void graphics_reflow_line(int oldline, int logical_offset, int new_columns, long first_output) {
+// The new width moved an old line's cells: treflowcell() knows where.
+void graphics_reflow_line(int oldline, int logical_offset, int new_columns, long first_cell) {
     if (oldline == NOLINE || new_columns <= 0 || gfx_place_count == 0) { return; }
     if (try gfx_hung[oldline] == 0) { return; }
     int p = gfx_place_first;
@@ -928,12 +928,12 @@ void graphics_reflow_line(int oldline, int logical_offset, int new_columns, long
         int next = try gfx_places[p].next;
         if (try gfx_places[p].anchor == oldline) {
             long offset = (long)logical_offset + try gfx_places[p].column;
-            int newline = try treflowline(first_output + offset / new_columns);
-            if (newline == NOLINE) { try gfx_unlink(p); }
+            ReflowCell cell = try treflowcell(first_cell, offset, new_columns);
+            if (cell.line == NOLINE) { try gfx_unlink(p); }
             else {
                 try gfx_hung[oldline] -= 1;
-                try gfx_hang(p, newline);
-                try gfx_places[p].column = (int)(offset % new_columns);
+                try gfx_hang(p, cell.line);
+                try gfx_places[p].column = cell.column;
             }
         }
         p = next;

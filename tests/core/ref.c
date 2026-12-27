@@ -190,7 +190,15 @@ void graphics_reflow_line(Line o, int off, int cols, long long first, GraphicsRe
 	(void)moved;
 	for (int i = 0; i < NPLACE; i++) if (place[i].on && place[i].anchor == o) {
 		long long x = (long long)off + place[i].col;
-		Line n = at(cx, first + x / cols);
+		/* Walk the actual rows, excluding the gap before a wide glyph. */
+		long long row = first;
+		Line n = at(cx, row);
+		while (n) {
+			int used = cols - !!(n[cols - 1].mode & 16384);
+			if (x < used || !used) break;
+			x -= used;
+			n = at(cx, ++row);
+		}
 		if (!n) { place[i].on = 0; continue; }
 		place[i].anchor = n;
 		place[i].col = (int)(x % cols);

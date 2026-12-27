@@ -7,16 +7,30 @@ void test_write(int which, const byte[] kind, const byte[] data, int n) {
     }
 }
 
-void test_image(const byte[] picture) {
+void test_image(int column, const byte[] picture) {
     try graphics_apc_begin();
     try graphics_apc_data(picture, 0, len(picture));
-    GraphicsCommandResult r = try graphics_apc_end(try tviewnumber(0), 0, 0, 8, 16, 2, true);
+    GraphicsCommandResult r = try graphics_apc_end(try tviewnumber(0), column, 0, 8, 16, 2, true);
     if (r.redraw == 0) { print("image not placed"); quit(); return; }
 }
 
 void init() {
     try tnew(8, 2);
-    try test_image("a=T,f=100,i=9,C=1;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
+    // A picture on X follows its glyph across the gap before 日. The first
+    // row lands in history, then widening brings the two rows back together.
+    try ttyparse("abc日X", 7);
+    try test_image(5, "a=T,f=24,s=1,v=1,i=3,C=1;/wAA");
+    try tresize(4, 1);
+    int p = gfx_place_first;
+    if (p == 0 || try gfx_places[p].column != 2 || try gfx_places[p].anchor != try tviewnumber(0)) {
+        print("wrong picture position after narrowing", try gfx_places[p].column); quit(); return;
+    }
+    try tresize(8, 2);
+    if (try gfx_places[p].column != 5 || try gfx_places[p].anchor != try tviewnumber(0)) {
+        print("wrong picture position after widening", try gfx_places[p].column); quit(); return;
+    }
+    try treset();
+    try test_image(0, "a=T,f=100,i=9,C=1;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==");
     try gfx_compact();
     try tscrollup(0, 1, true);
     try kscrollup(1);

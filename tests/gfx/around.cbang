@@ -22,7 +22,13 @@ void tlineviewprepare() {
 int tlineviewrow(int line, int alt) { return alt != try tisaltscreen() ? NOROW : try ta_row[line]; }
 
 // Rows are the outputs 5 to 16.
-int treflowline(long i) { return i >= 5L && i < 17L ? try term.line[(int)i - 5] : NOLINE; }
+ReflowCell treflowcell(long first, long offset, int cols) {
+    ReflowCell cell;
+    long i = first + try (offset / cols);
+    cell.line = i >= 5L && i < 17L ? try term.line[(int)i - 5] : NOLINE;
+    cell.column = (int)try (offset % cols);
+    return cell;
+}
 
 byte selpng[16777216];
 int ta_sel[4];                              // the selected region: column, row, columns, rows

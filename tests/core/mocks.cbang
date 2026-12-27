@@ -157,14 +157,14 @@ void graphics_recycle_line(int line) {
 void graphics_reanchor_line(int oldline, int newline) {
     for (int i = 0; i < T_NPLACE; i++) { if (try t_place[i].on && try t_place[i].anchor == oldline) { try t_place[i].anchor = newline; } }
 }
-void graphics_reflow_line(int oldline, int logical_offset, int new_columns, long first_output) {
+void graphics_reflow_line(int oldline, int logical_offset, int new_columns, long first_cell) {
     for (int i = 0; i < T_NPLACE; i++) {
         TPlace p = try t_place[i];
         if (!p.on || p.anchor != oldline) { continue; }
-        int x = logical_offset + p.col;
-        p.anchor = try treflowline(first_output + (long)try (x / new_columns));
+        ReflowCell cell = try treflowcell(first_cell, (long)logical_offset + p.col, new_columns);
+        p.anchor = cell.line;
         p.on = p.anchor != NOLINE;
-        p.col = try (x % new_columns);
+        p.col = cell.column;
         try t_place[i] = p;
     }
 }

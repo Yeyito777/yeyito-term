@@ -21,7 +21,8 @@ bool core_rfbusy;
 HistLine core_rfout[RF_MAX];
 int core_rfnumber[RF_MAX];
 int core_rfnout;
-int core_rftotal;                   // the newest is number core_rftotal - 1
+int core_rftotal;                   // logical cells folded so far, counted from the end
+int core_rfcells[RF_MAX];           // cells from the start of each output row through the end
 
 // Images hang on lines. Meanwhile they hang on numbers no line has, and here is
 // where each of those went.
@@ -29,16 +30,29 @@ const int RF_NUMBER = 40897;        // NSLOT + NLINE
 bool core_rfimages;
 bool core_rfheld[RF_MAX];
 int core_rfoffset[RF_MAX];          // cells of the same logical line before it
-long core_rffirst[RF_MAX];          // number, from the end, of that line's first output
+long core_rffirst[RF_MAX];          // cells from the start of the logical line through the end
 
 // Where in its logical line each new line begins: a ring of the last ones.
 int core_rfstart[RF_MAX];
 
-// The idx-th new line, for graphics_reflow_line().
-int treflowline(long idx) {
-    long back = (long)core_rftotal - 1L - idx;
-    if (back < 0L || back >= (long)core_rfnout) { return NOLINE; }
-    return try core_rfnumber[(int)back];
+// Images follow their cells even when a wide glyph has left a gap. Find
+// the newest retained row that starts at or before the cell.
+ReflowCell treflowcell(long first, long offset, int cols) {
+    ReflowCell cell;
+    cell.line = NOLINE;
+    long back = first - offset;
+    if (back <= 0L) { return cell; }
+    int lo = 0; int hi = core_rfnout;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (try core_rfcells[mid] < back) { lo = mid + 1; }
+        else { hi = mid; }
+    }
+    if (lo < core_rfnout) {
+        cell.column = try core_rfcells[lo] - (int)back;
+        if (cell.column < cols) { cell.line = try core_rfnumber[lo]; }
+    }
+    return cell;
 }
 
 void core_rfadd(HistLine h, int number, int oldcol) {
@@ -166,6 +180,7 @@ CoreFold core_rffold(int a, int b, int have, int length, int newcol, int cap, in
         }
         HistLine none;
         try core_rfsrc[a] = none;
+        if (core_rfimages) { try core_rfcells[core_rfnout] = core_rftotal; }
         try core_rfout[core_rfnout] = h;
         core_rfnout++;
         return fold;
@@ -211,6 +226,7 @@ CoreFold core_rffold(int a, int b, int have, int length, int newcol, int cap, in
             if (stop - start < newcol) { try core_pkch[newcol - 1] |= HIST_RFPAD; }
             core_pkwraps = true;
         }
+        if (core_rfimages) { try core_rfcells[core_rfnout] = core_rftotal - start; }
         stop = start;
         while (last > a && try core_rfoffset[last] >= start) { try core_rfgive(last); last--; }
         try core_rfout[core_rfnout] = try core_pkstore(defaultfg, defaultbg);
@@ -234,7 +250,7 @@ bool tresize_reflow(int newcol, int newrow) {
     if (sel.ob.x != -1) { try selclear(); }
 
     int cap = HISTSIZE + newrow;
-    core_rfn = 0; core_rfdropped = 0; core_rfnout = 0;
+    core_rfn = 0; core_rfdropped = 0; core_rfnout = 0; core_rftotal = 0;
     core_rfimages = try graphics_placement_count() != 0;
 
     // History, oldest to newest.
@@ -291,6 +307,7 @@ bool tresize_reflow(int newcol, int newrow) {
             cursoroff = try core_rfoffset[cursorline] + term.c.x;
             length = try imax(length, cursoroff + 1);
         }
+        core_rftotal += length;
         CoreFold fold = try core_rffold(a, b, have, length, newcol, cap, cursoroff);
         made += fold.rows;
         if (here) {
@@ -298,7 +315,7 @@ bool tresize_reflow(int newcol, int newrow) {
             cursorx = fold.cursorx;
         }
         if (core_rfimages) {
-            for (int k = a; k <= b; k++) { try core_rffirst[k] = (long)made; }
+            for (int k = a; k <= b; k++) { try core_rffirst[k] = (long)core_rftotal; }
         }
         b = a - 1;
     }
@@ -330,14 +347,10 @@ bool tresize_reflow(int newcol, int newrow) {
     term.histn = inhist;
     term.histi = inhist > 0 ? inhist - 1 : 0;
 
-    core_rftotal = made;
     if (core_rfimages) {
         for (int k = 0; k < core_rfn; k++) {
             if (!(try core_rfheld[k])) { continue; }
-            long first = try core_rffirst[k];
-            // Without a place among the new lines, treflowline() knows none.
-            if (first < 0L) { try graphics_reflow_line(RF_NUMBER + k, 0, newcol, (long)made + 1L); }
-            else { try graphics_reflow_line(RF_NUMBER + k, try core_rfoffset[k], newcol, (long)made - first); }
+            try graphics_reflow_line(RF_NUMBER + k, try core_rfoffset[k], newcol, try core_rffirst[k]);
         }
     }
 

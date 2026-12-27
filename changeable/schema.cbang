@@ -90,6 +90,7 @@ const int SNAP_LINE = 2;
 const int DRAW_BG = 1;
 const int DRAW_FG = 2;
 struct Point { int x; int y; }
+struct ReflowCell { int line; int column; }
 struct Selection { int mode; int type; int snap; Point nb; Point ne; Point ob; Point oe; int alt; }
 Selection sel;
 

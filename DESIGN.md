@@ -84,7 +84,7 @@ the same; if it isn't, it is a mistake.
 - Resizing after writing the last cell keeps the next write after that cell.
   Pixel changes that leave the grid the same preserve the scrolling region.
 - A wide character at the right edge wraps as part of the same line. Reflow
-  keeps the cursor with the text even when a wide character moves down.
+  keeps the cursor and images with the text even when a wide character moves down.
   The gap before a wide character is left out of copied text and disappears
   on widening, while real spaces stay. Word selection crosses the gap.
 - A full-screen program that opens while reading shell history starts in
