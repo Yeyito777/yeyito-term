@@ -134,7 +134,8 @@ void cresize(int width, int height) {
     if (draw_basefont != 0 && draw_mac && window_scale() != (float)draw_scale) { try draw_loadfonts(usedfontsize); }
     int col = try iclamp((win.w - 2 * borderpx) / try imax(1, win.cw), 1, MAXCOL);
     int row = try iclamp((win.h - 2 * borderpx) / try imax(1, win.ch), 1, MAXROW);
-    try tresize(col, row);
+    // A pixel-only resize must leave the application's scrolling region intact.
+    if (col != term.col || row != term.row) { try tresize(col, row); }
     win.tw = col * win.cw;
     win.th = row * win.ch;
     try draw_geometry();

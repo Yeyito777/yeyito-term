@@ -81,6 +81,7 @@ the same; if it isn't, it is a mistake.
 - Half of a wide character whose other half was overwritten is empty here. The C
   doesn't paint it, so old colours can show there.
 - Resizing after writing the last cell keeps the next write after that cell.
+  Pixel changes that leave the grid the same preserve the scrolling region.
 - A wide character at the right edge wraps as part of the same line. Reflow
   keeps the cursor with the text even when a wide character moves down.
   Widening again removes the gap left before it, keeping real spaces.
