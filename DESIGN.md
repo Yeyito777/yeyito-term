@@ -109,6 +109,8 @@ the same; if it isn't, it is a mistake.
 - A video packet has at most 16 MB, and at most 8192 of them wait. An image
   copied to the clipboard has at most 16 MB as PNG.
 - Search patterns over 4096 compiled steps are refused.
+- On X11 with SDL 3.4.4, forcing `SDL_RENDER_DRIVER=software` can leave the
+  window surface invalid after a resize.
 
 **Letters**
 
