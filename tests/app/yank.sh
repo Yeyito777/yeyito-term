@@ -13,3 +13,6 @@ run() {
 }
 run
 run -- wrapped
+run -- wrapped utf8
+run -- wrapped utf8 four
+run -- wrapped utf8 four exact

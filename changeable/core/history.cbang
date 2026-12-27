@@ -406,6 +406,11 @@ void thistcells(int i, Glyph[] dst, int cols) { try core_histcells(core_hist[i],
 int thistat(int i) { return try core_hist[i].at; }
 int thistchars(int i) { return try core_hist[i].n; }
 
+int core_histencode(int c, byte[] dst, int at) {
+    if ((c & (HIST_WDUMMY | HIST_RFPAD)) != 0) { return at; }
+    return at + try utf8encode(c & HIST_CHAR, dst, at);
+}
+
 // Cells from to to (not included) of the line at place i, as UTF-8 behind
 // dst[at]; halves of wide characters are left out. Returns where it ends.
 int core_histtext(int i, int from, int to, byte[] dst, int at) {
@@ -414,20 +419,26 @@ int core_histtext(int i, int from, int to, byte[] dst, int at) {
     int base = h.at & (HB_INTS - 1);
     int x = from;
     int end = try imin(to, h.n);
-    while (x < end) {
-        while (x + 8 <= end) {
-            int a = try hist_blocks[block].v[base + x]; int b = try hist_blocks[block].v[base + x + 1];
-            int c = try hist_blocks[block].v[base + x + 2]; int d = try hist_blocks[block].v[base + x + 3];
-            int e = try hist_blocks[block].v[base + x + 4]; int f = try hist_blocks[block].v[base + x + 5];
-            int g = try hist_blocks[block].v[base + x + 6]; int j = try hist_blocks[block].v[base + x + 7];
-            if (((a | b | c | d | e | f | g | j) & ~127) != 0) { break; }
+    // Eight cells per step even for a full history of non-ASCII text.
+    while (x + 8 <= end) {
+        int a = try hist_blocks[block].v[base + x]; int b = try hist_blocks[block].v[base + x + 1];
+        int c = try hist_blocks[block].v[base + x + 2]; int d = try hist_blocks[block].v[base + x + 3];
+        int e = try hist_blocks[block].v[base + x + 4]; int f = try hist_blocks[block].v[base + x + 5];
+        int g = try hist_blocks[block].v[base + x + 6]; int j = try hist_blocks[block].v[base + x + 7];
+        if (((a | b | c | d | e | f | g | j) & ~127) == 0) {
             try dst[at] = (byte)a; try dst[at + 1] = (byte)b; try dst[at + 2] = (byte)c; try dst[at + 3] = (byte)d;
             try dst[at + 4] = (byte)e; try dst[at + 5] = (byte)f; try dst[at + 6] = (byte)g; try dst[at + 7] = (byte)j;
-            at += 8; x += 8;
+            at += 8;
+        } else {
+            at = try core_histencode(a, dst, at); at = try core_histencode(b, dst, at);
+            at = try core_histencode(c, dst, at); at = try core_histencode(d, dst, at);
+            at = try core_histencode(e, dst, at); at = try core_histencode(f, dst, at);
+            at = try core_histencode(g, dst, at); at = try core_histencode(j, dst, at);
         }
-        if (x >= end) { break; }
-        int c = try hist_blocks[block].v[base + x];
-        if ((c & (HIST_WDUMMY | HIST_RFPAD)) == 0) { at += try utf8encode(c & HIST_CHAR, dst, at); }
+        x += 8;
+    }
+    while (x < end) {
+        at = try core_histencode(try hist_blocks[block].v[base + x], dst, at);
         x++;
     }
     while (x < to) { try dst[at] = ' '; at++; x++; }

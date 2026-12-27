@@ -2,7 +2,7 @@
 
 const int CLIP_STEPS = 5000000;     // what a tick may spend on a big paste
 
-byte clip_primary[16777216];        // the text last selected
+byte clip_primary[SEL_MAX];        // the text last selected
 int clip_primaryn = -1;             // -1: none yet
 byte clip_image[16777216];          // and as a picture (PNG)
 int clip_imagen;
@@ -70,8 +70,8 @@ void xsetselection(int n, int m) {
 void xclipcopy() { try clipcopy(); }
 
 void takeselection() {
-    int m = try getselimage();
-    try xsetselection(try getsel(), m);
+    int n = try getsel();
+    if (n >= 0) { try xsetselection(n, try getselimage()); }
 }
 
 int b64digit(int c) {

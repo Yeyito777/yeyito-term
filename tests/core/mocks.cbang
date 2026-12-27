@@ -3,6 +3,7 @@
 
 bool app_noalt;
 bool ps_touched[32];
+void notif_show(const byte[] msg, int n) { }
 void xbell() { try t_call(1, 0, 0, 0, 0); }
 void xloadcols() { try t_call(4, 0, 0, 0, 0); }
 int xsetcolorname(int i, const byte[] name, int n) {

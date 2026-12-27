@@ -223,8 +223,9 @@ bool selectedregion(int x, int y, int width, int height) {
 // The selection's text ------------------------------------------------------
 
 // The selection's text, made by getsel(): its length, or -1 with nothing
-// selected. What it was before the call is gone.
-byte seltext[16777216];
+// selected or too large to copy. Allow one row past the clipboard limit
+// so we can check once per row and after each image, never cut a glyph.
+byte seltext[SEL_MAX + 4 * MAXCOL + 1];
 
 // The images that carry text and that the selection touches: the first
 // core_nselobj of graphics_objects, and which of them were copied.
@@ -276,7 +277,16 @@ int core_selpacked(int y, int at) {
 
 int getsel() {
     if (!(try selection_active())) { return -1; }
+    int n = try core_collectsel();
+    if (n < 0) {
+        byte msg[64];
+        int size = try sputs(msg, 0, "Selection exceeds 64 MiB. Clipboard unchanged.");
+        try notif_show(msg, size);
+    }
+    return n;
+}
 
+int core_collectsel() {
     // Images that carry selection text are atomic, like one glyph: touching any
     // of their cells copies their whole text, once, and their cells' own
     // contents are never copied.
@@ -294,6 +304,7 @@ int getsel() {
 
     int at = 0;
     for (int y = sel.nb.y; y <= sel.ne.y; y++) {
+        if (at > SEL_MAX) { return -1; }
         bool objectrow = false;
         for (int i = 0; i < core_nselobj; i++) {
             GraphicsTextObject o = try graphics_objects[i];
@@ -334,7 +345,11 @@ int getsel() {
         int rowstart = at; int textend = at;
         for (int x = 0; x < firstx; x++) {
             int object = try core_selobject(x, y);
-            if (object >= 0 && !(try core_selcopied[object])) { at = try core_seltextappend(at, rowstart, object); textend = at; }
+            if (object >= 0 && !(try core_selcopied[object])) {
+                at = try core_seltextappend(at, rowstart, object);
+                if (at > SEL_MAX) { return -1; }
+                textend = at;
+            }
         }
         int scanend = try imin(lastx, linelen - 1);
         for (int i = 0; i < core_nselobj; i++) {
@@ -346,7 +361,11 @@ int getsel() {
         for (int x = firstx; x <= scanend; x++) {
             int object = try core_selobject(x, y);
             if (object >= 0) {
-                if (!(try core_selcopied[object])) { at = try core_seltextappend(at, rowstart, object); textend = at; }
+                if (!(try core_selcopied[object])) {
+                    at = try core_seltextappend(at, rowstart, object);
+                    if (at > SEL_MAX) { return -1; }
+                    textend = at;
+                }
                 continue;
             }
             Glyph g = try glyphs[line].g[x];
@@ -362,7 +381,7 @@ int getsel() {
         if (goeson && y < sel.ne.y && sel.type == SEL_REGULAR) { at = untrimmed; }
         if ((y < sel.ne.y || lastx >= linelen) && (!goeson || sel.type == SEL_RECTANGULAR)) { try seltext[at] = '\n'; at++; }
     }
-    return at;
+    return at > SEL_MAX ? -1 : at;
 }
 
 // The selection as a PNG if it is an image: its length, or 0. In selpng.

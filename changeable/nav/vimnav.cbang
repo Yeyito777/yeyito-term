@@ -641,23 +641,20 @@ void vimnav_paste_done() {
 
 void vimnav_yank_selection() {
     int n = try getsel();
+    if (n < 0) { return; }
     int png = try getselimage();        // -1: its PNG is still being made, xsetselection waits for it
-    // A long wrapped line can take a tick to scan twice. Look for the
-    // first newline and the end of the text in the same pass.
-    int firstlf = -1;
-    for (int i = 0; i < n; i++) {
-        int c = try seltext[i];
-        if (c == 0) { n = i; break; }
-        if (c == '\n' && firstlf < 0) { firstlf = i; }
-    }
-    // A piece of one line is copied without its newline.
-    if (n > 0 && firstlf == n - 1) { n--; }
+    // A piece of one line is copied without its newline. Search the bytes
+    // in bulk, even a full scrollback must fit in one tick.
+    int zero = try find(seltext[:n], 0);
+    if (zero >= 0) { n = zero; }
+    if (n > 0 && try seltext[n - 1] == '\n' && try find(seltext[:n], '\n') == n - 1) { n--; }
     // An image alone is still one character to whoever wants text.
     if (png != 0 && n <= 0) {
         seltext[0] = 0xef; seltext[1] = 0xbf; seltext[2] = 0xbc;
         n = 3;
     }
-    if (n >= 0 || png != 0) { try xsetselection(n, png); try xclipcopy(); }
+    try xsetselection(n, png);
+    try xclipcopy();
 }
 
 // The command at the prompt without its prompts. Rows it wrapped onto are

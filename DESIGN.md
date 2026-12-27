@@ -11,7 +11,8 @@ better, but for what is listed below, and the tests build it to compare.
     ./install.sh --back      put back the st that was there before
     ./install.sh --try DIR   install below DIR, and touch nothing else
 
-It needs cbang with level 31 or later (`CBANG` names one). What it starts is
+Build with cbang from `bbd875d` or later (`CBANG` names one). Live updates
+work on level 31 or later. What it starts is
 
     cbang --many --spare --bare --hidden --allow pty,clipboard,files --class st-256color,st-256color term --
 
@@ -155,6 +156,8 @@ the same; if it isn't, it is a mistake.
 
 **Clipboard, saving, start**
 
+- A selection can hold up to 64 MiB of UTF-8. If there is more, a notification
+  says so and both the previous selection and the clipboard keep their contents.
 - A clipboard owner that doesn't answer is reported after 5 seconds, not 15.
 - Saves are in `~/.local/share/st/term/data` in a format of their own. The C's are read, but the C
   can't read these. The save of a killed terminal is kept two days, and

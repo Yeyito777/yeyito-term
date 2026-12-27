@@ -97,7 +97,9 @@ int utf8encode(int u, byte[] dst, int at) {
     if (at < 0 || at + n > len(dst)) { return 0; }
     if (n == 1) { try dst[at] = (byte)u; return 1; }
     int head = n == 2 ? 0xC0 : n == 3 ? 0xE0 : 0xF0;
-    for (int i = n - 1; i > 0; i--) { try dst[at + i] = (byte)(0x80 | (u & 0x3F)); u >>= 6; }
+    if (n == 4) { try dst[at + 3] = (byte)(0x80 | (u & 0x3F)); u >>= 6; }
+    if (n >= 3) { try dst[at + 2] = (byte)(0x80 | (u & 0x3F)); u >>= 6; }
+    try dst[at + 1] = (byte)(0x80 | (u & 0x3F)); u >>= 6;
     try dst[at] = (byte)(head | u);
     return n;
 }

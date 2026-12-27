@@ -11,7 +11,8 @@ and what differs from the C one.
 
 ## Installing
 
-It needs `cbang` with level 31 or later: clone and `make` it in
+Building st needs `cbang` from commit `bbd875d` or later for large arrays and
+`find`. Open windows can still update from level 31. Clone and `make` it in
 `~/Workspace/active-development/cbang` or `~/Desktop/cbang`, have it on the
 `PATH`, or name one with `CBANG`. For dead keys and Compose on X11 with
 classic SDL2, rebuild the latest `cbang` before installing and open a new

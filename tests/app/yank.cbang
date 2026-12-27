@@ -2,21 +2,30 @@
 // Run with sh tests/app/yank.sh.
 int t_lines;
 bool t_wrapped;
+bool t_exact;
+int t_width;
 bool t_yanked;
 
-void init() { t_wrapped = arg_count() > 0; try tnew(320, 32); }
+void init() {
+    t_wrapped = arg_count() > 0;
+    t_exact = arg_count() > 3;
+    t_width = arg_count() > 2 ? 4 : arg_count() > 1 ? 2 : 1;
+    try tnew(MAXCOL, 32);
+}
 
 void tick() {
-    if (t_lines < 32000) {
-        byte line[322];
-        fill(line, 'x');
-        line[320] = '\r'; line[321] = '\n';
-        while (t_lines < 32000 && budget_left() > 10000000) {
-            try ttyparse(line, t_wrapped ? 320 : len(line));
+    if (t_lines < HISTSIZE) {
+        byte line[4 * MAXCOL + 2];
+        int size = 0;
+        int rune = t_width == 4 ? 0x1d49c : t_width == 2 ? 0xe9 : 'x';
+        for (int i = 0; i < MAXCOL; i++) { size += try utf8encode(rune, line, size); }
+        try line[size] = '\r'; try line[size + 1] = '\n';
+        while (t_lines < HISTSIZE && budget_left() > 10000000) {
+            try ttyparse(line, t_wrapped ? size : size + 2);
             t_lines++;
         }
-        if (t_lines < 32000) { return; }
-        try ttyparse("end", 3);
+        if (t_lines < HISTSIZE) { return; }
+        if (!t_exact) { try ttyparse("end", 3); }
         try vimnav_force_enter();
         try vimnav_handle_key('g', 0);
         try vimnav_handle_key('g', 0);
@@ -26,11 +35,22 @@ void tick() {
     }
     if (!t_yanked) {
         t_yanked = true;
+        try xsetsel("keep", 4);
+        try xsetimage("png", 3);
         try vimnav_handle_key('y', 0);
-        int at = t_lines * (t_wrapped ? 320 : 321);
+        int at = t_lines * (t_width * MAXCOL + (t_wrapped ? 0 : 1));
         bool complete = t_wrapped
             ? clip_primaryn == at + 3 && try sis(clip_primary, at, 3, "end")
             : clip_primaryn == at + 4 && try sis(clip_primary, at, 4, "end\n");
+        // A full history of four-byte characters plus "end" exceeds 64 MiB.
+        if (t_exact) {
+            complete = clip_primaryn == SEL_MAX && try sis(clip_primary, SEL_MAX - 4, 4, "𝒜")
+                && clip_imagen == 0 && !(try notif_active());
+        } else if (at >= SEL_MAX) {
+            complete = clip_primaryn == 4 && try sis(clip_primary, 0, 4, "keep")
+                && clip_imagen == 3 && try sis(clip_image, 0, 3, "png")
+                && toast_count == 1 && try sis(toasts[0].msg, 0, toasts[0].n, "Selection exceeds 64 MiB. Clipboard unchanged.");
+        } else if (try notif_active()) { complete = false; }
         if (complete) {
             print("history yank passed");
             quit();

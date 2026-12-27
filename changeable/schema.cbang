@@ -13,6 +13,7 @@
 const int MAXCOL = 512;             // a wider window has blank columns at the right
 const int MAXROW = 320;
 const int HISTSIZE = 32768;
+const int SEL_MAX = 64 << 20;        // cbang clipboard limit, in bytes
 const int NVIEW = 1024;
 const int SLOT_VIEW = 704;          // 2 * MAXROW and some: slots from here on show lines of the history (thistline)
 const int SLOT_COPY = 1728;         // SLOT_VIEW + NVIEW: from here on they are smooth scrolling's
