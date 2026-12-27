@@ -351,6 +351,9 @@ void in_keydown(int k, int place, int mods, bool repeat, int plain, int typed) {
 }
 
 void in_keyup(int k, int mods, int plain, int typed) {
+    // X11 sends a key's own text before release. Later text can be an
+    // independent composition with no key press of its own.
+    in_eat = 0;
     int state = try x11state(mods);
     if (k == KEY_LSHIFT || k == KEY_RSHIFT || k == KEY_LCTRL || k == KEY_RCTRL || k == KEY_LALT || k == KEY_RALT
         || k == KEY_LCMD || k == KEY_RCMD) { return; }          // no code of their own
