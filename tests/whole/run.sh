@@ -39,6 +39,7 @@ group
 try 0 windows windows.py & jobs="$jobs $!"
 try 4 fast fast.py 4 & jobs="$jobs $!"
 if command -v Xvfb >/dev/null; then
+    try 0 restore restore.py & jobs="$jobs $!"
     try 0 resize resize.py & jobs="$jobs $!"
 fi
 if command -v Xvfb >/dev/null && command -v setxkbmap >/dev/null; then

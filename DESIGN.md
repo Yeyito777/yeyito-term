@@ -105,9 +105,14 @@ the same; if it isn't, it is a mistake.
   leaves the view.
 - Double-clicking a space after a wide character leaves the preceding word
   out of the selection, as it does after a narrow character.
+- Restoring a terminal started with `-e` keeps argument boundaries and
+  quotes. The user's shell with `-c` or `-ic` and no further arguments
+  still supplies the command itself.
 
 **Limits**
 
+- A saved command has room for 4096 bytes. If the quoted `-e` command
+  would exceed it, restore opens a shell instead of running a fragment.
 - At most 512 columns and 320 rows. At 320 rows with a full history a resize
   may lose the oldest line.
 - A control string over 16 MB is dropped, and so is input over 48 MB for a

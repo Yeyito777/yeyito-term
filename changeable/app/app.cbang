@@ -169,24 +169,47 @@ void app_usage() {
 
 // ---- the start ----
 
-// The command -e names, as a line for the shell: that is how it is run again
-// when the terminal comes back.
+// Restore already runs $SHELL -ic. Unwrap just that shell, with no
+// positional parameters. Other programs (python, nvim) also take -c.
+bool command_is_shell() {
+    if (arg_n - opt_cmd != 3 || !(try argis(opt_cmd + 1, "-c") || try argis(opt_cmd + 1, "-ic"))) { return false; }
+    byte shell[1024];
+    int n = env_read("SHELL", shell);
+    if (n <= 0 || n >= len(shell)) { n = try sputs(shell, 0, "/bin/sh"); }
+    int at = try arg_at[opt_cmd];
+    int m = try arg_len[opt_cmd];
+    int first = n;
+    while (first > 0 && try shell[first - 1] != '/') { first--; }
+    if (m == n) { first = 0; }
+    if (n - first != m) { return false; }
+    for (int i = 0; i < m; i++) { if (try arg_all[at + i] != try shell[first + i]) { return false; } }
+    return true;
+}
+
+// Keep each argument one word, including empty words and literal quotes.
+// Never save the beginning of a command that did not fit.
 void save_command() {
-    int n = arg_n - opt_cmd;
-    if (n >= 3 && try arg_len[opt_cmd + 1] > 0 && try arg_all[try arg_at[opt_cmd + 1]] == '-') {
-        int at = try arg_at[opt_cmd + 1];
-        for (int i = 1; i < try arg_len[opt_cmd + 1]; i++) {
-            if (try arg_all[at + i] == 'c') {
-                try persist_set_altcmd(arg_all, try arg_at[opt_cmd + 2], try arg_len[opt_cmd + 2]);
-                return;
-            }
-        }
-    }
     byte line[4096];
     int k = 0;
+    if (try command_is_shell()) {
+        int n = try arg_len[opt_cmd + 2];
+        if (n <= len(line)) { try persist_set_altcmd(arg_all, try arg_at[opt_cmd + 2], n); }
+        return;
+    }
     for (int i = opt_cmd; i < arg_n; i++) {
-        if (i > opt_cmd && k < len(line)) { try line[k] = ' '; k++; }
-        k = try sput(line, k, arg_all, try arg_at[i], try imin(try arg_len[i], len(line) - k));
+        if (i > opt_cmd) { k = try sputs(line, k, " "); }
+        k = try sputs(line, k, "'");
+        int at = try arg_at[i];
+        int end = at + try arg_len[i];
+        while (at < end) {
+            byte c = try arg_all[at];
+            if (c == '\'') { k = try sputs(line, k, "'\\''"); }
+            else if (k < len(line)) { try line[k] = c; k++; }
+            if (k >= len(line)) { return; }
+            at++;
+        }
+        if (k >= len(line)) { return; }
+        k = try sputs(line, k, "'");
     }
     try persist_set_altcmd(line, 0, k);
 }
