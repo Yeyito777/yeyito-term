@@ -431,7 +431,8 @@ void tscrolldown(int orig, int by, bool copyhist) {
         if (sel.ne.y >= term.scr - 2) { try selclear(); }
         else { try selmove(1); }
     } else { try selscroll(orig + term.scr, bot + term.scr, n); }
-    if (hadgraphics) { try tfulldirt(); }
+    // In scrollback, reverse index also moves history above the margins.
+    if (hadgraphics || (term.scr > 0 && (orig > 0 || bot < term.row - 1))) { try tfulldirt(); }
 }
 
 void tscrollup(int orig, int by, bool copyhist) {
@@ -480,7 +481,9 @@ void tscrollup(int orig, int by, bool copyhist) {
     } else if (history && term.scr > 0) {
         if (sel.ob.x != -1 && sel.alt == 0) { try selmove(-1); }    // oldest row evicted
     } else { try selscroll(orig + term.scr, bot + term.scr, -n); }
-    if (hadgraphics) { try tfulldirt(); }
+    // The header and footer can shift in the view even though they
+    // stayed put on the live screen. Repaint their highlights too.
+    if (hadgraphics || (term.scr > 0 && (orig > 0 || bot < term.row - 1))) { try tfulldirt(); }
 }
 
 void tnewline(bool first_col) {

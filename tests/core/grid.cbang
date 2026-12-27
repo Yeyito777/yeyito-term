@@ -174,7 +174,13 @@ void t_pinned_region() {
         try t_output("A\r\nB\r\nC\r\nD\r\nE\r\nF\r\nG\r\nH");
         try kscrollup(1);
         try selstart(0, y, SNAP_WORD);
+        try draw();
         try t_output("\e[3;4r\e[4;1H\r\n!");
+        // ABCDEFG becomes ADBCE!F. The old and new highlights are
+        // part of the cached rows, including those outside the margins.
+        if (!term.dirty[1] || !term.dirty[2] || !term.dirty[3] || !term.dirty[5] || !term.dirty[6]) {
+            print("stale rows after pinned margin scroll"); fail GridMismatch;
+        }
         int n = try getsel();
         if (n != 1 || seltext[0] != 'A' + y) {
             print("changed selection in scrolled view", y, n, (int)seltext[0]); fail GridMismatch;
@@ -194,6 +200,17 @@ void t_pinned_region() {
     try t_output("\e[H\eM");
     try t_copy("A");
 
+    try tnew(8, 6);
+    try t_output("A\r\nB\r\nC\r\nD\r\nE\r\nF\r\nG\r\nH\r\nI");
+    try kscrollup(3);
+    try selstart(0, 0, SNAP_WORD);
+    try draw();
+    try t_output("\e[3;4r\e[3;1H\eM");
+    try t_copy("A");
+    if (!term.dirty[0] || !term.dirty[1] || !term.dirty[5]) {
+        print("stale rows after reverse index with margins"); fail GridMismatch;
+    }
+
     // At the very top of a full ring the oldest row disappears.
     try tnew(8, 3);
     try t_output("A\r\nB\r\nC");
@@ -201,7 +218,9 @@ void t_pinned_region() {
     try kscrollup(HISTSIZE);
     try selstart(0, 1, SNAP_WORD);
     try t_copy("B");
-    try tscrollup(0, 1, true);
+    try draw();
+    try tscrollup(1, 1, true);
+    if (!term.dirty[0]) { print("stale row after eviction with margins"); fail GridMismatch; }
     try t_copy("B");
     try tscrollup(0, 1, true);
     if (try selection_active()) { print("selected an evicted row"); fail GridMismatch; }

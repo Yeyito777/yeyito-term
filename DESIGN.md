@@ -99,6 +99,8 @@ the same; if it isn't, it is a mistake.
   selections on the whole screen. Line edits move them within the
   affected rows. A pinned selection follows its rows through margin scrolls,
   reverse index and eviction from a full history, or ends when split or lost.
+  When a scroll moves text outside the margins in the history view, those
+  rows and their selection highlights are repainted too.
 - Copying across a soft wrap keeps spaces between words. A wholly blank
   wrapped row still gives a line break.
 - Copying a selection ignores a pending click and a selection on the other

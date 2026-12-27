@@ -107,6 +107,8 @@ for delta in ("n", "-n"):
 
 # While pinned, the first row moves above the header and the footer moves
 # down. Reverse index replaces the two newest history rows.
+change("if (hadgraphics)\n\t\ttfulldirt();",
+       "if (hadgraphics || (term.scr && (orig || term.bot < term.row - 1)))\n\t\ttfulldirt();", 2)
 change("if (term.scr == 0)\n\t\tselscroll(orig, n);", """
     if (copyhist && !IS_SET(MODE_ALTSCREEN) && term.scr && sel.ob.x != -1 && !sel.alt && sel.nb.y < term.scr) {
         if (sel.ne.y >= term.scr - 2) selclear();
