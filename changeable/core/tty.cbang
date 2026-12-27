@@ -143,7 +143,7 @@ void core_send(const byte[] s, int n) {
 
 // Bytes to the program. Never waits: what it does not read is kept, up to 48 MB.
 void ttywrite(const byte[] s, int n, int may_echo) {
-    if (term.scr > 0) { try kscrolldown(term.scr); }
+    if (term.scr > 0 || core_shell_scr > 0) { try kscrolldown(term.scr); }
     if (may_echo != 0 && (term.mode & MODE_ECHO) != 0) { core_necho = try sput(core_echo, core_necho, s, 0, n); }
     if ((term.mode & MODE_CRLF) == 0) { try core_send(s, n); return; }
 

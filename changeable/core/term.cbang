@@ -329,7 +329,12 @@ void tdefaulttabs() {
     for (int i = 0; i < term.col; i++) { try term.tabs[i] = i > 0 && i % TABSPACES == 0; }
 }
 
+// A program can enter the alternate screen while the shell is scrolled
+// back. Keep that offset for the return, until input or a deliberate scroll.
+int core_shell_scr;
+
 void treset() {
+    core_shell_scr = 0;
     try graphics_reset();
     try smoothscroll_decsclm(0);
     try smoothscroll_app_mode(0);
@@ -363,13 +368,20 @@ void tswapscreen() {
 
 // Scrolling -----------------------------------------------------------------
 
+void core_scrollview(int n) {
+    // A hidden selection was measured from the shell's old top row.
+    if (sel.alt == 0) { n -= core_shell_scr; }
+    core_shell_scr = 0;
+    if (n != 0) { try selviewscroll(n); }
+    try tfulldirt();
+}
+
 void kscrolldown(int by) {
     int n = by < 0 ? term.row + by : by;
     if (n > term.scr) { n = term.scr; }
-    if (term.scr > 0) {
+    if (term.scr > 0 || core_shell_scr > 0) {
         term.scr -= n;
-        try selviewscroll(-n);
-        try tfulldirt();
+        try core_scrollview(-n);
     }
 }
 
@@ -378,8 +390,7 @@ void kscrollup(int by) {
     if (n > term.histn - term.scr) { n = term.histn - term.scr; }
     if (n > 0) {
         term.scr += n;
-        try selviewscroll(n);
-        try tfulldirt();
+        try core_scrollview(n);
     }
 }
 

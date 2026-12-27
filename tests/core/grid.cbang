@@ -90,7 +90,49 @@ void t_blink_edges() {
     if (try tattrset(ATTR_BLINK) != 0) { print("blink survived exit"); fail GridMismatch; }
 }
 
+// The program starts while the user is reading shell history.
+void t_scrolled_alt() {
+    try tnew(8, 3);
+    try t_output("shell\r\n1\r\n2\r\n3");
+    try kscrollup(1);
+    try t_output("\e[?1049h\e[Happ\r\nmore");
+    if (try tlineof(0) != try term.line[0] || try tscrolled() != 0) {
+        print("shell history visible over app");
+        fail GridMismatch;
+    }
+    try selstart(0, 0, SNAP_WORD);
+    try t_copy("app");
+    try t_output("\e[H!");
+    if (try selection_active()) { print("selection survived overwrite"); fail GridMismatch; }
+    try selstart(0, 1, SNAP_WORD);
+    try t_output("\e[H\e[M");
+    try t_copy("more");
+    try t_output("\e[6n");    // reply moves only the hidden history view
+    try t_copy("more");
+    try t_output("\e[?1049l");
+    if (term.scr != 0 || try selection_active()) { fail GridMismatch; }
+
+    try kscrollup(1);
+    try t_output("\e[?1049h\e[Hagain\e[?1049l");
+    try selstart(0, 0, SNAP_WORD);
+    try t_copy("shell");
+
+    // A deliberate scroll still brings history into the program's view.
+    try t_output("\e[?47h\e[Hmenu");
+    try kscrollup(1);
+    if (term.scr != 1 || try core_viewcell(0, 0).u != 's') { fail GridMismatch; }
+    try t_output("\e[?47l");
+    try t_copy("shell");
+
+    // Internal swaps during resize do not discard the shell's offset.
+    try t_output("\e[?1047h\e[Hmenu");
+    try tresize(9, 3);
+    try t_output("\e[?1047l");
+    if (term.scr != 1 || try core_viewcell(0, 0).u != 's') { fail GridMismatch; }
+}
+
 void t_grid() {
+    try t_scrolled_alt();
     try t_blink_edges();
     // A PNG with selection text stands for one glyph. Keep spaces between
     // words at the wrap, but skip the row holding only the rest of the PNG.

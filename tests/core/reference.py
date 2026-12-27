@@ -64,16 +64,27 @@ change("tclearregion(0, orig, term.col-1, orig+n-1);",
 
 # History scrolls the whole view. Line edits move a region in view coordinates.
 change("static void selscroll(int, int);", "static void selscroll(int, int, int);")
+# An alternate screen starts at its own first row. Input and explicit
+# scrolling replace the saved shell view, also for its hidden selection.
+change("void\ntreset(void)\n{", "static int shellscr;\nvoid\ntreset(void)\n{\n\tshellscr = 0;")
+change("if (set ^ alt) /* set is always 1 or 0 */\n\t\t\t\t\ttswapscreen();",
+       "if (set ^ alt) {\n"
+       "\t\t\t\t\tif (set) { shellscr = term.scr; term.scr = 0; }\n"
+       "\t\t\t\t\telse if (shellscr) { term.scr = shellscr; shellscr = 0; }\n"
+       "\t\t\t\t\ttswapscreen();\n\t\t\t\t}")
+change("if (term.scr > 0) {\n\t\tterm.scr -= n;",
+       "if (term.scr > 0 || shellscr) {\n\t\tterm.scr -= n;")
 view = "void\nkscrolldown(const Arg* a)"
 change(view, """static void
 selviewscroll(int n)
 {
-    if (sel.ob.x == -1) return;
+    if (!sel.alt) n -= shellscr;
+    shellscr = 0;
+    if (!n || sel.ob.x == -1) return;
     if (sel.alt || !IS_SET(MODE_ALTSCREEN)) {
         selscroll(0, term.row - 1, n);
         return;
     }
-    if (!n) return;
     if (sel.nb.y + n < 0 || sel.ne.y + n >= term.row) {
         selclear();
         return;

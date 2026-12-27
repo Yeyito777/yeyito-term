@@ -931,7 +931,11 @@ void tsetmode(bool set) {
                 // clears it too: its images go with its text.
                 if (alt || (set && a == 1049)) { try graphics_clear_buffer(1); }
                 if (alt) { try tclearregion(0, 0, term.col - 1, term.row - 1); }
-                if (set != alt) { try tswapscreen(); }
+                if (set != alt) {
+                    if (set) { core_shell_scr = term.scr; term.scr = 0; }
+                    else if (core_shell_scr > 0) { term.scr = core_shell_scr; core_shell_scr = 0; }
+                    try tswapscreen();
+                }
                 if (a == 1049) { try tcursor(set); }
             case 1048: try tcursor(set);                        // save/restore cursor (like DECSC/DECRC)
             case 2004: try xsetmode(on, MODE_BRCKTPASTE);       // bracketed paste mode
