@@ -1,6 +1,6 @@
 #!/bin/sh
 # What the tests need, made once and again only when something changed:
-#   setup.sh DIR    DIR/st (the C), DIR/stref (the C, four bugs of its picture
+#   setup.sh DIR    DIR/st (the C), DIR/stref (the C, five known differences
 #                   corrected), DIR/term (this one, compiled), DIR/demo and
 #                   DIR/homec, DIR/homen (homes with the owner's shell, without his secrets)
 set -eu
@@ -25,6 +25,10 @@ the_c() {
             s/gpucolor(defaultbg, dbg);/gpucolor(IS_SET(MODE_REVERSE) ? defaultfg : defaultbg, dbg);/
             /^gpudrawline(/,/^}/s/^\t\tif (g\.mode == ATTR_WDUMMY)$/\t\tif (g.mode == ATTR_WDUMMY \&\& (x == 0 || !(line[x-1].mode \& ATTR_WIDE)))\n\t\t\tgpubatchrect(\&gpu.bg, gpucellx(x), basey, gpucellx(x + 1) - gpucellx(x), rowh, dbg);\n&/' "$d/csrc/render/gpu.c"
     [ "$(grep -c 'runx + runw == cellx\|= 4096;\|defaultfg : defaultbg, dbg\|line\[x-1\]\.mode & ATTR_WIDE)))' "$d/csrc/render/gpu.c")" = 5 ] || { echo 'setup.sh: gpu.c is another one now'; exit 1; }
+    # 5. As in tests/core/reference.py, scrolling the alternate screen in
+    # less must not put its lines in shell history. See tests/core/grid.cbang.
+    [ "$(grep -Fc 'if (copyhist) {' "$d/csrc/st.c")" = 2 ] || { echo 'setup.sh: st.c is another one now'; exit 1; }
+    sed -i 's/if (copyhist) {/if (copyhist \&\& !IS_SET(MODE_ALTSCREEN)) {/' "$d/csrc/st.c"
     make -C "$d/csrc" -j3 st >> "$d/make.log" 2>&1 || { tail -20 "$d/make.log"; exit 1; }
     cp "$d/csrc/st" "$d/stref"; echo "$made" > "$d/st.commit"
 }
