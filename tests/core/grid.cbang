@@ -166,7 +166,49 @@ void t_wide_gap() {
     try t_copy("<1>b 日X\n");
 }
 
+// With history pinned, a scrolling region can rotate its first row
+// above the fixed header. Only the rows inside the region stay put.
+void t_pinned_region() {
+    for (int y = 0; y < 6; y++) {
+        try tnew(8, 7);
+        try t_output("A\r\nB\r\nC\r\nD\r\nE\r\nF\r\nG\r\nH");
+        try kscrollup(1);
+        try selstart(0, y, SNAP_WORD);
+        try t_output("\e[3;4r\e[4;1H\r\n!");
+        int n = try getsel();
+        if (n != 1 || seltext[0] != 'A' + y) {
+            print("changed selection in scrolled view", y, n, (int)seltext[0]); fail GridMismatch;
+        }
+    }
+    try tnew(8, 3);
+    try t_output("A\r\nB\r\nC\r\nD\r\nE");
+    try kscrollup(2);
+    try selstart(0, 0, SNAP_WORD);
+    try t_output("\e[H\eM");
+    if (try selection_active()) { print("selected recycled history"); fail GridMismatch; }
+
+    try tnew(8, 3);
+    try t_output("A\r\nB\r\nC\r\nD\r\nE\r\nF");
+    try kscrollup(3);
+    try selstart(0, 0, SNAP_WORD);
+    try t_output("\e[H\eM");
+    try t_copy("A");
+
+    // At the very top of a full ring the oldest row disappears.
+    try tnew(8, 3);
+    try t_output("A\r\nB\r\nC");
+    for (int i = 0; i < HISTSIZE; i++) { try tscrollup(0, 1, true); }
+    try kscrollup(HISTSIZE);
+    try selstart(0, 1, SNAP_WORD);
+    try t_copy("B");
+    try tscrollup(0, 1, true);
+    try t_copy("B");
+    try tscrollup(0, 1, true);
+    if (try selection_active()) { print("selected an evicted row"); fail GridMismatch; }
+}
+
 void t_grid() {
+    try t_pinned_region();
     try t_wide_gap();
     try t_scrolled_alt();
     try t_blink_edges();

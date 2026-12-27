@@ -117,15 +117,39 @@ Point selsnap(Point p, int direction) {
     return p;
 }
 
+// Move the same text without snapping to its new neighbours.
+void selmove(int n) {
+    if (sel.nb.y + n < 0 || sel.ne.y + n >= term.row) { try selclear(); return; }
+    sel.ob.y += n; sel.oe.y += n;
+    sel.nb.y += n; sel.ne.y += n;
+    if (vimnav.mode >= VIMNAV_VISUAL && try tisaltscreen() == 0) {
+        vimnav.anchor_abs_y += n;
+        vimnav.y += n;
+    }
+}
+
+// A region's first row becomes the newest history row, before the fixed
+// header. The footer shifts down with the header. A split selection ends.
+void selpinned(int orig, int bot) {
+    if (sel.ob.x == -1 || sel.alt != 0) { return; }
+    int first = term.scr - 1;
+    int top = first + orig;
+    int bottom = first + bot;
+    if (sel.ne.y > bottom) {
+        if (sel.nb.y <= bottom) { try selclear(); } else { try selmove(1); }
+    } else if (orig > 0 && sel.ne.y >= first && sel.nb.y <= top) {
+        if (sel.nb.y == top && sel.ne.y == top) { try selmove(-orig); }
+        else if (sel.nb.y >= first && sel.ne.y < top) { try selmove(1); }
+        else { try selclear(); }
+    }
+}
+
 // A reply to a program on the alternate screen can scroll the shell view.
 // Move a hidden shell selection without snapping it to the program's text.
 void selviewscroll(int n) {
     if (sel.ob.x == -1) { return; }
     if (sel.alt != 0 || try tisaltscreen() == 0) { try selscroll(0, term.row - 1, n); return; }
-    if (n == 0) { return; }
-    if (sel.nb.y + n < 0 || sel.ne.y + n >= term.row) { try selclear(); return; }
-    sel.ob.y += n; sel.oe.y += n;
-    sel.nb.y += n; sel.ne.y += n;
+    try selmove(n);
 }
 
 // The selection moves with the text it is on, and ends when that leaves.

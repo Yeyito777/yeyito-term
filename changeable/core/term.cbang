@@ -424,7 +424,11 @@ void tscrolldown(int orig, int by, bool copyhist) {
         try term.line[i - n] = line;
     }
 
-    if (!history || term.scr == 0) { try selscroll(orig + term.scr, bot + term.scr, n); }
+    if (history && term.scr > 0 && sel.ob.x != -1 && sel.alt == 0 && sel.nb.y < term.scr) {
+        // Reverse index drops the newest row and replaces the one before it.
+        if (sel.ne.y >= term.scr - 2) { try selclear(); }
+        else { try selmove(1); }
+    } else { try selscroll(orig + term.scr, bot + term.scr, n); }
     if (hadgraphics) { try tfulldirt(); }
 }
 
@@ -469,7 +473,11 @@ void tscrollup(int orig, int by, bool copyhist) {
         }
     }
 
-    if (!history || term.scr == 0) { try selscroll(orig + term.scr, bot + term.scr, -n); }
+    if (pinned) {
+        if (orig > 0 || bot < term.row - 1) { try selpinned(orig, bot); }
+    } else if (history && term.scr > 0) {
+        if (sel.ob.x != -1 && sel.alt == 0) { try selmove(-1); }    // oldest row evicted
+    } else { try selscroll(orig + term.scr, bot + term.scr, -n); }
     if (hadgraphics) { try tfulldirt(); }
 }
 

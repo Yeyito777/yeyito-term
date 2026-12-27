@@ -96,7 +96,8 @@ the same; if it isn't, it is a mistake.
   while the view is scrolled back. A write checks both cells of a wide
   character at its destination after wrapping. History scrolling moves
   selections on the whole screen. Line edits move them within the
-  affected rows.
+  affected rows. A pinned selection follows its rows through margin scrolls,
+  reverse index and eviction from a full history, or ends when split or lost.
 - Copying across a soft wrap keeps spaces between words. A wholly blank
   wrapped row still gives a line break.
 - Copying a selection ignores a pending click and a selection on the other

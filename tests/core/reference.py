@@ -76,6 +76,21 @@ change("if (term.scr > 0) {\n\t\tterm.scr -= n;",
        "if (term.scr > 0 || shellscr) {\n\t\tterm.scr -= n;")
 view = "void\nkscrolldown(const Arg* a)"
 change(view, """static void
+selmove(int n)
+{
+    if (sel.nb.y + n < 0 || sel.ne.y + n >= term.row) {
+        selclear();
+        return;
+    }
+    sel.ob.y += n; sel.oe.y += n;
+    sel.nb.y += n; sel.ne.y += n;
+    if (vimnav.mode >= 2 && !IS_SET(MODE_ALTSCREEN)) {
+        vimnav.anchor_abs_y += n;
+        vimnav.y += n;
+    }
+}
+
+static void
 selviewscroll(int n)
 {
     if (!sel.alt) n -= shellscr;
@@ -83,22 +98,34 @@ selviewscroll(int n)
     if (!n || sel.ob.x == -1) return;
     if (sel.alt || !IS_SET(MODE_ALTSCREEN)) {
         selscroll(0, term.row - 1, n);
-        return;
-    }
-    if (sel.nb.y + n < 0 || sel.ne.y + n >= term.row) {
-        selclear();
-        return;
-    }
-    sel.ob.y += n; sel.oe.y += n;
-    sel.nb.y += n; sel.ne.y += n;
+    } else selmove(n);
 }
 
 """ + view)
 for delta in ("n", "-n"):
     change(f"selscroll(0, {delta});", f"selviewscroll({delta});")
-    change(f"if (term.scr == 0)\n\t\tselscroll(orig, {delta});",
-           "if (!copyhist || IS_SET(MODE_ALTSCREEN) || term.scr == 0)\n"
-           f"\t\tselscroll(orig + term.scr, MIN(term.bot + term.scr, term.row - 1), {delta});")
+
+# While pinned, the first row moves above the header and the footer moves
+# down. Reverse index replaces the two newest history rows.
+change("if (term.scr == 0)\n\t\tselscroll(orig, n);", """
+    if (copyhist && !IS_SET(MODE_ALTSCREEN) && term.scr && sel.ob.x != -1 && !sel.alt && sel.nb.y < term.scr) {
+        if (sel.ne.y >= term.scr - 2) selclear();
+        else selmove(1);
+    } else selscroll(orig + term.scr, MIN(term.bot + term.scr, term.row - 1), n);""")
+change("if (term.scr == 0)\n\t\tselscroll(orig, -n);", """
+    if (!copyhist || IS_SET(MODE_ALTSCREEN) || !term.scr)
+        selscroll(orig + term.scr, MIN(term.bot + term.scr, term.row - 1), -n);
+    else if (!pinned) { if (sel.ob.x != -1 && !sel.alt) selmove(-1); }
+    else if (sel.ob.x != -1 && !sel.alt && (orig || term.bot < term.row - 1)) {
+        int first = term.scr - 1, top = first + orig, bottom = first + term.bot;
+        if (sel.ne.y > bottom) {
+            if (sel.nb.y <= bottom) selclear(); else selmove(1);
+        } else if (orig && sel.ne.y >= first && sel.nb.y <= top) {
+            if (sel.nb.y == top && sel.ne.y == top) selmove(-orig);
+            else if (sel.nb.y >= first && sel.ne.y < top) selmove(1);
+            else selclear();
+        }
+    }""")
 scroll = src[src.index("selscroll(int orig, int n)"):src.index("\nvoid\ntnewline(")]
 change(scroll, scroll.replace("int orig, int n", "int orig, int bot, int n")
        .replace("term.top", "orig").replace("term.bot", "bot"))
