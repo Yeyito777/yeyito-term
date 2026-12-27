@@ -75,14 +75,14 @@ void selnormalize() {
 }
 
 // Whether a character separates words: config.h's worddelimiters.
-bool isdelim(int u) { return u == ' '; }
+bool isdelim(Glyph g) { return g.u == ' ' && (g.mode & ATTR_RFPAD) == 0; }
 
 // Move an end of the selection to where the word or the line it is in ends.
 Point selsnap(Point p, int direction) {
     if (sel.snap == SNAP_WORD) {
         // Snap around if the word wraps around at the end or beginning of a line.
         Glyph prev = try core_viewcell(p.x, p.y);
-        bool prevdelim = try isdelim(prev.u);
+        bool prevdelim = try isdelim(prev);
         while (true) {
             int newx = p.x + direction;
             int newy = p.y;
@@ -96,7 +96,7 @@ Point selsnap(Point p, int direction) {
             if (newx >= try tlinelen(newy)) { break; }
 
             Glyph g = try core_viewcell(newx, newy);
-            bool delim = try isdelim(g.u);
+            bool delim = try isdelim(g);
             // The second cell of a wide character is part of the word.
             if (delim != prevdelim || (delim && g.u != prev.u)) { break; }
             p.x = newx;
@@ -296,7 +296,7 @@ int getsel() {
             if (across && last >= 0) { last = term.col - 1; }
             for (int x = firstx; x <= last; x++) {
                 Glyph g = try glyphs[line].g[x];
-                if ((g.mode & ATTR_WDUMMY) == 0) { at += try utf8encode(g.u, seltext, at); }
+                if ((g.mode & (ATTR_WDUMMY | ATTR_RFPAD)) == 0) { at += try utf8encode(g.u, seltext, at); }
             }
             // Lines are copied with '\n' between them, and pasted with '\r'.
             bool wraps = last >= 0 && (try glyphs[line].g[last].mode & ATTR_WRAP) != 0;
@@ -326,7 +326,7 @@ int getsel() {
                 continue;
             }
             Glyph g = try glyphs[line].g[x];
-            if ((g.mode & ATTR_WDUMMY) == 0 && x <= lastx) { at += try utf8encode(g.u, seltext, at); }
+            if ((g.mode & (ATTR_WDUMMY | ATTR_RFPAD)) == 0 && x <= lastx) { at += try utf8encode(g.u, seltext, at); }
         }
         int untrimmed = at;
         while (at > textend && try seltext[at - 1] == ' ') { at--; }

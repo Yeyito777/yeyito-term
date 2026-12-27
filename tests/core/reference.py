@@ -120,6 +120,16 @@ change(empty, empty + "\n\t\tif (sel.type == SEL_REGULAR && y < sel.ne.y && "
 # The rightmost cell marks a wrap even if the cursor is on the leading half.
 change("gp->mode |= ATTR_WRAP;\n\t\ttnewline(1);",
        "gp[term.c.x == term.col - 2 && (gp->mode & ATTR_WIDE)].mode |= ATTR_WRAP;\n\t\ttnewline(1);", 2)
+# A blank skipped before a wide glyph is layout, on output as on resize.
+change("if (term.c.x+width > term.col) {", """if (term.c.x+width > term.col) {
+        if (IS_SET(MODE_WRAP) && term.col > 1 && gp->u == ' ' && !(gp->mode & ATTR_WRAP))
+            gp->mode |= ATTR_WRAP | 16384;""")
+for cell in ("prevgp", "gp"):
+    change(f"ISDELIM({cell}->u)", f"(!({cell}->mode & 16384) && ISDELIM({cell}->u))")
+change("if (gp->mode & ATTR_WDUMMY)\n\t\t\t\t\tcontinue;",
+       "if (gp->mode & (ATTR_WDUMMY | 16384))\n\t\t\t\t\tcontinue;")
+change("if (!(gp->mode & ATTR_WDUMMY) && x <= lastx)", "if (!(gp->mode & (ATTR_WDUMMY | 16384)) && x <= lastx)")
+
 # Count actual output rows when the C reflow leaves gaps before wide glyphs.
 change("\t\trfpush(rf, line);\n\t}\n\n\tif (cursor_in_line) {\n"
        "\t\t*cursor_abs = first + cursor_off / newcol;\n"

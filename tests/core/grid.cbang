@@ -131,7 +131,43 @@ void t_scrolled_alt() {
     if (term.scr != 1 || try core_viewcell(0, 0).u != 's') { fail GridMismatch; }
 }
 
+// The spare cell before 日 belongs to the layout, never to the word.
+void t_wide_gap() {
+    for (int i = 0; i < 3; i++) {
+        try tnew(i == 0 ? 8 : 4, 2);
+        if (i == 2) { try selstart(2, 1, SNAP_WORD); }    // single-character path
+        try t_output("abc日X");
+        if (i == 0) { try tresize(4, 2); }
+        try selstart(0, 0, SNAP_LINE);
+        try t_copy("abc日X\n");
+        try selstart(2, 1, SNAP_WORD);
+        try t_copy("abc日X");
+        try t_output("\r\nnext");
+        try kscrollup(1);
+        try selstart(0, 0, SNAP_WORD);
+        try t_copy("abc日X");
+        try kscrolldown(1);
+        try tresize(8, 2);
+        try selstart(0, 0, SNAP_LINE);
+        try t_copy("abc日X\n");
+    }
+    // An actual space immediately before the gap still separates words.
+    try tnew(8, 3);
+    try t_output("ab 日X");
+    try tresize(4, 3);
+    try selstart(2, 1, SNAP_WORD);
+    try t_copy("日X");
+    try selstart(0, 0, SNAP_LINE);
+    try t_copy("ab 日X\n");
+    TPlace picture;
+    picture.on = true; picture.id = 1; picture.cols = 1; picture.rows = 1;
+    picture.anchor = try tviewnumber(0);
+    t_place[0] = picture;
+    try t_copy("<1>b 日X\n");
+}
+
 void t_grid() {
+    try t_wide_gap();
     try t_scrolled_alt();
     try t_blink_edges();
     // A PNG with selection text stands for one glyph. Keep spaces between

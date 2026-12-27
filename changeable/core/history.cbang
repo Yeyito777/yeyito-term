@@ -427,7 +427,7 @@ int core_histtext(int i, int from, int to, byte[] dst, int at) {
         }
         if (x >= end) { break; }
         int c = try hist_blocks[block].v[base + x];
-        if ((c & HIST_WDUMMY) == 0) { at += try utf8encode(c & HIST_CHAR, dst, at); }
+        if ((c & (HIST_WDUMMY | HIST_RFPAD)) == 0) { at += try utf8encode(c & HIST_CHAR, dst, at); }
         x++;
     }
     while (x < to) { try dst[at] = ' '; at++; x++; }

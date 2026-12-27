@@ -170,6 +170,7 @@ int core_run(const byte[] buf, int from, int end, int reserve) {
             core_pos = at;
             term.c.x = x;
             if (full) { try core_markwrap(line, x); }
+            else { try core_widegap(line, x); }
             try tnewline(true);
             full = false;
             x = 0;
@@ -214,6 +215,14 @@ int core_run(const byte[] buf, int from, int end, int reserve) {
     term.c.x = x;
     if (full) { term.c.state |= CURSOR_WRAPNEXT; } else { term.c.state &= ~CURSOR_WRAPNEXT; }
     return at;
+}
+
+// A wide character with only one cell left wraps just as it does on
+// resize. Leave any text already in that cell alone.
+void core_widegap(int line, int x) {
+    if (term.col < 2 || try glyphs[line].g[x].u != ' ' || (try glyphs[line].g[x].mode & ATTR_WRAP) != 0) { return; }
+    try core_wrote(line, x + 1);
+    try glyphs[line].g[x].mode |= ATTR_WRAP | ATTR_RFPAD;
 }
 
 // The cursor stays on the first half of a wide glyph, but the wrap
@@ -390,7 +399,7 @@ void core_putchar(int u) {
 
     bool insert = (term.mode & MODE_INSERT) != 0 && term.c.x + width < term.col;
     if (term.c.x + width > term.col) {
-        if ((term.mode & MODE_WRAP) != 0) { try tnewline(true); }
+        if ((term.mode & MODE_WRAP) != 0) { try core_widegap(try term.line[term.c.y], term.c.x); try tnewline(true); }
         else { try tmoveto(term.col - width, term.c.y); }
     }
 

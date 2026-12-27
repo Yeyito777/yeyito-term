@@ -671,7 +671,7 @@ int vimnav_build_prompt_text(int start_y, int end_y) {
         int x = wrapped ? 0 : try vimnav_find_prompt_end(y);
         int n = try tlinelen(y);
         while (x < n) {
-            if ((try glyphs[row].g[x].mode & ATTR_WDUMMY) == 0) {
+            if ((try glyphs[row].g[x].mode & (ATTR_WDUMMY | ATTR_RFPAD)) == 0) {
                 at += try utf8encode(try glyphs[row].g[x].u, vimnav_text, at);
             }
             x++;
