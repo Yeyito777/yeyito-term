@@ -6,6 +6,13 @@ void init() {
     byte arg[32];
     int n = try arg_read(0, arg);
     try tnew(8, 2);
+    if (try sis(arg, 0, n, "--from-save")) {
+        try app_begin();
+        if (!app_saved || !try persist_load() || term.histn != 1 || try glyphs[try thistline(term.histi)].g[0].u != 'A') { fail IoError; }
+        print("restart checked");
+        quit();
+        return;
+    }
     if (try sis(arg, 0, n, "fresh")) {
         try ttyparse("A\r\nB\r\nC", 7);
         try persist_set_cwd("dir", 0, 3);
@@ -41,6 +48,9 @@ void init() {
     try persist_init();
     if (try sis(arg, 0, n, "launch")) { try start_program(""); return; }
     ps_namen = try sputs(ps_name, 0, "st-next");
+    // The window manager records this command before asking st to close.
+    try persist_register();
+    try file_write("restart", win_text, try slen(win_text));
     bool saved = try persist_save(true);
     if (saved != try sis(arg, 0, n, "success")) { fail IoError; }
     if (try sis(arg, 0, n, "h0")) {

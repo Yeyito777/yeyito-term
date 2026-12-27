@@ -61,10 +61,16 @@ void app_say(const byte[] lit) { print(lit); app_state = 2; quit(); }
 
 // The options, as arg.h takes them: letters may stand together, and the value of
 // one that has a value is the rest of the word or the next one.
-void args_parse() {
+void args_parse(byte[] fallback) {
     int i = 0;
     while (i < arg_n && !try argis(i, "-e") && !try argis(i, "--")) {       // the rest is the command's
         if (try argis(i, "--from-save") && i + 1 < arg_n) {
+            // The last save is preferred. During replacement dwm also has
+            // the previous one, in case the new one never reached disk.
+            if (opt_saven > 0 && opt_saven < len(fallback)) {
+                try sput(fallback, 0, opt_save, 0, opt_saven);
+                try fallback[opt_saven] = 0;
+            }
             opt_saven = try imin(try arg_len[i + 1], len(opt_save));
             try sput(opt_save, 0, arg_all, try arg_at[i + 1], opt_saven);
             try args_drop(i, 2);
@@ -323,7 +329,8 @@ void app_begin() {
     try args_read();
     opt_cols = DEFAULT_COLS;
     opt_rows = DEFAULT_ROWS;
-    try args_parse();
+    byte fallback[41];
+    try args_parse(fallback);
     if (app_state == 2) { return; }
     if (opt_fontn > 0) { app_ready = false; } else { opt_fontn = fontn; }
     if (opt_cmd >= 0) {
@@ -347,6 +354,7 @@ void app_begin() {
     }
     if (opt_orphan && opt_saven == 0) { opt_saven = try persist_find_orphan(opt_save); }
     if (opt_saven > 0) { app_saved = try persist_restore(opt_save, opt_saven); }
+    if (!app_saved && fallback[0] != 0) { app_saved = try persist_restore(fallback, try slen(fallback)); }
     try aero_begin();
 }
 

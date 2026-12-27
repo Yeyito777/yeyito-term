@@ -379,10 +379,25 @@ void persist_init() {
     ps_sweepat = try now_ms() + PS_SWEEPAFTER;
 }
 
-// dwm starts this again after it was restarted itself.
+// Only put a simple save name in the command dwm will run.
+bool ps_command_name() {
+    if (ps_oldn < 4 || ps_oldn > 40 || !try sbegins(ps_old, 0, ps_oldn, "st-")) { return false; }
+    for (int i = 3; i < ps_oldn; i++) {
+        byte c = try ps_old[i];
+        if (c != '-' && (c < '0' || c > '9') && (c < 'a' || c > 'z')) { return false; }
+    }
+    return true;
+}
+
+// dwm records this before asking us to close. It may already be too
+// late to tell it which save succeeded when persist_save(true) returns.
 void persist_register() {
     byte s[128];
     int n = try sputs(s, 0, "st --from-save ");
+    if (try ps_command_name()) {
+        n = try sput(s, n, ps_old, 0, ps_oldn);
+        n = try sputs(s, n, " --from-save ");
+    }
     n = try sput(s, n, ps_name, 0, ps_namen);
     try xsetdwmsaveargv(s, n);
 }

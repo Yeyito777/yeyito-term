@@ -9,8 +9,15 @@ sh "$here/../prog.sh" "$d" "$here/recovery.cbang"
 sed 's/^void ttynew(/void unused_ttynew(/' "$d/changeable/core/tty.cbang" > "$d/tty"
 mv "$d/tty" "$d/changeable/core/tty.cbang"
 "$cbang" build "$d"
-run() { HOME="$d" "$cbang" --headless --fps 0 --ticks 3 "$d" -- "$1"; }
+run() { HOME="$d" "$cbang" --headless --fps 0 --ticks 3 "$d" -- "$@"; }
 cd "$d/data"
+restart() {
+    set -- $(cat restart)
+    test "$1" = st
+    shift
+    run "$@" > "$d/restart.log" 2>&1 || { cat "$d/restart.log"; exit 1; }
+    grep -q "restart checked" "$d/restart.log"
+}
 # No source to fall back on. A failed history write must still leave the screen.
 mkdir st-next.h0
 run fresh
@@ -40,6 +47,7 @@ for part in h0 save; do
     test ! -e st-next.save
     test -s st-old.save
     test -s st-old.h0
+    restart
 done
 test ! -e st-end.save
 run success > "$d/log" 2>&1
@@ -48,3 +56,4 @@ test -s st-next.save
 cmp st-next.h0 "$d/history"
 test ! -e st-old.save
 test ! -e st-old.h0
+restart
