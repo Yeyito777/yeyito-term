@@ -1,0 +1,73 @@
+// Linux only, by request at install time. Start a shell in a waiting window,
+// leaving its output in its pty until a matching start has taken the window.
+// In particular, no command or restore ever sees those bytes.
+int warm_check;
+double warm_until;
+byte warm_stamp[64];
+byte warm_reply[64];
+int warm_n;
+bool warm_tried;
+
+// A separate pty so the two checks see the actual environments and working
+// directories of the two starts. The helper returns just 64 hex digits.
+void warm_probe() {
+    byte args[8192];
+    int n = file_read("warm-zsh", args) catch 0;
+    if (n <= 0 || n >= len(args) || args[0] != '/') { return; }
+    warm_n = 0;
+    warm_check = pty_open(args, n, "", 0, "", 80, 24) catch 0;
+    warm_until = try now_ms() + 250.0d;
+}
+
+void warm_close() {
+    if (warm_check != 0) { pty_close(warm_check) catch { } warm_check = 0; }
+}
+
+// 0 while waiting, 1 on success, -1 to start normally.
+int warm_result() {
+    if (warm_check == 0) { return -1; }
+    byte part[65];
+    int result = -1;
+    while (true) {
+        int n = pty_read(warm_check, part) catch { break; }
+        if (n < 0) {
+            if (pty_state(warm_check) == PTY_RUNNING && try now_ms() < warm_until) { return 0; }
+            if (warm_n == len(warm_reply) && pty_status(warm_check) == 0) { result = 1; }
+            break;
+        }
+        if (n == 0) {
+            if (try now_ms() < warm_until) { return 0; }
+            break;
+        }
+        if (warm_n + n > len(warm_reply)) { break; }
+        warm_n = try sput(warm_reply, warm_n, part, 0, n);
+    }
+    try warm_close();
+    return result;
+}
+
+void warm_ahead() {
+    if (!warm_tried) { warm_tried = true; try warm_probe(); }
+    if (warm_check == 0 || try warm_result() != 1) { return; }
+    copy(warm_stamp, warm_reply);
+    byte env[64];
+    int n = try window_env(env);
+    ttynew("", 0, env, n, "") catch { }
+}
+
+void warm_claim() {
+    try warm_close();       // taken before the first check finished
+    if (core_pty == 0) { return; }
+    if (arg_count() != 0) { try ttyhangup(); return; }
+    // Run in parallel with the window manager sizing the terminal.
+    try warm_probe();
+}
+
+bool warm_decided() {
+    if (core_pty == 0) { return true; }
+    int result = try warm_result();
+    if (result == 0) { return false; }
+    if (result < 0 || !try sis(warm_reply, 0, len(warm_reply), warm_stamp) ||
+        pty_state(core_pty) != PTY_RUNNING) { try ttyhangup(); }
+    return true;
+}

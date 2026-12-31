@@ -59,6 +59,24 @@ if [ -z "$try" ]; then
     if [ -z "$mac" ] && [ -f "$bin/st" ] && [ ! -L "$bin/st" ] && [ ! -f "$home/before/st" ]; then cp -p "$bin/st" "$home/before/st"; fi
 fi
 
+# Opt in once with ST_WARM_ZSH=1, or turn off with ST_WARM_ZSH=0.
+# The spare sees the next launcher's environment only on being taken.
+warm=$home/term/data/warm-zsh
+if [ -z "$mac" ]; then
+    case ${ST_WARM_ZSH:-auto} in
+        0) rm -f "$warm" ;;
+        1|auto)
+            if [ "${ST_WARM_ZSH:-auto}" = 1 ] || [ -f "$warm" ]; then
+                cc -O2 -Wall -Wextra "$here/scripts/st-zsh-check.c" -o "$home/st-zsh-check.new" -lcrypto
+                mv -f "$home/st-zsh-check.new" "$home/st-zsh-check"
+                mkdir -p "$home/term/data"
+                printf '%s\0%s' "$home/st-zsh-check" "$HOME" > "$warm.new"
+                mv -f "$warm.new" "$warm"
+            fi ;;
+        *) echo 'ST_WARM_ZSH must be 0 or 1' >&2; exit 1 ;;
+    esac
+fi
+
 # The command: a copy of cbang under the name st, and what it starts with.
 # cbang rejects the waiting copy if the launcher's inode has changed.
 if [ ! -x "$home/st" ] || ! cmp -s "$cbang" "$home/st"; then

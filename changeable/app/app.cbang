@@ -226,15 +226,19 @@ int env_add(byte[] env, int at, const byte[] lit) {
     return at + 1;
 }
 
-// Start the program in a directory, "" for the save's or this one's own: the
-// command, or what ttynew() finds for a terminal without one.
-void start_program(const byte[] dir) {
-    byte env[65536];
+int window_env(byte[] env) {
     int m = app_mac ? try mac_env(env) : 0;
     m = try sputs(env, m, "WINDOWID=");
     m = try sputi(env, m, window_id());
     try env[m] = 0;
-    m++;
+    return m + 1;
+}
+
+// Start the program in a directory, "" for the save's or this one's own: the
+// command, or what ttynew() finds for a terminal without one.
+void start_program(const byte[] dir) {
+    byte env[65536];
+    int m = try window_env(env);
     byte args[262144];
     int k = 0;
     if (opt_cmd >= 0) {
@@ -392,7 +396,7 @@ void app_start() {
 
     try persist_init();
     try persist_register();
-    if (!opt_aero) { try start_program(opt_dir); }
+    if (!opt_aero && core_pty == 0) { try start_program(opt_dir); }
     app_lastblink = -100000.0d;
     app_lastsave = try now_ms() - PERSIST_INTERVAL;     // the first one at once
     app_unsaved = true;
@@ -455,7 +459,12 @@ void app_tick() {
     try app_settings();
     if (app_state == 4) {
         if (!app_ready) { try app_ahead(); }
-        if (spare()) { try aero_ahead(); tick_wait(-1); return; }
+        if (spare()) {
+            if (app_mac) { try aero_ahead(); } else { try warm_ahead(); }
+            tick_wait(warm_check != 0 ? 5 : -1);
+            return;
+        }
+        try warm_claim();
         try app_begin();
         if (app_state == 2) { return; }
     }
@@ -467,6 +476,7 @@ void app_tick() {
     }
     if (app_state == 3) {
         if (!opt_aero && !window_visible() && try now_ms() - app_shown < SHOW_TIMEOUT) { tick_wait(5); return; }
+        if (!try warm_decided()) { tick_wait(1); return; }
         app_state = 1;
         try app_start();
         if (app_state == 2) { return; }

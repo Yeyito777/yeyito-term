@@ -20,6 +20,22 @@ work on level 31 or later. What it starts is
 has said its size and hints, so `-i` does not float. `--spare` keeps one
 started ahead, so the next window opens at once.
 
+On Linux, `ST_WARM_ZSH=1 ./install.sh` also starts zsh in the waiting
+window. This choice persists across installs. `ST_WARM_ZSH=0 ./install.sh`
+turns it off. It requires libcrypto and a zsh setup that can run early,
+before the final window size is known, even when that shell goes unused.
+One extra shell waits, with its output held in its own pty.
+
+Only a plain launch in the installing user's home can take it. Every argument
+(including `-e` and `--from-save`) takes the normal path. In
+`app/warm.cbang`, a short-lived helper checks the environment, working
+directory, umask and file metadata both before starting the shell and when
+taking it. A mismatch, failed check or dead shell means a fresh start.
+`scripts/st-zsh-check.c` lists the default paths, including `.zshhistory`.
+Add other startup dependencies to `~/.config/st/zsh-inputs`, one absolute
+or home-relative path per line. The helper only stats these files.
+`python3 tests/whole/warm.py` checks reuse and fallback on real ptys.
+
 `install.sh` changes every open terminal at once and none loses its
 shell. C! itself: `~/Workspace/active-development/cbang` (LANGUAGE.md first,
 then COLLECTIONS.md, GPU.md, LIVE.md).
