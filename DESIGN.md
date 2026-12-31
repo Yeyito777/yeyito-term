@@ -66,6 +66,7 @@ the same; if it isn't, it is a mistake.
   while scrolling glides. The thin border follows the background colour here.
 - After a zoom the C's letters can be a pixel larger until the next resize.
 - The C sends an empty second bracketed paste after a paste.
+- A search wraps all the way to the cursor, including other matches on its starting row.
 - A bad search pattern matches nothing here and can't crash. Multi-byte
   characters in brackets work, and so do `^` and `$` in repeated groups.
 - A cursor or selection outside a screen that became smaller is no longer read

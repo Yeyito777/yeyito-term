@@ -20,7 +20,10 @@ m="-Dmalloc=ref_malloc -Drealloc=ref_realloc -Dfree=ref_free -Dstrdup=ref_strdup
 cd "$work/c"
 python3 "$st/tests/core/reference.py" st.c
 cc $o $m -Dwrite=ref_write -c st.c -o st.o &
-cc $o $m -Dregcomp=ref_regcomp -c "$st/c/search.c" -o search.o &
+# A wrapped search also visits the part of its starting row it skipped.
+[ "$(grep -Fc 'for (i = 1; i < total; i++)' "$st/c/search.c")" = 2 ]
+sed 's/for (i = 1; i < total; i++)/for (i = 1; i <= total; i++)/' "$st/c/search.c" > search.c
+cc $o $m -Dregcomp=ref_regcomp -c search.c -o search.o &
 cc $o $m -c "$here/nav_vim.c" & cc $o $m -c "$here/nav_cl.c" & cc $o -c "$here/nav_c.c" &
 cc -O2 -w -I"$st/c" "$here/regex_c.c" -o regex_c &
 cc -O1 -w -I"$st/c" -D_XOPEN_SOURCE=600 $(pkg-config --cflags xft fontconfig freetype2) "$here/overlay_c.c" -o overlay_c &
@@ -49,6 +52,25 @@ part draw overlay_main.cbang "$t/nav/cmdline.cbang" "$t/nav/overlays.cbang" "$t/
 play() {        # PROGRAM: without cbang's own lines
     nice timeout 50 "$cbang" --headless --fps 0 "$1" 2>&1 | grep -v '^cbang: \(running\|stopped\)' || true
 }
+# Both hits are on the same row. /x finds the second, n must wrap to
+# the first, and N back to the second.
+d=$work/wrap; cp -R "$work/nav" "$d"
+cat >"$d/data/script" <<EOF
+n 20 3
+w 7820780d0a
+k ff1b 1 1b
+k 6b 0 6b
+k 30 0 30
+k 2f 0 2f
+k 78 0 78
+k ff0d 0 0d
+k 6e 0 6e
+k 4e 1 4e
+EOF
+play "$d"
+for state in '8 | nav 1 2,0' '9 | nav 1 0,0' '10 | nav 1 2,0'; do
+    grep -q "^$state " "$d/data/states0" || { tail -3 "$d/data/states0"; exit 1; }
+done
 # On the middle line of A, B, C select B with v. At either scroll
 # limit Ctrl+E or Ctrl+Y must leave y copying just B.
 for key in 65 79; do

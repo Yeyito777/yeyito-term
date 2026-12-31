@@ -133,19 +133,21 @@ int search_found[SEARCH_JOBS];
 int search_scan(int from, int dir) {
     int total = term.histn + term.row;
     int cols = try search_cols();
-    int near = try imin(SEARCH_NEAR, total);
+    // Include distance total: on wrapping, the other half of the starting
+    // row may hold the only remaining match.
+    int near = try imin(SEARCH_NEAR, total + 1);
     for (int i = 1; i < near; i++) {
         int number = try (from + dir * i + total) % total;
         if (try search_has(number, cols)) { return number; }
     }
-    for (int begin = near; begin < total; begin += SEARCH_JOBS * SEARCH_CHUNK) {
+    for (int begin = near; begin <= total; begin += SEARCH_JOBS * SEARCH_CHUNK) {
         // An odd pattern on a wide screen: rather give up than lose the tick.
         if (budget_left() < 2000000) { return -1; }
         parallel for (int j = 0; j < SEARCH_JOBS; j++) {
             try search_found[j] = -1;
             for (int k = 0; k < SEARCH_CHUNK; k++) {
                 int i = begin + j * SEARCH_CHUNK + k;
-                if (i >= total || budget_left() < 1000000) { break; }
+                if (i > total || budget_left() < 1000000) { break; }
                 int number = try (from + dir * i + total) % total;
                 if (try search_has(number, cols)) { try search_found[j] = number; break; }
             }
